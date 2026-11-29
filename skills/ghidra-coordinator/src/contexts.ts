@@ -1182,13 +1182,15 @@ public class ${name} extends GhidraScript {
     const directory=join(binding.root,'worker-history');await mkdir(directory,{recursive:true,mode:0o700});
     await durable(join(directory,digest(binding)+'.json'),{schema:1,process:processReceipt,...(stopped?{stopped}:{})});
   }
-  private workerShape(binding:ProcessBinding,context:string,scope?:Scope){
+  private workerShape(binding:ProcessBinding,context:string,scope?:Scope,historicalLegacy=false){
     let endpoint:URL;try{endpoint=new URL(binding.endpoint);}catch{fail('binding','Context process receipt changed.');}
     let selected=scope as Partial<GhidraContext>|undefined;
     if(!selected)try{selected=this.workspace.contextById?.(context);}
     catch(error){if((error as {code?:string}).code!=='coordinator.notFound')throw error;}
     const checkout=selected?.nativeCheckout;
-    const program=checkout?binding.program===checkout.path:
+    const legacy=historicalLegacy&&checkout&&binding.program!==checkout.path&&
+      (binding.program==='program'||binding.program==='/program');
+    const program=checkout?binding.program===checkout.path||!!legacy:
       binding.program==='program'||binding.program==='/program'||binding.program===programPath(binding.target);
     if(!Number.isSafeInteger(binding.pid)||binding.pid<1||binding.kind!=='context'||binding.context!==context||
       typeof binding.root!=='string'||typeof binding.target!=='string'||!binding.target||!program||
@@ -1197,12 +1199,19 @@ public class ${name} extends GhidraScript {
       endpoint.username||endpoint.password||endpoint.pathname!=='/'||endpoint.search||endpoint.hash||
       selected&&(binding.target!==selected.target||binding.session!==undefined&&binding.session!==selected.session))
       fail('binding','Context process receipt changed.');
+    return legacy?checkout:undefined;
   }
-  private async workerReceipt(binding:ProcessBinding,context:string,scope?:Scope){
-    this.workerShape(binding,context,scope);
+  private async workerReceipt(binding:ProcessBinding,context:string,scope?:Scope,historicalLegacy=false){
+    const legacy=this.workerShape(binding,context,scope,historicalLegacy);
     const root=await realpath(binding.root);
     if(!ownedDirectory(root,this.directory(),['context',context,basename(root)])||(await lstat(join(root,'process.json'))).isSymbolicLink()||
       stable(JSON.parse(await readFile(join(root,'process.json'),'utf8')))!==stable(binding))fail('binding','Context process receipt changed.');
+    if(legacy){
+      // Migration retains legacy views; none can stand in for the active native root.
+      if(await exists(legacy.root)&&sameDirectory(root,legacy.root))fail('binding','Context process receipt changed.');
+      if(!await this.workerEnded(binding))fail('busy','Retained legacy worker is not proved stopped after migration.');
+    }
+    return !!legacy;
   }
   /** Discover interrupted starts independently of the ready pointer. Every other retained root must
    * be verifiably ended; no live or ambiguous start is adopted or overwritten by a replacement. */
@@ -1211,7 +1220,10 @@ public class ${name} extends GhidraScript {
     let binding:ProcessBinding|undefined;
     try{binding=object(JSON.parse(await readFile(join(parent,'current.json'),'utf8'))) as unknown as ProcessBinding;}
     catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
-    if(binding)this.workerShape(binding,context,scope);
+    if(binding&&this.workerShape(binding,context,scope,true)){
+      await this.workerReceipt(binding,context,scope,true);
+      binding=undefined;
+    }
     let entries;
     try{entries=await readdir(parent,{withFileTypes:true});}
     catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT'&&!binding)return {unfinished:false};throw error;}
@@ -1225,7 +1237,7 @@ public class ${name} extends GhidraScript {
       catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')continue;throw error;}
       // Validate even ended historical roots. A foreign or unreadable receipt proves no absence.
       if(typeof started.root!=='string'||!sameDirectory(started.root,root))fail('binding','Context process receipt changed.');
-      await this.workerReceipt(started,context,scope);
+      if(await this.workerReceipt(started,context,scope,true))continue;
       candidates.push(started);
     }
     if(candidates.length){
