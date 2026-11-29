@@ -731,7 +731,7 @@ export class GhidraContexts {
       checkout.baseVersion!==(checkout.checkoutId===original.checkoutId?original.baseVersion:value.baseVersion))return {state:'unknown' as const};
     const next={...checkout,checkoutId:Number(value.checkoutId),baseVersion:Number(value.baseVersion)};
     const observed=await this.nativeOperation(next,'status'),checkouts=observed.checkouts;
-    if(observed.state!=='ready'||observed.checkedOut!==true||observed.modified!==false||observed.fileId!==next.fileId||observed.checkoutId!==next.checkoutId||observed.baseVersion!==next.baseVersion||
+    if(observed.state!=='ready'||observed.checkedOut!==true||observed.modified!==false||observed.recoverable!==false||observed.fileId!==next.fileId||observed.checkoutId!==next.checkoutId||observed.baseVersion!==next.baseVersion||
       object(observed.saved).fingerprint!==object(value.saved).fingerprint||!Array.isArray(checkouts)||
       checkouts.some(c=>object(c).id===original.checkoutId)||!checkouts.some(c=>object(c).id===next.checkoutId&&object(c).version===next.baseVersion)||
       typeof value.retainedKeepFile!=='string'||value.retainedKeepFile!==''&&(!this.nativeKeepName(next,value.retainedKeepFile)||!Array.isArray(observed.projectFiles)||!observed.projectFiles.includes(value.retainedKeepFile)))return {state:'unknown' as const};

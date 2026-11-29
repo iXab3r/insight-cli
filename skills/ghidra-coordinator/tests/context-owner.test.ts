@@ -18,7 +18,7 @@ test('native discard reconciliation requires a completed owned journal and the n
  let current:any={id:'c',generation:0,nativeCheckout:original},writes=0,operations:string[]=[];
  const workspace={directory:f.root,context:()=>current,saveContext:(_s:unknown,_g:unknown,patch:Record<string,unknown>)=>{writes++;current={...current,...patch};return current;}} as unknown as Workspace;
  const backend=new GhidraContexts(workspace,{} as NativeInputs,{} as CommandContext),owner={context:'c',target:'t'},saved={fingerprint:'b'.repeat(64),fileId:'file',version:3};
- let observed:any={state:'ready',checkedOut:true,checkoutId:2,baseVersion:3,fileId:'file',modified:false,saved,checkouts:[{id:2,version:3}],projectFiles:['t.bin','t.bin.keep']};
+ let observed:any={state:'ready',checkedOut:true,recoverable:false,checkoutId:2,baseVersion:3,fileId:'file',modified:false,saved,checkouts:[{id:2,version:3}],projectFiles:['t.bin','t.bin.keep']};
  Object.assign(backend,{closed:async()=>true,nativeOwner:async()=>({owner}),nativeOperation:async(c:any,op:string)=>{assert.equal(c.checkoutId,2);operations.push(op);return observed;},
   serverView:async()=>({revision:3,snapshot:{id:'shared'},value:{fingerprint:saved.fingerprint}}),nativeReceipt:async()=>({id:'working'}),observeNativeShared:()=>{}});
  const request='q_'+randomUUID(),q={root,owner,operation:'discard',request,fileId:'file',checkoutId:1},result={state:'discarded',checkoutId:2,baseVersion:3,modified:false,saved,retainedKeepFile:'t.bin.keep'};

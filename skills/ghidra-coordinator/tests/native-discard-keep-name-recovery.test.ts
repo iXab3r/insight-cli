@@ -35,3 +35,18 @@ test(`numbered discard backup preserves independent gates: ${problem}`,async t=>
   catch(e){assert.equal(problem,'independent bytes changed');assert.match(String(e),/differs from independent server/);}
   assert.deepEqual(f.workspace.context(f.scope),before);assert.ok(f.calls.every(q=>q.operation==='status'||q.operation==='latest'));
 });
+
+for(const recovery of [true,undefined,null,'false'])
+test(`discard reconciliation retains unproved native recovery state: ${String(recovery)}`,async t=>{
+  const f=await recoveryFixture(t),request='q_'+randomUUID(),name=basename(f.checkout.path)+'.keep.1';
+  const saved={...f.saved,version:2,fingerprint:String(f.state.shared.fingerprint)},value={state:'discarded',checkoutId:4,baseVersion:2,modified:false,saved,retainedKeepFile:name};
+  const q={root:f.checkout.root,owner:f.owner,operation:'discard',request,fileId:f.checkout.fileId,checkoutId:3};
+  const journal=join(f.checkout.root,'operations',request+'-discard.json');await writeFile(journal,JSON.stringify({request:q,result:value}));
+  f.state.status={...f.state.status,checkoutId:4,baseVersion:2,modified:false,saved,checkouts:[{id:4,version:2}],projectFiles:[basename(f.checkout.path),name]};
+  if(recovery===undefined)delete f.state.status.recoverable;else f.state.status.recoverable=recovery;
+  const before=f.workspace.context(f.scope),model=f.workspace.model(f.scope.target),bytes=await readFile(f.bytes),original=await readFile(journal);
+  assert.deepEqual(await f.backend().recoverDiscardNative(f.scope,request,f.checkout),{state:'unknown'});
+  assert.deepEqual(f.workspace.context(f.scope),before);assert.deepEqual(f.workspace.model(f.scope.target),model);
+  assert.deepEqual(await readFile(f.bytes),bytes);assert.deepEqual(await readFile(journal),original);
+  assert.deepEqual(f.calls.map(q=>q.operation),['status']);
+});
