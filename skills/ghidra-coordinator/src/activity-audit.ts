@@ -7,7 +7,7 @@ import {performance} from 'node:perf_hooks';
 import {CliError} from '@eyeauras/cli-factory';
 import {diagnosticFailure} from './diagnostic-error.js';
 
-import {auditLimits,auditPolicy,auditUnavailable,initializeRetention,retentionState,auditStorageMode,requireAuditStorageMode,collectAudit,type AuditPolicy} from './audit-retention.js';
+import {auditLimits,auditPolicy,auditUnavailable,initializeRetention,retentionState,auditStorageMode,requireAuditStorageMode,collectAudit,acquireAuditWriter,type AuditPolicy} from './audit-retention.js';
 export {auditLimits} from './audit-retention.js';
 const applicationId=0x49534155;
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -115,7 +115,7 @@ export class AuditStore {
   if(!uuid.test(operationId)||!kinds.has(event)||!/^[a-z0-9][a-z0-9 -]{0,159}$/.test(command))throw new Error('Invalid internal audit event.');
   const db=this.open(true)!;
   try{
-   db.exec('BEGIN IMMEDIATE');const metadata=this.metadata(db),version=Number(db.prepare('PRAGMA user_version').get()?.user_version);requireAuditStorageMode(db);
+   acquireAuditWriter(db);const metadata=this.metadata(db),version=Number(db.prepare('PRAGMA user_version').get()?.user_version);requireAuditStorageMode(db);
    if(version===1)initializeRetention(db,this.initialPolicy,0);else if(version!==2)unavailable();
    const state=retentionState(db);
    const at=Date.now(),sequence=this.insert(db,operationId,command,event,raw,scope,at);

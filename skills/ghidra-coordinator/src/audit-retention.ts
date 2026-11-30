@@ -28,6 +28,23 @@ export function retentionState(db:DatabaseSync):RetentionState{
 }
 export function auditStorageMode(db:DatabaseSync){return {autoVacuum:Number(db.prepare('PRAGMA auto_vacuum').get()?.auto_vacuum),journalMode:String(db.prepare('PRAGMA journal_mode').get()?.journal_mode)};}
 export function requireAuditStorageMode(db:DatabaseSync){const mode=auditStorageMode(db);if(mode.autoVacuum!==1||mode.journalMode!=='delete')auditUnavailable();}
+const writerWait=new Int32Array(new SharedArrayBuffer(4));
+/** Retry only a definitely unacquired auxiliary DB lock, never INSERT, COMMIT or a tool action. */
+export function acquireAuditWriter(db:DatabaseSync){
+ const deadline=performance.now()+3000;let attempt=0;
+ try{
+  for(;;){
+   const remaining=deadline-performance.now();db.exec('PRAGMA busy_timeout='+Math.max(0,Math.min(50,Math.ceil(remaining))));
+   try{db.exec('BEGIN IMMEDIATE');return;}catch(error){
+    let busy=false;try{const e=error as {code?:unknown;errcode?:unknown};busy=e?.code==='ERR_SQLITE_ERROR'&&typeof e.errcode==='number'&&Number.isSafeInteger(e.errcode)&&e.errcode>0&&[5,6].includes(e.errcode&255);}catch{}
+    if(!busy||performance.now()>=deadline)throw error;
+    // SQLite's long busy-handler backoff can repeatedly miss short free intervals.
+    // Restart it with a bounded jitter so a continuous producer cannot monopolize admission.
+    Atomics.wait(writerWait,0,0,Math.max(0,Math.min(5+(process.pid+attempt++*13)%21,deadline-performance.now())));
+   }
+  }
+ }finally{db.exec('PRAGMA busy_timeout=3000');}
+}
 export function liveAuditBytes(db:DatabaseSync){return (Number(db.prepare('PRAGMA page_count').get()?.page_count)-Number(db.prepare('PRAGMA freelist_count').get()?.freelist_count))*Number(db.prepare('PRAGMA page_size').get()?.page_size);}
 function count(db:DatabaseSync){return Number(db.prepare('SELECT count(*) count FROM events').get()!.count);}
 /** The caller holds BEGIN IMMEDIATE. Summary insertion is direct, never another append/GC call. */

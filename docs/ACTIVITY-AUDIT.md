@@ -77,7 +77,9 @@ reclamation support concurrent writers and durable command starts.
 The shared per-profile policy bounds the committed main database to **16 MiB**, at most
 20000 events and 30 days of history. Its policy and sweep counters are persisted in the store;
 other processes opening the same profile use that policy, rather than allocating per-instance
-journals or relaxing it to their defaults. Independent profiles have independent limits; this is
+journals or relaxing it to their defaults. Short SQLite lock attempts with bounded jitter
+share admission between continuous writers within the existing three-second wait. Only failure
+to acquire the lock is retried; inserts, commits and tool operations are never replayed. Independent profiles have independent limits; this is
 not a machine-wide quota over arbitrarily many profiles.
 
 Count/byte pressure is checked on each append. An active profile also checks age at most every

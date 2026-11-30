@@ -54,3 +54,15 @@ test('a pre-admitted legacy writer is fenced by the schema upgrade before it can
  const root=await fixture(t),store=new AuditStore(join(root,'rolling'));store.append(randomUUID(),'targets list','command.started');let db=new DatabaseSync(store.path);db.exec("DROP TRIGGER audit_writer_v2; ALTER TABLE events DROP COLUMN writer_version; PRAGMA user_version=1; DELETE FROM metadata WHERE key IN ('retentionEvents','retentionDays','retentionBytes','lastSweepMs','gcRuns','lastGcRemoved');");db.close();
  const old=new DatabaseSync(store.path),legacy=old.prepare('INSERT INTO events(at_ms,operation_id,event,command,session,target,request,caller_hash,outcome,data) VALUES(?,?,?,?,?,?,?,?,?,?)');assert.equal(old.prepare('PRAGMA user_version').get()!.user_version,1);store.append(randomUUID(),'targets list','command.started');const before=await readFile(store.path);old.exec('BEGIN IMMEDIATE');assert.throws(()=>legacy.run(Date.now(),randomUUID(),'command.started','targets list',null,null,null,null,null,'{}'),/Incompatible audit writer/);old.exec('ROLLBACK');old.close();assert.deepEqual(await readFile(store.path),before);assert.equal((store.status() as any).maintenance.schemaVersion,2);
 });
+
+test('only unacquired SQLite BUSY locks retry; a successful action and its events execute once',async t=>{
+ const root=await fixture(t),store=new AuditStore(join(root,'busy-retry'));store.append(randomUUID(),'targets list','command.started');const original=DatabaseSync.prototype.exec;let begins=0,actions=0;
+ t.mock.method(DatabaseSync.prototype,'exec',function(this:DatabaseSync,sql:string){if(sql==='BEGIN IMMEDIATE'&&++begins<=2)throw Object.assign(Error('synthetic busy'),{code:'ERR_SQLITE_ERROR',errcode:5});return original.call(this,sql);});
+ assert.equal(await auditCommand(store,'targets list',{},async()=>{actions++;return 7;}),7);t.mock.restoreAll();assert.equal(actions,1);assert.equal(begins,4);assert.equal(store.list().count,3);assert.equal(store.list().items.filter(x=>x.event==='command.succeeded').length,1);
+});
+test('COMMIT BUSY and non-BUSY admission errors are never replayed',async t=>{
+ const root=await fixture(t);for(const phase of ['commit','io'] as const){const store=new AuditStore(join(root,phase));store.append(randomUUID(),'targets list','command.started');const before=await readFile(store.path),original=DatabaseSync.prototype.exec;let begins=0,commits=0,actions=0,warnings=0;
+  t.mock.method(DatabaseSync.prototype,'exec',function(this:DatabaseSync,sql:string){if(sql==='BEGIN IMMEDIATE'){begins++;if(phase==='io')throw Object.assign(Error('synthetic IO'),{code:'ERR_SQLITE_ERROR',errcode:10});}if(sql==='COMMIT'){commits++;if(phase==='commit')throw Object.assign(Error('synthetic COMMIT busy'),{code:'ERR_SQLITE_ERROR',errcode:5});}return original.call(this,sql);});
+  assert.equal(await auditCommand(store,'targets list',{},async()=>{actions++;return 9;},()=>warnings++),9);t.mock.restoreAll();assert.equal(actions,1);assert.equal(warnings,1);assert.equal(begins,1);assert.equal(commits,phase==='commit'?1:0);assert.deepEqual(await readFile(store.path),before);
+ }
+});
