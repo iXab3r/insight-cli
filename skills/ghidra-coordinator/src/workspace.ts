@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import {auditEvent,bindAudit} from './activity-audit.js';
+import {auditEvent,bindAudit,auditHash} from './activity-audit.js';
 import { chmodSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -110,8 +110,8 @@ export class Workspace {
   private namespace!: string;
   private auditPending:(()=>void)[]|undefined;
   private auditRequest(request:{id:string;state:RequestState;context?:string;callerId?:string}){
-    const data={request:request.id,state:request.state,...(request.context?{context:request.context}:{}),...(['unknown','failed'].includes(request.state)?{outcome:'failure'}:request.state==='applied'?{outcome:'success'}:{})};
-    const emit=()=>{if(request.context)try{bindAudit(this.contextById(request.context));}catch{}auditEvent('request.state',data);};
+    const data={request:request.id,state:request.state,...(request.callerId?{callerHash:auditHash(request.callerId)}:{}),...(request.context?{context:request.context}:{}),...(['unknown','failed'].includes(request.state)?{outcome:'failure'}:request.state==='applied'?{outcome:'success'}:{})};
+    const emit=()=>{bindAudit(data);if(request.context)try{bindAudit(this.contextById(request.context));}catch{}auditEvent('request.state',data);};
     if(this.auditPending)this.auditPending.push(emit);else emit();
   }
   constructor(directory: string, readonly profile: string) {

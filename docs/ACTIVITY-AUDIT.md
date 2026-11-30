@@ -27,7 +27,9 @@ Records have schema version, monotonic `sequence`, UTC `at`, owner PID, static c
 event kind and validated internal session/target/context/request IDs when available. The initial
 record for `--session new` may lack a session; later request/outcome records link the generated
 session. Session/target/request filters select the matching attempts, including their start.
-`--trace` joins events to an existing transport trace. A caller-chosen request ID is stored only as SHA-256; `--request` hashes it for lookup.
+`--trace` joins events to an existing transport trace. A caller-chosen request ID is stored only as SHA-256, even if it resembles `q_<UUID>` or
+`a_<UUID>`. Canonical request IDs are bound by committed ledger notifications, not guessed from
+caller inputs or generic command results; `--request` hashes it for lookup.
 
 Research and administration `request.state` events follow a successful ledger transaction commit.
 Rolled-back writes and cached replays do not produce fictitious state transitions. Accepted,

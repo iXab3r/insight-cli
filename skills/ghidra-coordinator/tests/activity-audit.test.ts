@@ -38,7 +38,7 @@ test('durable ledger transitions are audited after commit, including unknown; ro
   assert.throws(()=>(w as any).transaction(()=>{rolledBack=(w as any).insertRequest(context.id,'/set_comment',{text:'PRIVATE_LEDGER_PAYLOAD'},undefined,'synthetic').id;throw Error('rollback');}));
   return {session:context.session,target:target.id};
  });
- const states=store.list({limit:100}).items.filter(x=>x.event==='request.state').reverse();assert.deepEqual(states.map(x=>x.state),['accepted','running','unknown']);assert.ok(states.every(x=>x.request===kept));assert.throws(()=>w.request(rolledBack));assert.ok(store.list().items.every(x=>x.request!==rolledBack));assert.doesNotMatch(JSON.stringify(store.list()),/PRIVATE_CALLER|PRIVATE_LEDGER_PAYLOAD/);
+ const states=store.list({limit:100}).items.filter(x=>x.event==='request.state').reverse();assert.deepEqual(states.map(x=>x.state),['accepted','running','unknown']);assert.ok(states.every(x=>x.request===kept));assert.equal(store.list({request:'PRIVATE_CALLER'}).items.length,5);assert.throws(()=>w.request(rolledBack));assert.ok(store.list().items.every(x=>x.request!==rolledBack));assert.doesNotMatch(JSON.stringify(store.list()),/PRIVATE_CALLER|PRIVATE_LEDGER_PAYLOAD/);
 });
 test('administration replay does not manufacture another execution or request transition',async t=>{
  const {root,store,track}=await fixture(t),w=track(new Workspace(join(root,'workspace'),'default'));let execution=0;
@@ -68,7 +68,7 @@ test('an abruptly ended owned process leaves a durable start and an explicitly u
 test('retention is bounded and visible; sequence pagination stays stable when new events arrive',async t=>{
  const {store:original}=await fixture(t),store=new AuditStore(original.directory,{events:6,days:30});for(let n=0;n<10;n++)store.append(randomUUID(),'targets list','command.started');
  const first=store.list({limit:2});assert.equal(first.prunedEvents,4);assert.equal(first.count,6);assert.equal(first.oldestSequence,5);store.append(randomUUID(),'targets list','command.started');const next=store.list({limit:2,before:first.nextBefore!});assert.ok(next.items.every(x=>x.sequence<first.items.at(-1)!.sequence));assert.ok(next.items.every(x=>!first.items.some(y=>x.sequence===y.sequence)));
- const db=new DatabaseSync(store.path);db.prepare('UPDATE events SET at_ms=0').run();db.close();store.append(randomUUID(),'targets list','command.started');assert.equal(store.list().count,1);assert.equal(store.list().prunedEvents,11);assert.ok((await stat(store.path)).size<1024*1024);
+ const db=new DatabaseSync(store.path);db.prepare("UPDATE metadata SET value='5.0' WHERE key='prunedEvents'").run();db.prepare('UPDATE events SET at_ms=0').run();db.close();store.append(randomUUID(),'targets list','command.started');assert.equal(store.list().count,1);assert.equal(store.list().prunedEvents,11);assert.ok((await stat(store.path)).size<1024*1024);
 });
 test('corrupt, linked and future-schema history is preserved and refused, never silently reset',async t=>{
  const {root,store}=await fixture(t);await mkdir(store.directory);await writeFile(store.path,'PRIVATE_CORRUPT_BYTES');assert.throws(()=>store.list(),/preserve/);assert.throws(()=>store.append(randomUUID(),'targets list','command.started'));assert.equal(await readFile(store.path,'utf8'),'PRIVATE_CORRUPT_BYTES');
@@ -80,4 +80,17 @@ test('reader/export revalidates records and cannot expose newly injected payload
  const {store}=await fixture(t),failure=new CliError('PRIVATE_MESSAGE',{code:'coordinator.transport',result:{transport:{phase:'fetch',method:'GET',port:19000,causeCodes:['ECONNRESET']}}});await assert.rejects(auditCommand(store,'ghidra open',{},async()=>{throw failure;}));
  const db=new DatabaseSync(store.path),row=db.prepare("SELECT seq,data FROM events WHERE event='command.failed'").get()!,data=JSON.parse(String(row.data));data.argv=['PRIVATE_INJECTED'];data.password='PRIVATE_INJECTED';data.failure.transport.message='PRIVATE_INJECTED';data.failure.transport.causeCodes.push('PRIVATE_INJECTED');db.prepare('UPDATE events SET data=? WHERE seq=?').run(JSON.stringify(data),Number(row.seq));db.close();
  const page=store.list();assert.doesNotMatch(JSON.stringify(page),/PRIVATE/);assert.deepEqual((page.items[0]!.failure as any).transport.causeCodes,['ECONNRESET']);
+});
+
+test('caller-chosen q/a UUIDs are hashed even when a command result echoes requestId',async t=>{
+ const {store}=await fixture(t);for(const prefix of ['q_','a_']){const caller=prefix+randomUUID();await auditCommand(store,'targets list',{requestId:caller},async()=>({requestId:caller,request:caller}));const page=store.list({request:caller});assert.equal(page.items.length,2);assert.ok(page.items.every(x=>typeof x.callerHash==='string'));assert.ok(page.items.every(x=>x.request===undefined));assert.equal(JSON.stringify(page).includes(caller),false);}
+});
+test('invalid audit metadata refuses append and retention before any bytes can change',async t=>{
+ const {root}=await fixture(t);for(const [key,value]of [['storeId','corrupt-store'],['prunedEvents','not-a-count']] as const){
+  const store=new AuditStore(join(root,key));store.append(randomUUID(),'targets list','command.started');const db=new DatabaseSync(store.path);db.prepare('UPDATE events SET at_ms=0').run();db.prepare('UPDATE metadata SET value=? WHERE key=?').run(value,key);db.close();const before=await readFile(store.path),warnings:string[]=[];let effects=0;
+  assert.equal(await auditCommand(store,'targets list',{},async()=>{effects++;return 'success';},code=>warnings.push(code)),'success');assert.equal(effects,1);assert.ok(warnings.length>0);assert.throws(()=>store.list(),/preserve/);assert.throws(()=>store.status(),/preserve/);assert.deepEqual(await readFile(store.path),before);
+ }
+});
+test('unfinished-status rows use the same validation as list and cannot leak corrupted columns',async t=>{
+ const {store}=await fixture(t);store.append(randomUUID(),'targets list','command.started');const db=new DatabaseSync(store.path);db.prepare('UPDATE events SET command=?,operation_id=?').run('PRIVATE_STATUS_CANARY','PRIVATE_STATUS_CANARY');db.close();const before=await readFile(store.path);assert.throws(()=>store.list(),/preserve/);assert.throws(()=>store.status(),/preserve/);assert.deepEqual(await readFile(store.path),before);
 });
