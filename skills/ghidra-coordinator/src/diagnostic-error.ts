@@ -21,6 +21,7 @@ const errorCodes=new Set([
 function field(value:unknown,key:string):unknown {
  try{return value&&typeof value==='object'?(value as Record<string,unknown>)[key]:undefined;}catch{return undefined;}
 }
+function array(value:unknown):value is unknown[]{try{return Array.isArray(value);}catch{return false;}}
 export type TransportPhase='fetch'|'body'|'status';
 /** Machine categories only: never exception messages, stacks, addresses, headers or response data. */
 export function transportDiagnostic(error:unknown,phase:TransportPhase,method:string,port:number,status?:number){
@@ -29,22 +30,24 @@ export function transportDiagnostic(error:unknown,phase:TransportPhase,method:st
   const value=queue.shift();if(!value||seen.has(value))continue;seen.add(value);
   const code=field(value,'code');if(typeof code==='string'&&networkCodes.has(code)&&codes.size<4)codes.add(code);
   const cause=field(value,'cause');if(cause)queue.push(cause);
-  const errors=field(value,'errors'),length=field(errors,'length');if(Array.isArray(errors)&&typeof length==='number')for(let i=0;i<4&&i<length;i++)queue.push(field(errors,String(i)));
+  const errors=field(value,'errors'),length=field(errors,'length');if(array(errors)&&typeof length==='number')for(let i=0;i<4&&i<length;i++)queue.push(field(errors,String(i)));
  }
  const name=field(error,'name');
  return {phase,method,port,...(typeof name==='string'&&names.has(name)?{errorName:name}:{}),causeCodes:[...codes],...(status!==undefined?{httpStatus:status}:{})};
 }
 /** Revalidate even our own error results before persisting any structured diagnostics. */
 export function diagnosticFailure(error:unknown):Record<string,unknown>|undefined {
+ try{
  if(!(error instanceof CliError)||!errorCodes.has(error.code))return undefined;
  const result:Record<string,unknown>={code:error.code},raw=field(error.result,'transport')??field(field(error.result,'detail'),'transport');
  const phase=field(raw,'phase'),method=field(raw,'method'),port=field(raw,'port');
  if(typeof phase!=='string'||!['fetch','body','status'].includes(phase)||typeof method!=='string'||!['GET','POST'].includes(method)||!Number.isSafeInteger(port)||Number(port)<0||Number(port)>65535)return result;
  const name=field(raw,'errorName'),codes=field(raw,'causeCodes'),status=field(raw,'httpStatus'),safeCodes:string[]=[];
  const length=field(codes,'length');
- if(Array.isArray(codes)&&typeof length==='number')for(let i=0;i<4&&i<length;i++){const code=field(codes,String(i));if(typeof code==='string'&&networkCodes.has(code))safeCodes.push(code);}
+ if(array(codes)&&typeof length==='number')for(let i=0;i<4&&i<length;i++){const code=field(codes,String(i));if(typeof code==='string'&&networkCodes.has(code))safeCodes.push(code);}
  result.transport={phase,method,port,...(typeof name==='string'&&names.has(name)?{errorName:name}:{}),
   causeCodes:safeCodes,
   ...(Number.isInteger(status)&&Number(status)>=100&&Number(status)<=599?{httpStatus:status}:{})};
  return result;
+ }catch{return undefined;}
 }

@@ -9,11 +9,9 @@ import {diagnosticFailure} from './diagnostic-error.js';
 interface Correlation {session?:unknown;target?:unknown}
 interface Trace {id:string;command:string;started:number;rows:Record<string,unknown>[];parent?:string;overflow:{count:number};scope:Record<string,string>}
 const current=new AsyncLocalStorage<Trace>(),writes=new Map<string,Promise<void>>();
-function throwWithTrace(error:CliError,traceId:string):never{
- let enriched:CliError;
- try{enriched=new CliError(error.message,{code:error.code,exitCode:error.exitCode,next:error.next,result:{...error.result as Record<string,unknown>,traceId}});}
- catch{throw error;}
- throw enriched;
+function withTrace(error:CliError,traceId:string):CliError{
+ try{return new CliError(error.message,{code:error.code,exitCode:error.exitCode,next:error.next,result:{...error.result as Record<string,unknown>,traceId}});}
+ catch{return error;}
 }
 function correlation(value:unknown):Record<string,string>{
  const result:Record<string,string>={};
@@ -34,15 +32,16 @@ export async function traceCommand<T>(root:string,command:string,action:()=>Prom
  const trace:Trace={id:randomUUID(),command,started:performance.now(),rows:[],overflow:{count:0},scope:correlation(selected)},at=new Date().toISOString();
  try{const value=await current.run(trace,()=>timed('facade.command',command,action));Object.assign(trace.scope,correlation(value));return value;}
  catch(error){
-  if(error instanceof CliError){
+  let reported=error;
+  try{if(error instanceof CliError){
    Object.assign(trace.scope,correlation(error.result));
    // Domain replays keep their recorded envelope; only a transport attempt gains a trace link.
    if((['coordinator.transport','coordinator.timeout','coordinator.cancelled'].includes(error.code)||error.code==='coordinator.remote'&&diagnosticFailure(error)?.transport)&&
       (error.result===undefined||error.result&&typeof error.result==='object'&&!Array.isArray(error.result))){
-    throwWithTrace(error,trace.id);
+    reported=withTrace(error,trace.id);
    }
-  }
-  throw error;
+  }}catch{}
+  throw reported;
  }
  finally{
   const directory=join(root,'diagnostics'),path=join(directory,'timings.jsonl'),previous=writes.get(path)??Promise.resolve();

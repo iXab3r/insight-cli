@@ -245,6 +245,7 @@ function scopedFailures(entry:CommandDefinition,owner:Owner,parents:string[]=[])
       });
     }catch(error){
       let selected;try{selected=scope(input.options);}catch{throw error;}
+      if(selected.session==='new')throw error;
       if(!(error instanceof CliError))throw error;
       const result=error.result&&typeof error.result==='object'&&!Array.isArray(error.result)?error.result:{};
       throw new CliError(error.message,{code:error.code,exitCode:error.exitCode,next:error.next,result:{...result,...selected}});

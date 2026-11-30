@@ -73,3 +73,16 @@ test('recovered unknown outcomes keep their recorded envelope even when it conta
  const {CliError}=await import('@eyeauras/cli-factory');const f=await createCliFixture(t,{applicationId:'insight-cli'}),root=join(f.root,'unknown-replay');const failure=new CliError('Retained outcome',{code:'coordinator.unknown',result:{requestId:'synthetic-unknown',state:'unknown',transport:{phase:'fetch',method:'POST',port:19000,causeCodes:['ECONNRESET']}}});
  await assert.rejects(traceCommand(root,'ghidra merge',async()=>{throw failure;}),error=>error===failure);assert.equal(Object.hasOwn(failure.result as object,'traceId'),false);
 });
+
+
+test('failed open with a registered target retains the generated session in CLI output and traces',async t=>{
+ const {CliError}=await import('@eyeauras/cli-factory');const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']}]});let workspace!:Workspace,failNext=false,generated='',attempts=0;
+ const app=f.createApplication(runtime=>createInsightCli({runtime,backend:w=>{workspace=w;const backend=new SessionBackend(w),open=backend.open.bind(backend);backend.open=async(scope,request)=>{if(!failNext)return open(scope,request);generated=scope.session;attempts++;throw new CliError('Synthetic transport failure',{code:'coordinator.transport',result:{operation:'/mcp/schema',transport:{phase:'fetch',method:'GET',port:19000,causeCodes:['ECONNRESET']}}});};return backend;}}));
+ const input=join(f.root,'owned-correlation.exe');await writeFile(input,'owned correlation input');const first=await f.json(app,['ghidra','open',input,'--session','new']) as any;failNext=true;
+ const failed=await f.run(app,['ghidra','open','--session','new','--target',first.target,'--request-id','synthetic-open-failure','--json']);assert.notEqual(failed.exitCode,0);const value=JSON.parse(failed.stdout);assert.equal(value.session,generated);assert.notEqual(value.session,'new');assert.equal(value.target,first.target);assert.match(value.traceId,/^[0-9a-f-]{36}$/);assert.equal(attempts,1);
+ const rows=(await readFile(join(workspace.directory,'diagnostics/timings.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line)).filter(row=>row.trace===value.traceId);assert.ok(rows.length);assert.ok(rows.every(row=>row.session===generated&&row.target===first.target));assert.ok(rows.some(row=>row.failure?.transport?.causeCodes.includes('ECONNRESET')));
+});
+test('unusual thrown values cannot be replaced by diagnostic inspection failures',async t=>{
+ const {transportDiagnostic,diagnosticFailure}=await import('../src/diagnostic-error.js');const {proxy,revoke}=Proxy.revocable({},{});revoke();assert.deepEqual(transportDiagnostic(proxy,'fetch','GET',19000).causeCodes,[]);assert.equal(diagnosticFailure(proxy),undefined);
+ const f=await createCliFixture(t,{applicationId:'insight-cli'});let rejected=false;try{await traceCommand(join(f.root,'unusual-error'),'ghidra open',async()=>{throw proxy;});}catch(error){rejected=true;assert.equal(error===proxy,true);}assert.equal(rejected,true);
+});
