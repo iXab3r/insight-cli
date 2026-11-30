@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import {auditEvent,bindAudit,auditHash} from './activity-audit.js';
 import { chmodSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -107,6 +108,12 @@ export class Workspace {
   readonly artifacts: Artifacts;
   private readonly db: DatabaseSync;
   private namespace!: string;
+  private auditPending:(()=>void)[]|undefined;
+  private auditRequest(request:{id:string;state:RequestState;context?:string;callerId?:string}){
+    const data={request:request.id,state:request.state,...(request.callerId?{callerHash:auditHash(request.callerId)}:{}),...(request.context?{context:request.context}:{}),...(['unknown','failed'].includes(request.state)?{outcome:'failure'}:request.state==='applied'?{outcome:'success'}:{})};
+    const emit=()=>{bindAudit(data);if(request.context)try{bindAudit(this.contextById(request.context));}catch{}auditEvent('request.state',data);};
+    if(this.auditPending)this.auditPending.push(emit);else emit();
+  }
   constructor(directory: string, readonly profile: string) {
     text(profile);
     mkdirSync(directory, {recursive: true, mode: 0o700});
@@ -151,8 +158,9 @@ export class Workspace {
   close() { this.db.close(); }
   private transaction<T>(action: () => T): T {
     this.db.exec('BEGIN IMMEDIATE');
-    try { const result = action(); this.db.exec('COMMIT'); return result; }
-    catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    const previous=this.auditPending,events:(()=>void)[]=[];this.auditPending=events;
+    try {const result=action();this.db.exec('COMMIT');this.auditPending=previous;for(const emit of events)emit();return result;}
+    catch(error){this.auditPending=previous;this.db.exec('ROLLBACK');throw error;}
   }
   private rememberArtifact(artifact: Artifact) {
     this.artifacts.path(artifact);
@@ -239,6 +247,7 @@ export class Workspace {
     const request: ResearchRequest = {id: 'q_' + randomUUID(), operation: text(operation, 128), intent,
       context, state: 'accepted', ...(callerId === undefined ? {} : {callerId: id(callerId)}), createdAt: now(), updatedAt: now()};
     this.db.prepare('INSERT INTO requests VALUES(?,?,?,?,?,?)').run(request.id, callerId ?? null, hash, context, request.state, bounded(request));
+    this.auditRequest(request);
     return request;
   }
   reserveOpen(target: string, session: string | 'new', settings: GhidraLoadSettings, callerId?: string, mode?: 'headless'|'gui'): OpenReservation {
@@ -423,6 +432,7 @@ export class Workspace {
       }
       const request:AdministrationRequest={id:'a_'+randomUUID(),operation,intent,state:'accepted',...(callerId?{callerId}:{}),createdAt:now(),updatedAt:now()};
       this.db.prepare('INSERT INTO administration_requests VALUES(?,?,?,?,?)').run(request.id,callerId??null,hash,request.state,bounded(request));
+      this.auditRequest(request);
       return {request,replay:false};
     });
   }
@@ -456,7 +466,7 @@ export class Workspace {
         if(previous.state!==state||stable(previous.result)!==stable(result))fail('idempotency','A completed administration outcome is immutable.');return previous;}
       if(state==='running'&&previous.state!=='accepted')fail('blocked','Administration operation already started; do not replay it.');
       const next={...previous,state,...(result===undefined?{}:{result}),updatedAt:now()};
-      this.db.prepare('UPDATE administration_requests SET state=?,data=? WHERE id=?').run(state,bounded(next),request);return next;
+      this.db.prepare('UPDATE administration_requests SET state=?,data=? WHERE id=?').run(state,bounded(next),request);this.auditRequest(next);return next;
     });
   }
   unresolved(scope: Scope): ResearchRequest[] {
@@ -470,6 +480,7 @@ export class Workspace {
       if (previous.state !== 'accepted') fail('blocked', 'Request already started; reconcile its recorded outcome before continuing.');
       const next = {...previous, state: 'running' as const, ...(execution===undefined?{}:{execution}), updatedAt: now()};
       this.db.prepare('UPDATE requests SET state=?,data=? WHERE id=?').run(next.state, bounded(next), next.id);
+      this.auditRequest(next);
       return next;
     });
   }
@@ -485,6 +496,7 @@ export class Workspace {
     if (state === 'applied' && previous.state === 'accepted') fail('binding', 'Request must start before an effect can be acknowledged.');
     const next = {...previous, state, result, updatedAt: now()};
     this.db.prepare('UPDATE requests SET state=?,data=? WHERE id=?').run(next.state, bounded(next), next.id);
+      this.auditRequest(next);
     return next;
   }
   establishModel(target: string, revision: number, snapshot: Artifact) {

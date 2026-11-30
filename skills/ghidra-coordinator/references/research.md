@@ -215,14 +215,45 @@ receipt can identify `explicit_close`, `view_replaced`, `mode_changed`, `startup
 establish whether Factory exited due to idle, explicit stop, a signal or another cause. A current
 receipt without a matching stop receipt reports `unobserved`, not a claim that the PID is live.
 
+Use `audit list --failures --json` for CLI activity, `audit list --command "ghidra gc" --json`
+for cleanup attempts, `audit show <operationId> --json` for an attempt, and
+`audit export --output new-audit.json --json` for a bounded sanitized export. `audit status`
+reports the independent profile control log, retention, missing outcomes and coverage. These
+commands do not start Ghidra and remain available if analysis storage is unavailable. The
+audit is separate from the research ledger: a missing terminal record or expired history never
+authorizes replay or cleanup. Caller request IDs and GC resource paths are hashed; secrets,
+payloads and raw exception text are excluded. Retention is shared per profile: at most 16 MiB/20000 events, with age checks for 30-day history
+on activity. `audit list --event audit.gc --json` shows automatic cleanup itself; its reports count
+against the same limits and cannot recursively trigger GC. `audit status` exposes sweep counters
+and actual file size. stderr warnings report failed writes; subsequent writes in that command
+are skipped. Explicit exports remain caller-owned. Factory pre-dispatch/profile and client/IPC stages remain
+outside module coverage.
+
 Internal correlated timing diagnostics live under profile workspace `diagnostics/timings.jsonl`,
 with one previous segment and an eight-MiB rotation threshold. They contain operation names,
 timestamps, correlation/parent IDs, duration and success/failure, not argv, source, payloads or
 exception text. They are an internal troubleshooting format, not a public trace API. Nested spans
 must not be added to their parents. `facade.command` starts at the handler and ends before Factory
 serializes the response; client startup, IPC and response overhead are not separately measured.
-Tracing is best-effort and cannot change program outcomes. Empty runtime readiness checks still
-avoid creating a research workspace. The Factory idle policy remains unchanged.
+For traced transport failures with an object result, `traceId` identifies the corresponding attempt.
+Rows include validated session/target IDs when available, the fixed error category, and safe
+transport details: `fetch` versus `body` versus HTTP `status`, method, loopback port, HTTP status
+and allowlisted network cause codes such as `ECONNRESET` or `UND_ERR_SOCKET`. Exception messages,
+stacks, URLs with selectors, tokens, headers and response bodies are not persisted in these rows.
+A socket code describes the observed failure, not proof of which peer or operating-system event
+caused it. Neither the category nor the trace ID authorizes replaying an uncertain mutation.
+
+Use `storage show --json` in the selected profile to locate its configured storage, then inspect
+`workspace/diagnostics/timings.jsonl` (and `.previous`) by `traceId`. For current durable state use
+`sessions status <session> --target <target> --json`; for retained process transitions use
+`ghidra diagnostics lifecycle --session <session> --target <target> --json`. The lifecycle command
+does not start or probe Ghidra. GC has separate durable summary receipts in `workspace/gc/`;
+request/publication journals remain authoritative for recovery.
+
+Tracing is best-effort and cannot change program outcomes. Missing rows do not prove no action;
+rotation, the per-command 1024-span cap and failed diagnostic writes can limit retained history.
+Empty runtime readiness checks still avoid creating a research workspace. The Factory idle policy
+remains unchanged.
 
 For sparse PE32+/AMD64 interior addresses, `functions inspect --resolve-address
 containing-or-pe-runtime --max-unwind-bytes 4194304` uses fully validated current mapped runtime

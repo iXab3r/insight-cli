@@ -1,5 +1,9 @@
 # Agent CLI scenarios
 
+For CLI self-diagnosis, use `audit list --failures`, `audit show <operationId>` and
+`audit export --output new-audit.json`. The [activity audit](ACTIVITY-AUDIT.md) explains
+GC actions, request/trace correlation, retention, privacy and explicit coverage gaps.
+
 The [business acceptance hierarchy](BUSINESS-SCENARIOS.md) fixes 25 agent-outcome
 scenarios, including several CLIs on the same EXE and required prepared-base acceleration
 with three Ghidra workers. Its executable Gherkin workflows and frozen benchmark are described in

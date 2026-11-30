@@ -57,6 +57,7 @@ import {codeReferenceCommands} from './code-references.js';
 import {stringAnchorCommands} from './string-anchors.js';
 import {contextDiagnosticCommands} from './context-diagnostics.js';
 import {traceCommand} from './internal-timing.js';
+import {ActivityAudit} from './audit-commands.js';
 import {timedBackend} from './timed-backend.js';
 import {readInitialProgress} from './initial-progress.js';
 
@@ -245,12 +246,13 @@ function scopedFailures(entry:CommandDefinition,owner:Owner,parents:string[]=[])
       });
     }catch(error){
       let selected;try{selected=scope(input.options);}catch{throw error;}
+      if(selected.session==='new')throw error;
       if(!(error instanceof CliError))throw error;
       const result=error.result&&typeof error.result==='object'&&!Array.isArray(error.result)?error.result:{};
       throw new CliError(error.message,{code:error.code,exitCode:error.exitCode,next:error.next,result:{...result,...selected}});
     }
     };
-    return path[1]==='open'||input.options.session&&input.options.target?traceCommand(join(analysisDirectory(c),'workspace'),name,execute):execute();
+    return path[1]==='open'||input.options.session&&input.options.target?traceCommand(join(analysisDirectory(c),'workspace'),name,execute,{session:input.options.session,target:input.options.target}):execute();
   }}:{})};
 }
 
@@ -465,6 +467,11 @@ export function createDefinition(options: Options = {}): CliDefinition {
     scopedFailures({...entry,children:extendQueries(extendQueries(extendQueries(entry.children??[],queryCommands(c=>owner.selected(c).research)),
       mutationCommands(c=>owner.selected(c).research)),[...codeReferenceCommands(c=>owner.selected(c).research),...stringAnchorCommands(c=>owner.selected(c).research),...contextDiagnosticCommands(c=>owner.selected(c).research,c=>owner.selected(c).workspace),...sdkCommands(c=>owner.selected(c).research),...sdkFileCommands(c=>owner.selected(c).sdkFiles),...trackingCommands(c=>owner.selected(c).tracking),...crossCommands(c=>owner.selected(c).research),...administrationCommands(c=>owner.selected(c).administration,options.backend?undefined:async c=>{const status=await new RuntimeManager(c).status();return status.state==='not_ready'?{...status.server,connected:false,state:'runtime_not_ready',missing:status.missing}:undefined;}),
         ...extensionCommands(c=>new Extensions(join(analysisDirectory(c),'workspace'))),...extensionInventoryCommands(c=>owner.selected(c).backend),...pluginCommands(c=>owner.selected(c).ui),...synchronizationCommands(c=>owner.selected(c).synchronization),...utilityCommands(),...runtimeCommands((c,action,quiescent)=>owner.runtime(c,action,quiescent)),...lifecycleCommands(c=>owner.selected(c).lifecycle,c=>new RuntimeManager(c).status()),...projectCommands(c=>owner.selected(c).projects),...uiCommands(c=>owner.selected(c).ui),...debuggerCommands(c=>owner.selected(c).debugger),...archiveCommands(c=>owner.selected(c).archive)])},owner):entry);
-  return {...definition,commands:[...(commands??[]).map(e=>storage.wrap(e)),storage.commands()]};
+  const audit=new ActivityAudit(),auth=definition.auth!;
+  return {...definition,auth:{...auth,
+    login:(c,o)=>audit.run(c,'auth login',{args:{},options:{}},()=>auth.login(c,o)),
+    status:c=>audit.run(c,'auth status',{args:{},options:{}},()=>auth.status(c)),
+    logout:c=>audit.run(c,'auth logout',{args:{},options:{}},()=>auth.logout(c)),
+  },commands:[...[...(commands??[]).map(e=>storage.wrap(e)),storage.commands()].map(e=>audit.wrap(e)),audit.commands()]};
 }
 export const createInsightCli=(options:Options={})=>createCli(createDefinition(options));

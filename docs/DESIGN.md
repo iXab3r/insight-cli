@@ -59,6 +59,16 @@ publication mechanisms, with its historical behavior recorded below. The agreed 
 are in [CLI scenarios](CLI-SCENARIOS.md); [the milestone plan](PLAN.md) and
 [work items](WORK-ITEMS.md) retain the delivery contract and checkpoint history.
 
+### Activity audit
+
+The [activity audit](ACTIVITY-AUDIT.md) records admitted facade commands, committed request
+transitions, GC actions and safe transport failures in a separate bounded profile control store.
+It is available even when configured analysis storage is unavailable. Its history is diagnostic,
+not recovery authority; Factory still owns admission and IPC. Its automatic self-GC shares a
+per-profile 16-MiB/20000-event cap across instances and records each sweep atomically without
+recursive logging. History deletion never grants research cleanup or replay authority. No research ledger migration or
+mutation replay is introduced.
+
 ### Navigation observations and lifecycle diagnostics
 
 The owner approved the benchmark diagnostic extension on 2026-10-20. ReadOnly
@@ -68,7 +78,11 @@ function/instruction/reference/defined-data observations. It does not run analys
 ReadOnly `ghidra diagnostics lifecycle` reads retained start/restore/stop observations without
 starting or probing Ghidra. Unknown historical causes stay unknown; owner disposal does not
 establish a Factory idle timeout. Factory retains IPC/lifecycle ownership and the idle policy.
-Internal correlated spans observe existing facade boundaries; they are not a public trace API
+Internal correlated spans retain validated session/target IDs and allowlisted failure categories,
+including HTTP phase/status and network cause codes without raw exception text or request data.
+Traced transport errors carry a diagnostic `traceId` for locating their retained attempt. Diagnostic
+failure cannot turn acknowledged research into a failed operation or authorize mutation replay.
+These spans observe existing facade boundaries; they are not a public trace API
 and cannot separately infer client startup/IPC/response stages absent Factory hooks. The
 [research reference](../skills/ghidra-coordinator/references/research.md) specifies bounds and
 interpretation. Diagnostic data resides in configured profile workspace storage.

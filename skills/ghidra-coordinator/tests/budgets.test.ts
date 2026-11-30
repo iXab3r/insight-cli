@@ -22,6 +22,6 @@ test('save deadline retains its phase and setting and sends no retry',async t=>{
  t.mock.method(AbortSignal,'timeout',(ms:number)=>ms===30000?new AbortController().signal:AbortSignal.abort());
  const fetch=async(input:string|URL|Request,init?:RequestInit)=>{requests++;init!.signal!.throwIfAborted();return Response.json({tools:[{path:'/save_program',method:'GET',params:[]}]});};
  await assert.rejects(new HttpBridge('http://127.0.0.1:19000',fetch as typeof globalThis.fetch).call('/save_program'),(error:unknown)=>{
-  const e=error as {code:string;result:unknown};assert.equal(e.code,'coordinator.timeout');assert.deepEqual(e.result,{operation:'/save_program',timeoutMilliseconds:120000,phase:'save',budgetSetting:'saveSeconds',outcome:'unknown'});return true;
+  const e=error as {code:string;result:{transport:unknown}};assert.equal(e.code,'coordinator.timeout');const {transport,...saved}=e.result;assert.deepEqual(saved,{operation:'/save_program',timeoutMilliseconds:120000,phase:'save',budgetSetting:'saveSeconds',outcome:'unknown'});assert.deepEqual(transport,{phase:'fetch',method:'GET',port:19000,errorName:'AbortError',causeCodes:[]});return true;
  });assert.equal(requests,2);
 });

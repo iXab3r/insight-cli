@@ -476,3 +476,15 @@ test('ending a missing checkout archives its stale receipts after the server pro
  assert.equal((await readdir(join(f.workspace.directory,'native-discards',f.target.id))).length,1);
  assert.deepEqual(calls.at(-1),{root,operation:'abandon',check:false,fileId:'file',checkoutId:3,baseVersion:1,owner:{protocol:'native-checkout-v1',context:c.id,target:f.target.id,path:'/'+f.target.id+'.bin',repository:'owned'}});
 });
+
+test('audit observes real GC deletion, planning and retention without leaking resource names',async t=>{
+ const {AuditStore,auditCommand}=await import('../src/activity-audit.js');const f=await fixture(t),store=new AuditStore(join(f.root,'audit'));
+ const old=await f.snapshot('PRIVATE_GC_BYTES'),stage=await f.stage(f.context);await request(f,'applied',old,{state:'applied'});
+ await auditCommand(store,'ghidra gc',{},()=>collectStorage(f.workspace,f.port,true));assert.ok(await exists(f.workspace.artifacts.path(old)));let rows=store.list({limit:1000}).items;assert.ok(rows.some(x=>x.event==='gc.remove.planned'));assert.ok(!rows.some(x=>x.event==='gc.remove.succeeded'));
+ await auditCommand(store,'ghidra gc',{},()=>collectStorage(f.workspace,f.port,false));rows=store.list({limit:1000}).items;assert.equal(await exists(f.workspace.artifacts.path(old)),false);assert.ok(rows.some(x=>x.event==='gc.remove.started'));assert.ok(rows.some(x=>x.event==='gc.remove.succeeded'));assert.ok(rows.some(x=>x.event==='gc.remove.succeeded'&&x.artifact===old.id));assert.ok(rows.some(x=>x.event==='gc.finished'&&Number(x.bytes)>0));assert.ok(rows.filter(x=>x.event==='gc.remove.succeeded').every(x=>typeof x.resourceHash==='string'));assert.doesNotMatch(JSON.stringify(rows),/PRIVATE_GC_BYTES|user-notes|view\.rep/);assert.ok(await exists(join(stage,'exports','user-notes.txt')));
+});
+test('GC collection failure is recorded and propagated without pretending it completed',async t=>{
+ const {AuditStore,auditCommand}=await import('../src/activity-audit.js');const f=await fixture(t),store=new AuditStore(join(f.root,'audit'));const failure=new Error('PRIVATE_GC_FAILURE');const read=f.workspace.allContexts.bind(f.workspace);f.workspace.allContexts=()=>{throw failure;};
+ await assert.rejects(auditCommand(store,'ghidra gc',{},()=>collectStorage(f.workspace,f.port,false)),error=>error===failure);f.workspace.allContexts=read;
+ const rows=store.list().items;assert.ok(rows.some(x=>x.event==='gc.failed'));assert.ok(!rows.some(x=>x.event==='gc.finished'));assert.ok(rows.some(x=>x.event==='command.failed'));assert.doesNotMatch(JSON.stringify(rows),/PRIVATE_GC_FAILURE/);
+});
