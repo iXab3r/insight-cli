@@ -2,6 +2,7 @@ import { fail, object } from './model.js';
 import {parseDomainJson} from './json.js';
 import {timed} from './internal-timing.js';
 import {CliError} from '@eyeauras/cli-factory';
+import {transportDiagnostic,type TransportPhase} from './diagnostic-error.js';
 
 export interface Descriptor { path: string; method: string; params: { name: string; source: string }[] }
 /** The pinned GhidraMCP HTTP side of a dedicated bridge. No discovery by project name. */
@@ -24,23 +25,24 @@ export class HttpBridge {
     const saving=path==='/save_program'||path==='/export_program';
     const timeoutMilliseconds=this.timeoutMilliseconds??(saving?this.saveTimeoutMilliseconds:path==='/import_file'?600000:30000);
     const signal=this.signal?AbortSignal.any([this.signal,AbortSignal.timeout(timeoutMilliseconds)]):AbortSignal.timeout(timeoutMilliseconds);
-    const transportFailure=()=>{
-      if(this.signal?.aborted)fail('cancelled',`Ghidra request ${path} was cancelled; its outcome may require reconciliation.`,{operation:path});
-      if(signal.aborted)fail('timeout',`Ghidra request ${path} exceeded ${timeoutMilliseconds/1000} seconds; its outcome may require reconciliation.${saving?' Configure profile saveSeconds before future work; inspect sessions status and never replay an uncertain script.':''}`,{operation:path,timeoutMilliseconds,...(saving?{phase:'save',budgetSetting:'saveSeconds',outcome:'unknown'}:{})});
-      fail('transport',`Ghidra request ${path} did not complete; its outcome may require reconciliation.`,{operation:path});
+    const transportFailure=(error:unknown,phase:TransportPhase)=>{
+      const detail={operation:path,transport:transportDiagnostic(error,phase,method,Number(url.port))};
+      if(this.signal?.aborted)fail('cancelled',`Ghidra request ${path} was cancelled; its outcome may require reconciliation.`,detail);
+      if(signal.aborted)fail('timeout',`Ghidra request ${path} exceeded ${timeoutMilliseconds/1000} seconds; its outcome may require reconciliation.${saving?' Configure profile saveSeconds before future work; inspect sessions status and never replay an uncertain script.':''}`,{...detail,timeoutMilliseconds,...(saving?{phase:'save',budgetSetting:'saveSeconds',outcome:'unknown'}:{})});
+      fail('transport',`Ghidra request ${path} did not complete; its outcome may require reconciliation.`,detail);
     };
     for (const [name, value] of Object.entries(query)) url.searchParams.set(name, String(value));
     let response: Response;
     try {
       response = await this.fetch(url, { method, redirect: 'error', signal, headers: { ...(this.token ? { Authorization: 'Bearer ' + this.token } : {}), ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}) }, ...(method === 'POST' ? { body: JSON.stringify(body) } : {}) });
-    } catch { return transportFailure(); }
-    if (!response.ok) fail('remote', 'Ghidra bridge rejected the operation.');
+    } catch(error) { return transportFailure(error,'fetch'); }
+    if (!response.ok) fail('remote', 'Ghidra bridge rejected the operation.',{operation:path,transport:transportDiagnostic(undefined,'status',method,Number(url.port),response.status)});
     // Bound even a chunked/malformed service response; never persist raw payloads as logs.
     const reader = response.body?.getReader();
     if (!reader) fail('malformed', 'Ghidra bridge returned an empty body.');
     const chunks: Uint8Array[] = []; let length = 0;
     try { for (;;) { const next = await reader.read(); if (next.done) break; length += next.value.byteLength; if (length > 1024 * 1024) fail('limit', 'Ghidra response exceeded one MiB.'); chunks.push(next.value); } }
-    catch(error){if(error instanceof CliError)throw error;return transportFailure();}
+    catch(error){if(error instanceof CliError)throw error;return transportFailure(error,'body');}
     finally { await reader.cancel().catch(() => {}); }
     const text = Buffer.concat(chunks).toString('utf8');
     let result: unknown;

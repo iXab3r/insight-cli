@@ -250,7 +250,7 @@ function scopedFailures(entry:CommandDefinition,owner:Owner,parents:string[]=[])
       throw new CliError(error.message,{code:error.code,exitCode:error.exitCode,next:error.next,result:{...result,...selected}});
     }
     };
-    return path[1]==='open'||input.options.session&&input.options.target?traceCommand(join(analysisDirectory(c),'workspace'),name,execute):execute();
+    return path[1]==='open'||input.options.session&&input.options.target?traceCommand(join(analysisDirectory(c),'workspace'),name,execute,{session:input.options.session,target:input.options.target}):execute();
   }}:{})};
 }
 

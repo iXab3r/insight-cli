@@ -68,7 +68,11 @@ function/instruction/reference/defined-data observations. It does not run analys
 ReadOnly `ghidra diagnostics lifecycle` reads retained start/restore/stop observations without
 starting or probing Ghidra. Unknown historical causes stay unknown; owner disposal does not
 establish a Factory idle timeout. Factory retains IPC/lifecycle ownership and the idle policy.
-Internal correlated spans observe existing facade boundaries; they are not a public trace API
+Internal correlated spans retain validated session/target IDs and allowlisted failure categories,
+including HTTP phase/status and network cause codes without raw exception text or request data.
+Traced transport errors carry a diagnostic `traceId` for locating their retained attempt. Diagnostic
+failure cannot turn acknowledged research into a failed operation or authorize mutation replay.
+These spans observe existing facade boundaries; they are not a public trace API
 and cannot separately infer client startup/IPC/response stages absent Factory hooks. The
 [research reference](../skills/ghidra-coordinator/references/research.md) specifies bounds and
 interpretation. Diagnostic data resides in configured profile workspace storage.

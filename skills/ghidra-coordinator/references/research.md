@@ -221,8 +221,25 @@ timestamps, correlation/parent IDs, duration and success/failure, not argv, sour
 exception text. They are an internal troubleshooting format, not a public trace API. Nested spans
 must not be added to their parents. `facade.command` starts at the handler and ends before Factory
 serializes the response; client startup, IPC and response overhead are not separately measured.
-Tracing is best-effort and cannot change program outcomes. Empty runtime readiness checks still
-avoid creating a research workspace. The Factory idle policy remains unchanged.
+For traced transport failures with an object result, `traceId` identifies the corresponding attempt.
+Rows include validated session/target IDs when available, the fixed error category, and safe
+transport details: `fetch` versus `body` versus HTTP `status`, method, loopback port, HTTP status
+and allowlisted network cause codes such as `ECONNRESET` or `UND_ERR_SOCKET`. Exception messages,
+stacks, URLs with selectors, tokens, headers and response bodies are not persisted in these rows.
+A socket code describes the observed failure, not proof of which peer or operating-system event
+caused it. Neither the category nor the trace ID authorizes replaying an uncertain mutation.
+
+Use `storage show --json` in the selected profile to locate its configured storage, then inspect
+`workspace/diagnostics/timings.jsonl` (and `.previous`) by `traceId`. For current durable state use
+`sessions status <session> --target <target> --json`; for retained process transitions use
+`ghidra diagnostics lifecycle --session <session> --target <target> --json`. The lifecycle command
+does not start or probe Ghidra. GC has separate durable summary receipts in `workspace/gc/`;
+request/publication journals remain authoritative for recovery.
+
+Tracing is best-effort and cannot change program outcomes. Missing rows do not prove no action;
+rotation, the per-command 1024-span cap and failed diagnostic writes can limit retained history.
+Empty runtime readiness checks still avoid creating a research workspace. The Factory idle policy
+remains unchanged.
 
 For sparse PE32+/AMD64 interior addresses, `functions inspect --resolve-address
 containing-or-pe-runtime --max-unwind-bytes 4194304` uses fully validated current mapped runtime

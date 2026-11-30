@@ -40,3 +40,36 @@ test('internal spans correlate nested phases and failures without recording argu
  const text=await readFile(join(root,'diagnostics/timings.jsonl'),'utf8'),rows=text.trim().split('\n').map(line=>JSON.parse(line));assert.equal(rows.length,3);assert.equal(new Set(rows.map(row=>row.trace)).size,1);
  const parent=rows.find(row=>row.phase==='facade.command');assert.ok(rows.filter(row=>row.phase!=='facade.command').every(row=>row.parent===parent.span));assert.ok(rows.every(row=>row.durationMs>=0));assert.equal(rows.find(row=>row.phase==='adapter.normalize').outcome,'failure');assert.doesNotMatch(text,/SECRET_PAYLOAD/);
 });
+
+
+test('failed command exposes a trace id whose safe transport cause and session are retained',async t=>{
+ const {HttpBridge}=await import('../src/transport.js');const {CliError}=await import('@eyeauras/cli-factory');const f=await createCliFixture(t,{applicationId:'insight-cli'}),root=join(f.root,'transport-trace');
+ const selected={session:'s_00000000-0000-4000-8000-000000000001',target:'t_'+'a'.repeat(32)};let received:any;
+ const fetch=async()=>{throw new TypeError('SYNTHETIC_PRIVATE_MESSAGE',{cause:Object.assign(new Error('SYNTHETIC_PRIVATE_PATH'),{code:'ECONNRESET'})});};
+ try{await traceCommand(root,'ghidra open',()=>new HttpBridge('http://127.0.0.1:19011',fetch as typeof globalThis.fetch).instance(),selected);}catch(error){received=error;}
+ assert.ok(received instanceof CliError);assert.equal(received.code,'coordinator.transport');const detail=received.result as {traceId:string};assert.match(detail.traceId,/^[0-9a-f-]{36}$/);
+ const text=await readFile(join(root,'diagnostics/timings.jsonl'),'utf8'),rows=text.trim().split('\n').map(line=>JSON.parse(line));assert.ok(rows.every(row=>row.trace===detail.traceId&&row.session===selected.session&&row.target===selected.target));
+ const native=rows.find(row=>row.phase==='native.http');assert.equal(native.failure.code,'coordinator.transport');assert.deepEqual(native.failure.transport.causeCodes,['ECONNRESET']);assert.equal(native.failure.transport.phase,'fetch');assert.doesNotMatch(text,/SYNTHETIC_PRIVATE/);
+});
+test('trace scope captures generated ids but never raw selectors, caller arguments or arbitrary error details',async t=>{
+ const {CliError}=await import('@eyeauras/cli-factory');const f=await createCliFixture(t,{applicationId:'insight-cli'}),root=join(f.root,'scope-trace'),selected={session:'s_00000000-0000-4000-8000-000000000002',target:'t_'+'b'.repeat(32)};
+ await traceCommand(root,'ghidra open',async()=>({...selected,input:'SYNTHETIC_PRIVATE_INPUT'}),{session:'new',target:'SYNTHETIC_PRIVATE_TARGET'});
+ await assert.rejects(traceCommand(root,'ghidra save',async()=>{throw new CliError('SYNTHETIC_PRIVATE_MESSAGE',{code:'coordinator.timeout',exitCode:7,next:[['sessions','status']],result:{...selected,private:'SYNTHETIC_PRIVATE_RESULT'}});}), (error:unknown)=>{const e=error as any;assert.equal(e.exitCode,7);assert.deepEqual(e.next,[['sessions','status']]);assert.equal(e.result.private,'SYNTHETIC_PRIVATE_RESULT');return true;});
+ const text=await readFile(join(root,'diagnostics/timings.jsonl'),'utf8'),rows=text.trim().split('\n').map(line=>JSON.parse(line));assert.ok(rows.every(row=>row.session===selected.session&&row.target===selected.target));assert.doesNotMatch(text,/SYNTHETIC_PRIVATE/);
+});
+test('trace write failure cannot replay or fail an acknowledged operation',async t=>{
+ const f=await createCliFixture(t,{applicationId:'insight-cli'}),root=join(f.root,'not-a-directory');await writeFile(root,'owned file');let calls=0;assert.equal(await traceCommand(root,'ghidra save',async()=>{calls++;return 42;}),42);assert.equal(calls,1);
+});
+
+
+test('diagnostic correlation never changes a recorded domain-rejection envelope',async t=>{
+ const {CliError}=await import('@eyeauras/cli-factory');const f=await createCliFixture(t,{applicationId:'insight-cli'}),root=join(f.root,'domain-replay');const failure=new CliError('Recorded domain rejection',{code:'coordinator.remote',result:{requestId:'synthetic-replay',state:'failed'}});
+ for(let n=0;n<2;n++)await assert.rejects(traceCommand(root,'ghidra debugger step',async()=>{throw failure;}),error=>error===failure);
+ assert.deepEqual(failure.result,{requestId:'synthetic-replay',state:'failed'});
+});
+
+
+test('recovered unknown outcomes keep their recorded envelope even when it contains transport evidence',async t=>{
+ const {CliError}=await import('@eyeauras/cli-factory');const f=await createCliFixture(t,{applicationId:'insight-cli'}),root=join(f.root,'unknown-replay');const failure=new CliError('Retained outcome',{code:'coordinator.unknown',result:{requestId:'synthetic-unknown',state:'unknown',transport:{phase:'fetch',method:'POST',port:19000,causeCodes:['ECONNRESET']}}});
+ await assert.rejects(traceCommand(root,'ghidra merge',async()=>{throw failure;}),error=>error===failure);assert.equal(Object.hasOwn(failure.result as object,'traceId'),false);
+});

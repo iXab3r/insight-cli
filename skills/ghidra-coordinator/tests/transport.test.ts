@@ -40,3 +40,37 @@ test('response stream failure is a bounded transport error rather than a raw sta
  const fetch=async()=>new Response(new ReadableStream({start(controller){controller.error(new Error('private native error'));}}));
  await assert.rejects(new HttpBridge('http://127.0.0.1:19000',fetch as typeof globalThis.fetch).instance(),/Ghidra request \/mcp\/instance_info did not complete/);
 });
+
+test('transport diagnostics distinguish connection and response-stream failures without replay or private text',async()=>{
+ for(const phase of ['fetch','body'] as const){
+  let calls=0;const secret='SYNTHETIC_PRIVATE_TRANSPORT_TEXT';
+  const failure=new TypeError(secret,{cause:Object.assign(new Error(secret),{code:phase==='fetch'?'ECONNREFUSED':'ECONNRESET'})});
+  const fetch=async()=>{calls++;if(phase==='fetch')throw failure;return new Response(new ReadableStream({start(controller){controller.error(failure);}}));};
+  await assert.rejects(new HttpBridge('http://127.0.0.1:19009',fetch as typeof globalThis.fetch,undefined,secret).call('/set_comment'),(error:unknown)=>{
+   const e=error as {code:string;result:any};assert.equal(e.code,'coordinator.transport');assert.equal(e.result.operation,'/mcp/schema');assert.deepEqual(e.result.transport,{phase,method:'GET',port:19009,errorName:'TypeError',causeCodes:[phase==='fetch'?'ECONNREFUSED':'ECONNRESET']});assert.doesNotMatch(JSON.stringify(e.result),new RegExp(secret));return true;
+  });assert.equal(calls,1);
+ }
+});
+test('HTTP rejection retains its status without logging response content or credentials',async()=>{
+ const fetch=async()=>new Response('SYNTHETIC_PRIVATE_HTTP_BODY',{status:503});
+ await assert.rejects(new HttpBridge('http://127.0.0.1:19010',fetch as typeof globalThis.fetch,undefined,'SYNTHETIC_TOKEN').instance(),(error:unknown)=>{
+  const e=error as {code:string;result:any};assert.equal(e.code,'coordinator.remote');assert.deepEqual(e.result.transport,{phase:'status',method:'GET',port:19010,causeCodes:[],httpStatus:503});assert.doesNotMatch(JSON.stringify(e),/SYNTHETIC/);return true;
+ });
+});
+test('network cause extraction is bounded and rejects arbitrary codes, getters and spoofed trace fields',async()=>{
+ const {transportDiagnostic,diagnosticFailure}=await import('../src/diagnostic-error.js');const {CliError}=await import('@eyeauras/cli-factory');
+ const cycle:any={name:'SYNTHETIC_SECRET_NAME',code:'SYNTHETIC_SECRET_CODE'};cycle.cause=cycle;cycle.errors=[{code:'ECONNRESET'},{code:'ECONNREFUSED'},{code:'EPIPE'},{code:'ENOBUFS'},{code:'ETIMEDOUT'}];
+ const detail=transportDiagnostic(cycle,'fetch','GET',19000);assert.equal(detail.causeCodes.length,4);assert.doesNotMatch(JSON.stringify(detail),/SYNTHETIC/);
+ const hostile=Object.defineProperties({},{name:{get(){throw Error('SYNTHETIC');}},code:{get(){throw Error('SYNTHETIC');}},cause:{get(){throw Error('SYNTHETIC');}}});assert.deepEqual(transportDiagnostic(hostile,'fetch','GET',19000).causeCodes,[]);
+ const raw={phase:{toString:()=> 'fetch',secret:'SYNTHETIC'},method:'GET',port:19000,causeCodes:['ECONNRESET']};assert.deepEqual(diagnosticFailure(new CliError('SYNTHETIC',{code:'coordinator.transport',result:{transport:raw}})),{code:'coordinator.transport'});
+});
+
+test('a real loopback socket reset is identified and does not dispatch a mutation',async t=>{
+ const {createServer}=await import('node:http');let schemaRequests=0,mutations=0;
+ const server=createServer((request,response)=>{if(request.url==='/mcp/schema'){schemaRequests++;request.socket.destroy();}else{mutations++;response.end('{}');}});
+ await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise<void>(resolve=>{server.closeAllConnections();server.close(()=>resolve());}));
+ const port=(server.address() as {port:number}).port;
+ await assert.rejects(new HttpBridge('http://127.0.0.1:'+port).call('/set_comment'),(error:unknown)=>{
+  const e=error as any;assert.equal(e.code,'coordinator.transport');assert.equal(e.result.transport.phase,'fetch');assert.equal(e.result.transport.port,port);assert.ok(e.result.transport.causeCodes.some((code:string)=>['UND_ERR_SOCKET','ECONNRESET'].includes(code)));return true;
+ });assert.equal(schemaRequests,1);assert.equal(mutations,0);
+});
