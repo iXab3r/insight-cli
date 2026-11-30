@@ -10,13 +10,14 @@ const queryOptions=[{flags:'--limit <count>',description:'Newest matching events
  {flags:'--command <name>',description:'Exact command, such as ghidra gc'},{flags:'--session <id>',description:'Include attempts linked to this session'},
  {flags:'--target <id>',description:'Include attempts linked to this target'},{flags:'--request <id>',description:'Internal request ID or original caller request ID'},
  {flags:'--trace <id>',description:'Include attempts linked to a transport traceId'},
+ {flags:'--event <kind>',description:'Exact event kind, such as audit.gc'},
  {flags:'--failures',description:'Only failure events'}];
 function filter(o:Record<string,unknown>,max=200):AuditFilter{
  const result:AuditFilter={limit:integer(o.limit??50,max),since:date(o.since),until:date(o.until),failures:Boolean(o.failures)};
  if(result.since!==undefined&&result.until!==undefined&&result.since>result.until)invalid('--since must not be later than --until.');
  if(o.before!==undefined)result.before=integer(o.before,Number.MAX_SAFE_INTEGER);
  if(o.trace!==undefined){const value=String(o.trace);if(!/^[a-f0-9-]{36}$/i.test(value))invalid('Use a traceId from the command error.');result.traceId=value;}
- for(const key of ['command','session','target','request'] as const)if(o[key]!==undefined){const value=String(o[key]);if(!value||value.length>256)invalid('Audit filter exceeds its bound.');result[key]=value;}
+ for(const key of ['command','session','target','request','event'] as const)if(o[key]!==undefined){const value=String(o[key]);if(!value||value.length>256)invalid('Audit filter exceeds its bound.');result[key]=value;}
  return result;
 }
 /** Factory still owns admission, parsing, permissions, I/O and IPC. Only admitted handlers are wrapped. */

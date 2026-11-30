@@ -56,8 +56,8 @@ test('unavailable audit emits a visible warning without changing successful CLI 
 });
 test('concurrent fresh processes append complete independent attempts without lost or interleaved records',async t=>{
  const {store}=await fixture(t),module=new URL('../src/activity-audit.js',import.meta.url).href;
- const source=`import {AuditStore,auditCommand} from ${JSON.stringify(module)};const store=new AuditStore(process.argv[1]);for(let n=0;n<8;n++)await auditCommand(store,'targets list',{},async()=>n);`;
- await Promise.all(Array.from({length:4},()=>exec(process.execPath,['--input-type=module','-e',source,store.directory])));
+ const source=`import {AuditStore,auditCommand} from ${JSON.stringify(module)};const store=new AuditStore(process.argv[1]);for(let n=0;n<8;n++)await auditCommand(store,'targets list',{},async()=>n,code=>process.stderr.write('AUDIT_WRITE_FAILED:'+code));`;
+ const writers=await Promise.all(Array.from({length:4},()=>exec(process.execPath,['--input-type=module','-e',source,store.directory])));assert.ok(writers.every(x=>!x.stderr.includes('AUDIT_WRITE_FAILED')),JSON.stringify(writers.map(x=>x.stderr)));
  const page=store.list({limit:200});assert.equal(page.items.length,64);assert.equal(new Set(page.items.map(x=>x.sequence)).size,64);assert.equal(new Set(page.items.map(x=>x.operationId)).size,32);assert.equal(store.status().unfinished.length,0);
 });
 test('an abruptly ended owned process leaves a durable start and an explicitly unproved outcome',async t=>{
@@ -65,10 +65,13 @@ test('an abruptly ended owned process leaves a durable start and an explicitly u
  await exec(process.execPath,['--input-type=module','-e',`import {AuditStore,auditCommand} from ${JSON.stringify(module)};await auditCommand(new AuditStore(process.argv[1]),'ghidra open',{},async()=>process.exit(0));`,store.directory]);
  assert.deepEqual(store.list().items.map(x=>x.event),['command.started']);assert.equal(store.status().unfinished.length,1);assert.match(String(store.status().unfinishedMeaning),/does not prove/);
 });
-test('retention is bounded and visible; sequence pagination stays stable when new events arrive',async t=>{
+test('retention is bounded, self-audited and pagination stays stable during new appends',async t=>{
  const {store:original}=await fixture(t),store=new AuditStore(original.directory,{events:6,days:30});for(let n=0;n<10;n++)store.append(randomUUID(),'targets list','command.started');
- const first=store.list({limit:2});assert.equal(first.prunedEvents,4);assert.equal(first.count,6);assert.equal(first.oldestSequence,5);store.append(randomUUID(),'targets list','command.started');const next=store.list({limit:2,before:first.nextBefore!});assert.ok(next.items.every(x=>x.sequence<first.items.at(-1)!.sequence));assert.ok(next.items.every(x=>!first.items.some(y=>x.sequence===y.sequence)));
- const db=new DatabaseSync(store.path);db.prepare("UPDATE metadata SET value='5.0' WHERE key='prunedEvents'").run();db.prepare('UPDATE events SET at_ms=0').run();db.close();store.append(randomUUID(),'targets list','command.started');assert.equal(store.list().count,1);assert.equal(store.list().prunedEvents,11);assert.ok((await stat(store.path)).size<1024*1024);
+ const first=store.list({limit:2});assert.ok(first.prunedEvents>0);assert.ok(first.count<=6);assert.ok(Number(first.oldestSequence)>1);assert.ok(store.list({event:'audit.gc'}).items.length>0);
+ store.append(randomUUID(),'targets list','command.started');const next=store.list({limit:2,before:first.nextBefore!});assert.ok(next.items.every(x=>x.sequence<first.items.at(-1)!.sequence));assert.ok(next.items.every(x=>!first.items.some(y=>x.sequence===y.sequence)));
+ const prior=store.list(),db=new DatabaseSync(store.path);db.prepare("UPDATE metadata SET value=? WHERE key='prunedEvents'").run(prior.prunedEvents+'.0');db.prepare("UPDATE metadata SET value='0' WHERE key='lastSweepMs'").run();db.prepare('UPDATE events SET at_ms=0').run();db.close();
+ store.append(randomUUID(),'targets list','command.started');const after=store.list();assert.equal(after.count,2);assert.equal(after.prunedEvents,prior.prunedEvents+prior.count);assert.ok(after.items.every(x=>x.sequence>Number(prior.newestSequence)));assert.equal(store.list({event:'audit.gc'}).items.length,1);
+ assert.ok((await stat(store.path)).size<1024*1024);
 });
 test('corrupt, linked and future-schema history is preserved and refused, never silently reset',async t=>{
  const {root,store}=await fixture(t);await mkdir(store.directory);await writeFile(store.path,'PRIVATE_CORRUPT_BYTES');assert.throws(()=>store.list(),/preserve/);assert.throws(()=>store.append(randomUUID(),'targets list','command.started'));assert.equal(await readFile(store.path,'utf8'),'PRIVATE_CORRUPT_BYTES');

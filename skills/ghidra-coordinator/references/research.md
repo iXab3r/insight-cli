@@ -222,8 +222,11 @@ reports the independent profile control log, retention, missing outcomes and cov
 commands do not start Ghidra and remain available if analysis storage is unavailable. The
 audit is separate from the research ledger: a missing terminal record or expired history never
 authorizes replay or cleanup. Caller request IDs and GC resource paths are hashed; secrets,
-payloads and raw exception text are excluded. Retention is 20000 events/30 days at append;
-stderr warnings report failed writes. Factory pre-dispatch/profile and client/IPC stages remain
+payloads and raw exception text are excluded. Retention is shared per profile: at most 16 MiB/20000 events, with age checks for 30-day history
+on activity. `audit list --event audit.gc --json` shows automatic cleanup itself; its reports count
+against the same limits and cannot recursively trigger GC. `audit status` exposes sweep counters
+and actual file size. stderr warnings report failed writes; subsequent writes in that command
+are skipped. Explicit exports remain caller-owned. Factory pre-dispatch/profile and client/IPC stages remain
 outside module coverage.
 
 Internal correlated timing diagnostics live under profile workspace `diagnostics/timings.jsonl`,

@@ -12,6 +12,7 @@ insight-cli --profile investigation audit list --command "ghidra gc" --json
 insight-cli --profile investigation audit list --session <session> --target <target> --json
 insight-cli --profile investigation audit list --request <original-request-id> --json
 insight-cli --profile investigation audit list --trace <traceId> --json
+insight-cli --profile investigation audit list --event audit.gc --json
 insight-cli --profile investigation audit show <operationId> --json
 insight-cli --profile investigation audit export --output new-audit.json --limit 1000 --json
 ```
@@ -54,7 +55,8 @@ operation. If its acknowledgment is missing, the audit does not declare it compl
 `audit list` returns newest events first, at most 200 per page, with `hasMore` and exclusive
 `nextBefore`. Pass it as `--before` for the next older page; concurrent appends do not shift the
 cursor. `show` applies the same paging within one operation. Optional `--since`/`--until` use ISO
-timestamps with explicit timezone; `--command` is an exact static command name. `--failures`
+timestamps with explicit timezone; `--command` is an exact static command name and `--event`
+selects an exact event kind (for example `audit.gc`). `--failures`
 selects failure events, including recorded unknown request outcomes.
 
 `export` writes one sanitized snapshot page, at most 10000 events, with the store ID, sequence
@@ -72,10 +74,39 @@ moves. Ghidra GC never removes it. This separate SQLite store adds no schema mig
 workspaces. SQLite serialized transactions, FULL synchronization and automatic free-page
 reclamation support concurrent writers and durable command starts.
 
-Retention is bounded to the most recent 20000 events and 30 days at the next append. This is an
-event window, not a guarantee to retain every complete operation. Rows are never rewritten as a
-new outcome; expired rows are removed. `prunedEvents` and retained sequence bounds disclose
-history loss. The local owner can alter files; this is not signed or tamper-proof compliance data.
+The shared per-profile policy bounds the committed main database to **16 MiB**, at most
+20000 events and 30 days of history. Its policy and sweep counters are persisted in the store;
+other processes opening the same profile use that policy, rather than allocating per-instance
+journals or relaxing it to their defaults. Independent profiles have independent limits; this is
+not a machine-wide quota over arbitrarily many profiles.
+
+Count/byte pressure is checked on each append. An active profile also checks age at most every
+five minutes. Cleanup is part of the append transaction, not an agent task, timer or external
+schedule. Idle profiles generate no data; age cleanup occurs on subsequent activity. Pressure
+cleanup leaves headroom instead of deleting one record on every append. SQLite FULL auto-vacuum
+returns freed pages to the filesystem at commit, so bounding rows does not leave a growing file.
+DELETE journal mode avoids a WAL accumulating behind readers. A transient rollback journal can
+add roughly another database's size while a transaction runs; a legacy larger store's first
+compaction can temporarily reflect its old size. Concurrent writers share this journal too.
+
+Each sweep writes one `audit.gc` event directly in the same transaction as deletion and counters.
+It is never recursively passed through the append/GC pipeline. The event includes its automatic
+trigger, removed/expired counts, retained count and live-page byte observations. `liveBytesAfterPrune`
+is measured before adding the summary itself; `status.bytes` is the actual file length. Periodic
+checks with nothing to delete are recorded once per cadence, not once per instance or record.
+GC reports themselves participate in retention. `maintenance.runs`, `lastSweepMs`, `lastRemoved`,
+`prunedEvents` and sequence bounds disclose activity and expired history even after old reports go.
+
+This is an event window, not a guarantee to retain every complete operation. Rows are never
+rewritten as a new outcome. Explicitly exported reports belong to the caller and are not silently
+deleted by automatic GC. The local owner can alter files; this is not signed compliance data.
+
+Audit format 1 is readable without changes. Its first new write atomically upgrades only this
+audit store to format 2, applies the shared policy and records any resulting sweep. Research
+workspace schemas are untouched. A persistent insert guard fences a pre-admitted legacy writer
+as well as normal version admission; an older audit implementation must warn and preserve the
+new format, while its research command outcome remains unchanged. Linked/corrupt/incompatible
+stores or unsupported storage modes are not reset or forcibly converted.
 
 A start without a retained terminal event means **outcome not recorded**, not "still running" or
 "safe to replay". `status` samples at most 20 such starts. Retention can also remove part of an
@@ -83,7 +114,8 @@ attempt. Abrupt owner exit, permission loss or a full disk can leave incomplete 
 
 Audit write failures produce a bounded warning on stderr in human, JSON and RPC execution. They
 never change an acknowledged operation into a failure, replace its original exception or authorize
-a replay. `status.lastWriteFailure` is the current owner's last observed write failure; it is
+a replay. After the first failed audit write, remaining audit writes for that command are skipped;
+the next command probes again. A blocked audit cannot cause repeated waits inside a long GC. `status.lastWriteFailure` is the current owner's last observed write failure; it is
 in-memory and does not survive owner restart. A read-only status check does not guarantee the
 next write. Unreadable, linked, corrupt or newer-schema audit files are refused and preserved,
 never silently reset. Missing history is not proof that no action happened.

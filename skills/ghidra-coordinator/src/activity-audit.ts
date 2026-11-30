@@ -7,10 +7,11 @@ import {performance} from 'node:perf_hooks';
 import {CliError} from '@eyeauras/cli-factory';
 import {diagnosticFailure} from './diagnostic-error.js';
 
-export const auditLimits={events:20000,days:30,eventBytes:4096};
+import {auditLimits,auditPolicy,auditUnavailable,initializeRetention,retentionState,auditStorageMode,requireAuditStorageMode,collectAudit,type AuditPolicy} from './audit-retention.js';
+export {auditLimits} from './audit-retention.js';
 const applicationId=0x49534155;
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
-const kinds=new Set(['command.started','command.succeeded','command.failed','transport.failed','request.state','gc.started','gc.finished','gc.failed','gc.category','gc.retained','gc.remove.started','gc.remove.succeeded','gc.remove.failed','gc.remove.planned','gc.release.started','gc.release.succeeded','gc.release.failed']);
+const kinds=new Set(['audit.gc','command.started','command.succeeded','command.failed','transport.failed','request.state','gc.started','gc.finished','gc.failed','gc.category','gc.retained','gc.remove.started','gc.remove.succeeded','gc.remove.failed','gc.remove.planned','gc.release.started','gc.release.succeeded','gc.release.failed']);
 const categories=new Set(['native-checkouts','duplicate-exports','temporary-caches','detached-projects','unreferenced-snapshots']);
 const reasons=new Set(['live-or-uncertain','ownership-unproved','referenced','private-work','capture-unproved','link-or-special','removal-failed','other']);
 const resourceTypes=new Set(['snapshot','native-view','project','export','cache','other']);
@@ -31,7 +32,7 @@ function commandCorrelation(raw:unknown){const out=correlation(raw);delete out.r
 function details(raw:unknown){
  const out:Record<string,unknown>={...correlation(raw)};
  for(const key of ['callerHash','resourceHash']){const value=field(raw,key);if(typeof value==='string'&&/^[a-f0-9]{64}$/.test(value))out[key]=value;}
- for(const key of ['bytes','items','retainedCount','durationMs','pid']){const value=field(raw,key);if(typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=Number.MAX_SAFE_INTEGER)out[key]=value;}
+ for(const key of ['bytes','items','retainedCount','durationMs','pid','removedEvents','expiredEvents','eventsBefore','eventsAfter','liveBytesBefore','liveBytesAfterPrune']){const value=field(raw,key);if(typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=Number.MAX_SAFE_INTEGER)out[key]=value;}
  const state=field(raw,'state'),reason=field(raw,'reason'),category=field(raw,'category'),dryRun=field(raw,'dryRun'),outcome=field(raw,'outcome');
  if(typeof state==='string'&&states.has(state))out.state=state;
  if(typeof reason==='string'&&reasons.has(reason))out.reason=reason;
@@ -40,6 +41,7 @@ function details(raw:unknown){
  if(outcome==='success'||outcome==='failure')out.outcome=outcome;
  const artifact=field(raw,'artifact'),resourceType=field(raw,'resourceType');if(typeof artifact==='string'&&/^(snapshot|native):[a-f0-9]{64}$/.test(artifact))out.artifact=artifact;
  if(typeof resourceType==='string'&&resourceTypes.has(resourceType))out.resourceType=resourceType;
+ const automatic=field(raw,'automatic'),gcTrigger=field(raw,'gcTrigger');if(typeof automatic==='boolean')out.automatic=automatic;if(typeof gcTrigger==='string'&&['periodic','event-limit','byte-limit','multiple'].includes(gcTrigger))out.gcTrigger=gcTrigger;
  const error=field(raw,'error');if(error!==undefined)out.failure=diagnosticFailure(error)??{code:auditErrorCode(error)};
  return out;
 }
@@ -53,16 +55,17 @@ function readRecord(row:Record<string,unknown>):AuditRecord{
  }
  return result;
 }
-function unavailable():never{throw new CliError('Audit history is unavailable or incompatible; preserve its files. No history was reset.',{code:'audit.unavailable'});}
+function unavailable():never{return auditUnavailable();}
 function stat(path:string){try{return lstatSync(path);}catch(error){if(field(error,'code')==='ENOENT')return;throw error;}}
 export interface AuditRecord extends Record<string,unknown>{schema:1;sequence:number;operationId:string;command:string;event:string;at:string}
 interface AuditSnapshot {storeId:string|null;count:number;oldestSequence:number|null;newestSequence:number|null;prunedEvents:number}
 export interface AuditPage extends AuditSnapshot {schema:1;items:AuditRecord[];hasMore:boolean;nextBefore:number|null}
-export interface AuditFilter {limit?:number;before?:number;operationId?:string;command?:string;session?:string;target?:string;request?:string;traceId?:string;since?:number;until?:number;failures?:boolean}
+export interface AuditFilter {limit?:number;before?:number;operationId?:string;command?:string;session?:string;target?:string;request?:string;traceId?:string;event?:string;since?:number;until?:number;failures?:boolean}
 /** Independent operational history, never recovery authority. No argument/result serialization. */
 export class AuditStore {
  readonly path:string;
- constructor(readonly directory:string,private readonly limits={events:auditLimits.events,days:auditLimits.days}){this.path=join(directory,'activity.sqlite');}
+ private readonly initialPolicy:AuditPolicy;
+ constructor(readonly directory:string,limits:{events:number;days:number;databaseBytes?:number}=auditLimits){this.path=join(directory,'activity.sqlite');this.initialPolicy=auditPolicy(limits);}
  private open(write:boolean):DatabaseSync|undefined{
   const existing=stat(this.directory);if(!existing&&!write)return;
   if(!existing)mkdirSync(this.directory,{recursive:true,mode:0o700});
@@ -71,12 +74,14 @@ export class AuditStore {
   let db:DatabaseSync|undefined;
   try{
    db=new DatabaseSync(this.path,{readOnly:!write});db.exec('PRAGMA busy_timeout=3000;');
-   const version=Number(db.prepare('PRAGMA user_version').get()?.user_version),app=Number(db.prepare('PRAGMA application_id').get()?.application_id);
+   db.exec('BEGIN');
+   const version=Number(db.prepare('PRAGMA user_version').get()?.user_version),app=Number(db.prepare('PRAGMA application_id').get()?.application_id),foreign=version===0&&app===0&&Boolean(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").get());
+   db.exec('END');if(foreign)unavailable();
    if(write&&version===0&&app===0){
     db.exec('PRAGMA auto_vacuum=FULL; PRAGMA synchronous=FULL; BEGIN IMMEDIATE;');
     const currentVersion=Number(db.prepare('PRAGMA user_version').get()?.user_version);
     if(currentVersion===0){
-    if(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").get())unavailable();
+     if(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").get())unavailable();
     db.exec(`
       CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,at_ms INTEGER NOT NULL,operation_id TEXT NOT NULL,event TEXT NOT NULL,command TEXT NOT NULL,session TEXT,target TEXT,request TEXT,caller_hash TEXT,outcome TEXT,data TEXT NOT NULL CHECK(length(data)<=4096));
@@ -86,28 +91,35 @@ export class AuditStore {
       CREATE INDEX IF NOT EXISTS events_request ON events(request,caller_hash);
       CREATE INDEX IF NOT EXISTS events_at ON events(at_ms);
       PRAGMA application_id=${applicationId}; PRAGMA user_version=1;`);
-    db.prepare('INSERT OR IGNORE INTO metadata VALUES(?,?)').run('storeId',randomUUID());
-    db.prepare('INSERT OR IGNORE INTO metadata VALUES(?,?)').run('prunedEvents','0');
-    }else if(currentVersion!==1||Number(db.prepare('PRAGMA application_id').get()?.application_id)!==applicationId)unavailable();
+     db.prepare('INSERT OR IGNORE INTO metadata VALUES(?,?)').run('storeId',randomUUID());
+     db.prepare('INSERT OR IGNORE INTO metadata VALUES(?,?)').run('prunedEvents','0');
+     initializeRetention(db,this.initialPolicy,Date.now());
+    }else if(![1,2].includes(currentVersion)||Number(db.prepare('PRAGMA application_id').get()?.application_id)!==applicationId)unavailable();
     db.exec('COMMIT');
-   }else if(version!==1||app!==applicationId)unavailable();
+   }else if(![1,2].includes(version)||app!==applicationId)unavailable();
    this.metadata(db);
-   if(write){chmodSync(this.path,0o600);db.exec('PRAGMA synchronous=FULL;');}
+   if(write){
+    requireAuditStorageMode(db);
+    if(Number(db.prepare('PRAGMA user_version').get()?.user_version)===2)retentionState(db);chmodSync(this.path,0o600);db.exec('PRAGMA synchronous=FULL;');
+   }else if(Number(db.prepare('PRAGMA user_version').get()?.user_version)===2)retentionState(db);
    return db;
   }catch(error){db?.close();throw error;}
  }
+ private insert(db:DatabaseSync,operationId:string,command:string,event:string,raw:unknown,scope:unknown,at:number){
+  const data:Record<string,unknown>={schema:1,operationId,command,event,at:new Date(at).toISOString(),...details(scope),...details(raw),pid:process.pid},text=JSON.stringify(data);
+  if(Buffer.byteLength(text)>auditLimits.eventBytes)throw new Error('Internal audit event exceeds its bound.');
+  const value=(key:string)=>typeof data[key]==='string'?data[key] as string:null;
+  return Number(db.prepare('INSERT INTO events(at_ms,operation_id,event,command,session,target,request,caller_hash,outcome,data,writer_version) VALUES(?,?,?,?,?,?,?,?,?,?,2)').run(at,operationId,event,command,value('session'),value('target'),value('request'),value('callerHash'),value('outcome'),text).lastInsertRowid);
+ }
  append(operationId:string,command:string,event:string,raw:unknown={},scope:unknown={}){
   if(!uuid.test(operationId)||!kinds.has(event)||!/^[a-z0-9][a-z0-9 -]{0,159}$/.test(command))throw new Error('Invalid internal audit event.');
-  const at=Date.now(),data:Record<string,unknown>={schema:1,operationId,command,event,at:new Date(at).toISOString(),...details(scope),...details(raw),pid:process.pid},text=JSON.stringify(data);
-  const value=(key:string)=>typeof data[key]==='string'?data[key] as string:null;
-  if(Buffer.byteLength(text)>auditLimits.eventBytes)throw new Error('Internal audit event exceeds its bound.');
   const db=this.open(true)!;
   try{
-   db.exec('BEGIN IMMEDIATE');
-   this.metadata(db); // Recheck under the writer lock before insert or retention.
-   db.prepare('INSERT INTO events(at_ms,operation_id,event,command,session,target,request,caller_hash,outcome,data) VALUES(?,?,?,?,?,?,?,?,?,?)').run(at,operationId,event,command,value('session'),value('target'),value('request'),value('callerHash'),value('outcome'),text);
-   const deleted=db.prepare('DELETE FROM events WHERE at_ms<? OR seq<=(SELECT seq FROM events ORDER BY seq DESC LIMIT 1 OFFSET ?)').run(at-this.limits.days*86400000,this.limits.events);
-   if(Number(deleted.changes))db.prepare("UPDATE metadata SET value=CAST(CAST(value AS INTEGER)+? AS INTEGER) WHERE key='prunedEvents'").run(Number(deleted.changes));
+   db.exec('BEGIN IMMEDIATE');const metadata=this.metadata(db),version=Number(db.prepare('PRAGMA user_version').get()?.user_version);requireAuditStorageMode(db);
+   if(version===1)initializeRetention(db,this.initialPolicy,0);else if(version!==2)unavailable();
+   const state=retentionState(db);
+   const at=Date.now(),sequence=this.insert(db,operationId,command,event,raw,scope,at);
+   collectAudit(db,at,sequence,metadata.prunedEvents,state,data=>this.insert(db,operationId,command,'audit.gc',data,scope,at));
    db.exec('COMMIT');
   }finally{db.close();}
  }
@@ -127,7 +139,7 @@ export class AuditStore {
    db=this.open(false);if(!db)return {schema:1,storeId:null,count:0,oldestSequence:null,newestSequence:null,prunedEvents:0,items:[] as AuditRecord[],hasMore:false,nextBefore:null};
    db.exec('BEGIN');const snapshot=this.snapshot(db),clauses:string[]=[],values:(string|number)[]=[];
    const add=(sql:string,value:string|number|undefined)=>{if(value!==undefined){clauses.push(sql);values.push(value);}};
-   add('seq<?',filter.before);add('operation_id=?',filter.operationId);add('command=?',filter.command);add('at_ms>=?',filter.since);add('at_ms<=?',filter.until);
+   add('seq<?',filter.before);add('operation_id=?',filter.operationId);add('command=?',filter.command);add('event=?',filter.event);add('at_ms>=?',filter.since);add('at_ms<=?',filter.until);
    for(const key of ['session','target'] as const)add(`operation_id IN (SELECT operation_id FROM events WHERE ${key}=?)`,filter[key]);
    if(filter.request!==undefined){clauses.push('operation_id IN (SELECT operation_id FROM events WHERE request=? OR caller_hash=?)');values.push(filter.request,auditHash(filter.request));}
    add("operation_id IN (SELECT operation_id FROM events WHERE json_extract(data,'$.traceId')=?)",filter.traceId);
@@ -140,24 +152,24 @@ export class AuditStore {
  status(){
   let db:DatabaseSync|undefined;
   try{
-   db=this.open(false);if(!db)return {initialized:false,storeId:null,count:0,oldestSequence:null,newestSequence:null,prunedEvents:0,retention:auditLimits,unfinished:[],unfinishedMeaning:'No terminal record retained; this does not prove an operation is still running.'};
-   const check=db.prepare('PRAGMA quick_check(1)').get();if(!check||Object.values(check)[0]!=='ok')unavailable();
+   db=this.open(false);if(!db)return {initialized:false,storeId:null,count:0,oldestSequence:null,newestSequence:null,prunedEvents:0,retention:{...auditLimits,...this.initialPolicy},maintenance:{schemaVersion:2,runs:0,lastSweepMs:0,lastRemoved:0,sharedByProfile:true},unfinished:[],unfinishedMeaning:'No terminal record retained; this does not prove an operation is still running.'};
+   db.exec('BEGIN');const check=db.prepare('PRAGMA quick_check(1)').get();if(!check||Object.values(check)[0]!=='ok')unavailable();
    const unfinished=db.prepare("SELECT s.seq,s.operation_id,s.command,s.event,s.data FROM events s WHERE event='command.started' AND NOT EXISTS(SELECT 1 FROM events e WHERE e.operation_id=s.operation_id AND e.event IN ('command.succeeded','command.failed')) ORDER BY seq DESC LIMIT 20").all().map(row=>{const record=readRecord(row);return {operationId:record.operationId,command:record.command,startedAtMs:Date.parse(record.at),pid:record.pid};});
-   return {initialized:true,...this.snapshot(db),bytes:stat(this.path)?.size,retention:auditLimits,unfinished,unfinishedMeaning:'No terminal record retained; this does not prove an operation is still running.'};
+   const result={initialized:true,...this.snapshot(db),bytes:stat(this.path)?.size,retention:{...auditLimits,...(Number(db.prepare('PRAGMA user_version').get()?.user_version)===2?retentionState(db).policy:this.initialPolicy)},maintenance:{schemaVersion:Number(db.prepare('PRAGMA user_version').get()?.user_version),...(Number(db.prepare('PRAGMA user_version').get()?.user_version)===2?retentionState(db):{runs:0,lastSweepMs:0,lastRemoved:0}),sharedByProfile:true,...auditStorageMode(db)},unfinished,unfinishedMeaning:'No terminal record retained; this does not prove an operation is still running.'};db.exec('COMMIT');return result;
   }catch{return unavailable();}finally{db?.close();}
  }
 }
-interface Activity {store:AuditStore;operationId:string;command:string;scope:Record<string,string>;warn:(code:string)=>void}
+interface Activity {store:AuditStore;operationId:string;command:string;scope:Record<string,string>;warn:(code:string)=>void;disabled:boolean}
 const active=new AsyncLocalStorage<Activity>();
 export function bindAudit(raw:unknown){const context=active.getStore();if(context)Object.assign(context.scope,correlation(raw));}
 export function auditEvent(event:string,raw:unknown={}){
- const context=active.getStore();if(!context)return;
- try{context.store.append(context.operationId,context.command,event,raw,context.scope);}catch(error){try{context.warn(auditErrorCode(error));}catch{}}
+ const context=active.getStore();if(!context||context.disabled)return;
+ try{context.store.append(context.operationId,context.command,event,raw,context.scope);}catch(error){context.disabled=true;try{context.warn(auditErrorCode(error));}catch{}}
 }
 export async function auditCommand<T>(store:AuditStore,command:string,options:unknown,action:()=>Promise<T>,warn:(code:string)=>void=()=>{}):Promise<T>{
  const operationId=randomUUID(),started=performance.now(),scope=commandCorrelation(options),request=field(options,'requestId');
  if(typeof request==='string'&&request.length<=4096)scope.callerHash=auditHash(request);
- return active.run({store,operationId,command,scope,warn},async()=>{
+ return active.run({store,operationId,command,scope,warn,disabled:false},async()=>{
   auditEvent('command.started');
   try{const value=await action();Object.assign(scope,commandCorrelation(value));auditEvent('command.succeeded',{durationMs:performance.now()-started,outcome:'success',state:field(value,'state'),bytes:field(value,'bytes'),retainedCount:field(value,'retainedCount')});return value;}
   catch(error){Object.assign(scope,commandCorrelation(field(error,'result')));auditEvent('command.failed',{durationMs:performance.now()-started,outcome:'failure',error});throw error;}
