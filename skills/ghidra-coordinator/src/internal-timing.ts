@@ -9,6 +9,7 @@ import {diagnosticFailure} from './diagnostic-error.js';
 interface Correlation {session?:unknown;target?:unknown}
 interface Trace {id:string;command:string;started:number;rows:Record<string,unknown>[];parent?:string;overflow:{count:number};scope:Record<string,string>}
 const current=new AsyncLocalStorage<Trace>(),writes=new Map<string,Promise<void>>();
+export function currentTraceId(){return current.getStore()?.id;}
 function withTrace(error:CliError,traceId:string):CliError{
  try{return new CliError(error.message,{code:error.code,exitCode:error.exitCode,next:error.next,result:{...error.result as Record<string,unknown>,traceId}});}
  catch{return error;}

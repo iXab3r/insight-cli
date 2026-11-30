@@ -59,6 +59,14 @@ publication mechanisms, with its historical behavior recorded below. The agreed 
 are in [CLI scenarios](CLI-SCENARIOS.md); [the milestone plan](PLAN.md) and
 [work items](WORK-ITEMS.md) retain the delivery contract and checkpoint history.
 
+### Activity audit
+
+The [activity audit](ACTIVITY-AUDIT.md) records admitted facade commands, committed request
+transitions, GC actions and safe transport failures in a separate bounded profile control store.
+It is available even when configured analysis storage is unavailable. Its history is diagnostic,
+not recovery authority; Factory still owns admission and IPC. No research ledger migration or
+mutation replay is introduced.
+
 ### Navigation observations and lifecycle diagnostics
 
 The owner approved the benchmark diagnostic extension on 2026-10-20. ReadOnly

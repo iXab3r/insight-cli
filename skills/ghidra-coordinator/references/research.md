@@ -215,6 +215,17 @@ receipt can identify `explicit_close`, `view_replaced`, `mode_changed`, `startup
 establish whether Factory exited due to idle, explicit stop, a signal or another cause. A current
 receipt without a matching stop receipt reports `unobserved`, not a claim that the PID is live.
 
+Use `audit list --failures --json` for CLI activity, `audit list --command "ghidra gc" --json`
+for cleanup attempts, `audit show <operationId> --json` for an attempt, and
+`audit export --output new-audit.json --json` for a bounded sanitized export. `audit status`
+reports the independent profile control log, retention, missing outcomes and coverage. These
+commands do not start Ghidra and remain available if analysis storage is unavailable. The
+audit is separate from the research ledger: a missing terminal record or expired history never
+authorizes replay or cleanup. Caller request IDs and GC resource paths are hashed; secrets,
+payloads and raw exception text are excluded. Retention is 20000 events/30 days at append;
+stderr warnings report failed writes. Factory pre-dispatch/profile and client/IPC stages remain
+outside module coverage.
+
 Internal correlated timing diagnostics live under profile workspace `diagnostics/timings.jsonl`,
 with one previous segment and an eight-MiB rotation threshold. They contain operation names,
 timestamps, correlation/parent IDs, duration and success/failure, not argv, source, payloads or

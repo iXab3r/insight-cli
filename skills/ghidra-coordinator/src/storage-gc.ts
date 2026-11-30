@@ -1,5 +1,6 @@
 import {lstat,mkdir,open,readdir,readFile,realpath,rename,rm,unlink} from 'node:fs/promises';
-import {join} from 'node:path';
+import {join,relative} from 'node:path';
+import {auditEvent,auditHash} from './activity-audit.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {createReadStream} from 'node:fs';
 import {Workspace,type GhidraContext} from './workspace.js';
@@ -93,14 +94,24 @@ export async function collectStorage(workspace:Workspace,port:CollectionPort,dry
   const native=join(workspace.directory,'ghidra-native'),retained:{path:string;reason:string}[]=[];
   const reclaimed=new Reclaimed(),categories:Record<string,Category>={};
   const id=randomUUID(),receipt=join(workspace.directory,'gc',id+'.json'),startedAt=new Date().toISOString();
-  if(!dryRun){await mkdir(join(workspace.directory,'gc'),{recursive:true,mode:0o700});await durable(receipt,{schema:1,id,state:'started',startedAt});}
-  const keep=(path:string,reason:string)=>{retained.push({path,reason});};
+  auditEvent('gc.started',{gcId:id,dryRun});
+   try{
+   if(!dryRun){await mkdir(join(workspace.directory,'gc'),{recursive:true,mode:0o700});await durable(receipt,{schema:1,id,state:'started',startedAt});}
+  const resource=(path:string)=>{try{
+    const locator=relative(workspace.directory,path).replaceAll('\\','/'),artifact=/^artifacts\/([a-f0-9]{64})\.(gzf|json)$/.exec(locator),context=/^ghidra-native\/context\/(c_[a-f0-9-]{36})\//i.exec(locator);
+    return {gcId:id,dryRun,resourceHash:auditHash(locator),...(context?{context:context[1]}:{}),...(artifact?{artifact:(artifact[2]==='gzf'?'snapshot:':'native:')+artifact[1],resourceType:artifact[2]==='gzf'?'snapshot':'native-view'}:{resourceType:locator.endsWith('view.rep')||locator.endsWith('view.gpr')?'project':locator.endsWith('.gzf')?'export':locator.endsWith('.cache')?'cache':'other'})};
+  }catch{return {gcId:id,dryRun};}};
+  const keep=(path:string,reason:string)=>{retained.push({path,reason});
+    const code=/[Pp]rivate|differs|additional files/.test(reason)?'private-work':/[Ww]orker|opening|recovery|uncertain|unsettled|unresolved|debugger/.test(reason)?'live-or-uncertain':/reference/.test(reason)?'referenced':/ownership|owner|receipt|unverif/.test(reason)?'ownership-unproved':/private|differs/.test(reason)?'private-work':/capture/.test(reason)?'capture-unproved':/Links/.test(reason)?'link-or-special':/Removal/.test(reason)?'removal-failed':'other';
+    auditEvent('gc.retained',{...resource(path),reason:code});};
   async function remove(path:string,category:string):Promise<boolean>{
     const st=await present(path);if(!st)return true;
     if(st.isSymbolicLink()||!st.isFile()&&!st.isDirectory()){keep(path,'Links and special entries are never removed.');return false;}
     const sizes=new Reclaimed();await sizes.add(path,category);
+    auditEvent(dryRun?'gc.remove.planned':'gc.remove.started',{...resource(path),category});
     if(!dryRun)try{if(st.isDirectory())await rm(path,{recursive:true,maxRetries:3});else await unlink(path);}
-      catch(error){keep(path,'Removal failed: '+String((error as NodeJS.ErrnoException).code));return false;}
+      catch(error){auditEvent('gc.remove.failed',{...resource(path),category,error,outcome:'failure'});keep(path,'Removal failed: '+String((error as NodeJS.ErrnoException).code));return false;}
+    if(!dryRun)auditEvent('gc.remove.succeeded',{...resource(path),category,outcome:'success'});
     reclaimed.include(sizes);
     (categories[category]??={items:0,bytes:0}).items++;
     return true;
@@ -155,9 +166,10 @@ export async function collectStorage(workspace:Workspace,port:CollectionPort,dry
     const sizes=new Reclaimed();if(await present(project))await sizes.add(project,category);
     try{
       progress('Verifying native checkout '+context.session+' / '+context.target);
-      if(await port.release(context)){const row=categories[category]??={items:0,bytes:0};row.items++;row.bytes+=sizes.bytes()[category]??0;}
-      else keep(checkout.root,'Native checkout is not proved unchanged.');
-    }catch(error){keep(checkout.root,'Native release was refused: '+String((error as Error).message).slice(0,300));}
+      auditEvent('gc.release.started',{...resource(checkout.root),category,...context,context:context.id});
+      if(await port.release(context)){const row=categories[category]??={items:0,bytes:0};row.items++;row.bytes+=sizes.bytes()[category]??0;auditEvent('gc.release.succeeded',{...resource(checkout.root),category,outcome:'success',...context,context:context.id});}
+      else {auditEvent('gc.release.failed',{...resource(checkout.root),category,reason:'capture-unproved',outcome:'failure',...context,context:context.id});keep(checkout.root,'Native checkout is not proved unchanged.');}
+    }catch(error){auditEvent('gc.release.failed',{...resource(checkout.root),category,error,outcome:'failure',...context,context:context.id});keep(checkout.root,'Native release was refused: '+String((error as Error).message).slice(0,300));}
   }
 
   const known=new Set(contexts.map(c=>c.id)),captured=new Map<string,Artifact[]>(),targetCaptures=new Map<string,Artifact[]>(),discarded=new Set<string>(),disposedDetachedRoots=new Set<string>();
@@ -292,5 +304,8 @@ export async function collectStorage(workspace:Workspace,port:CollectionPort,dry
   for(const [category,bytes] of Object.entries(reclaimed.bytes()))if(categories[category])categories[category].bytes+=bytes;
   const result={state:dryRun?'planned':'complete',dryRun,bytes:Object.values(categories).reduce((n,c)=>n+c.bytes,0),categories,retainedCount:retained.length};
   if(!dryRun)await durable(receipt,{schema:1,id,startedAt,endedAt:new Date().toISOString(),...result,retained});
-  return {...result,...(dryRun?{}:{id}),retained:retained.slice(0,200)};
+  for(const [category,value]of Object.entries(categories))auditEvent('gc.category',{gcId:id,dryRun,category,...value});
+   auditEvent('gc.finished',{gcId:id,...result,outcome:'success'});
+   return {...result,...(dryRun?{}:{id}),retained:retained.slice(0,200)};
+   }catch(error){auditEvent('gc.failed',{gcId:id,dryRun,error,outcome:'failure'});throw error;}
 }
