@@ -190,7 +190,7 @@ test('a self-stopped worker whose PID now belongs to another process is gone, no
 });
 
 test('a worker is parked only after its project lock is proved released on disk',async t=>{
-  const f=await recoveryFixture(t),backend=f.backend() as unknown as {park:(record:unknown)=>Promise<boolean>;parkedMarker:(binding:unknown)=>Promise<boolean>;parkWaitMs:number;lease:(...args:unknown[])=>Promise<unknown>};
+  const f=await recoveryFixture(t),backend=f.backend() as unknown as {park:(record:unknown)=>Promise<boolean>;parkedMarker:(binding:unknown)=>Promise<boolean>;parkedState:(binding:unknown)=>Promise<string|undefined>;parkWaitMs:number;lease:(...args:unknown[])=>Promise<unknown>};
   backend.parkWaitMs=300;let scripts=0;const actions:string[]=[];
   const lease=async(_binding:unknown,action:unknown,holder:unknown)=>{actions.push(String(action));if(action==='park_held')assert.equal(holder,'holder-of-this-command');return {state:action==='park_held'&&scripts?'locked':'held'};};backend.lease=lease;
   const root=join(f.workspace.directory,'park-root');await mkdir(root,{recursive:true});
@@ -202,16 +202,16 @@ test('a worker is parked only after its project lock is proved released on disk'
   const {rm:remove}=await import('node:fs/promises');let calls=0;
   await locks();
   assert.equal(await park({binding,http:{call:async(path:string)=>{calls++;assert.equal(path,'/close_project');await remove(join(root,'view.lock'));await remove(join(root,'view.lock~'));return {success:true};}}}),true);
-  assert.equal(await backend.parkedMarker(binding),true);assert.equal(await backend.parkedMarker({...binding,pid:process.pid+1}),false);
+  assert.equal(await backend.parkedState(binding),'closed');assert.equal(await backend.parkedMarker({...binding,pid:process.pid+1}),false);
   // The bridge reports success even when closing failed: a remaining lock is never a parked worker. The marker,
   // written before the close, stays so that this worker is reopened or stopped even if the command ends here.
   await remove(join(root,'parked.json'));await locks();
   actions.length=0;assert.equal(await park({binding,http:{call:async()=>({success:true})}}),false);assert.equal(await backend.parkedMarker(binding),true);
-  assert.deepEqual(actions,['park_held']);
+  assert.deepEqual(actions,['park_held']);assert.equal(await backend.parkedState(binding),'closing','A close that was not proved is never recorded as closed');
   // An interrupted close may have closed the project: the marker already exists when the close is sent.
   await remove(join(root,'parked.json'));
   assert.equal(await park({binding,http:{call:async()=>{assert.equal(await backend.parkedMarker(binding),true);throw Error('close interrupted');}}}),false);
-  assert.equal(await backend.parkedMarker(binding),true);await remove(join(root,'parked.json'));
+  assert.equal(await backend.parkedState(binding),'closing');await remove(join(root,'parked.json'));
   // A helper script that a timed-out command abandoned may still use the program: the project is not closed under it.
   scripts=1;
   assert.equal(await park({binding,http:{call:async()=>{calls++;return {};}}}),false);
@@ -268,6 +268,19 @@ test('a parked worker reopens its project at the new base and serves again',asyn
   const lifecycle=JSON.parse(await readFile(join(w.directory,'diagnostics','lifecycle',context.id+'.json'),'utf8'));
   assert.equal(lifecycle.at(-1).event,'restore');
 });
+test('a worker whose close was never proved is stopped, not reopened, and stays marked until it is',async t=>{
+  const {f,binding,backend}=await parkedFixture(t,process.pid);const paths:string[]=[];
+  // The close may still complete: reopening now could end with a closed project and no marker.
+  await writeFile(join(f.checkout.root,'parked.json'),JSON.stringify({schema:2,closed:false,pid:process.pid,tokenSecret:binding.tokenSecret,at:new Date().toISOString()}));
+  t.mock.method(globalThis,'fetch',async(input:string|URL)=>{
+    const path=new URL(String(input)).pathname;paths.push(path);
+    // A command still holds the worker, so it cannot be retired yet.
+    return path==='/insight/lease'?Response.json({state:'held',pid:process.pid,holders:1},{status:423}):Response.json({success:true});
+  });
+  await assert.rejects(backend.resumeParked(f.scope),(error:unknown)=>(error as {code:string}).code==='coordinator.busy');
+  assert.equal(paths.some(path=>path.startsWith('/open')),false);
+  assert.equal(JSON.parse(await readFile(join(f.checkout.root,'parked.json'),'utf8')).closed,false,'The marker outlives a stop that did not happen');
+});
 test('a parked worker that cannot continue becomes an ordinary stop',async t=>{
   const {f,backend}=await parkedFixture(t,dead);
   await backend.resumeParked(f.scope);
@@ -291,6 +304,9 @@ test('a park that does not complete stops the worker as parked, and an unstoppab
   });
   assert.equal(await backend.updateNative(f.scope,'q_'+randomUUID()),'applied');assert.deepEqual(calls,['stopParked','update']);
   calls.length=0;marked=false;assert.equal(await backend.updateNative(f.scope,'q_'+randomUUID()),'applied');assert.deepEqual(calls,['stopRecord','update']);
+  // A park that fails with an error (for example an unwritable marker) is a park that did not complete.
+  calls.length=0;backend.park=async()=>{throw Object.assign(new Error('EACCES'),{code:'EACCES'});};
+  assert.equal(await backend.updateNative(f.scope,'q_'+randomUUID()),'applied');assert.deepEqual(calls,['stopRecord','update']);
   // Nothing was dispatched: the request is settled as not sent instead of an unknown outcome without a journal.
   calls.length=0;marked=true;stoppable=false;
   await assert.rejects(backend.updateNative(f.scope,'q_'+randomUUID()),(error:unknown)=>{

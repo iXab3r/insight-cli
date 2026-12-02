@@ -334,7 +334,7 @@ export class GhidraContexts {
     return timed('worker.stop',reason,()=>this.stopWorker(record,ready,releaseCapacity,reason));
   }
   private async stopWorker(record: Running, ready: boolean, releaseCapacity: boolean, reason:StopReason) {
-    const {binding,child}=record;dropWorkerLease(binding.root);
+    const {binding,child}=record;
     const childFinished=child&&child.pid===binding.pid&&(child.exitCode!==null||child.signalCode!==null);
     if(!childFinished&&alive(binding.pid)) {
       if(ready)await this.verified(binding,this.workspace.target(binding.target),false);
@@ -348,6 +348,8 @@ export class GhidraContexts {
       for(let i=0;i<100&&alive(binding.pid);i++)await delay(50);
       if(alive(binding.pid))fail('busy','Owned context did not stop; its stage is retained.');
     }
+    // Only a worker that is gone needs no release: a failed stop keeps the command's hold, which then ends with it.
+    dropWorkerLease(binding.root);
     if(binding.mode==='gui')await this.debuggerReleased(binding);
     const at=new Date().toISOString();
     await durable(join(binding.root,'stopped.json'),{pid:binding.pid,tokenSecret:binding.tokenSecret,at,reason});
@@ -693,15 +695,17 @@ export class GhidraContexts {
     await this.open(scope,request);let context=this.workspace.context(scope);
     const record=await this.selected(scope);await this.capture(record);
     // Park the warm worker instead of stopping its JVM; without a proved project release, stop it as before.
-    if(!await this.park(record)){
+    // No Update has been sent yet: whatever fails while the worker is parked or stopped leaves the request not sent,
+    // never an unknown outcome without a journal.
+    try{
       // After the marker the project may be closed, so the worker cannot prove its open project any more: it is
-      // stopped the way a parked worker is. Nothing has been sent yet; a worker that cannot be stopped leaves the
-      // request not sent, never an unknown outcome without a journal.
-      try{if(await this.parkedMarker(record.binding))await this.stopParked(record.binding);else await this.stopRecord(record,true,true,'view_replaced');}
-      catch(error){
-        fail('notSent','Native update was not sent: the context worker could not be parked or stopped. Nothing changed on the server; run the operation again with a new request ID.',
-          {phase:'update',cause:error instanceof CliError?{code:error.code,message:error.message}:{code:'coordinator.busy',message:'The context worker could not be stopped.'}});
+      // stopped the way a parked worker is.
+      if(!await this.park(record).catch(()=>false)){
+        if(await this.parkedMarker(record.binding))await this.stopParked(record.binding);else await this.stopRecord(record,true,true,'view_replaced');
       }
+    }catch(error){
+      fail('notSent','Native update was not sent: the context worker could not be parked or stopped. No Update or check-in was sent; run the operation again with a new request ID.',
+        {phase:'update',cause:error instanceof CliError?{code:error.code,message:error.message}:{code:'coordinator.busy',message:'The context worker could not be stopped.'}});
     }
     const checkout=context.nativeCheckout!;
     const value=await this.notSent('update',checkout,request,()=>this.nativeOperation(checkout,'update',{request}));
@@ -1512,7 +1516,7 @@ public class ${name} extends GhidraScript {
     const context=this.workspace.context(scope);
     const {binding,unfinished}=await this.lastWorker(context.id,{...context,...scope});
     if(!binding)return true;
-    // A parked worker holds no project; recovery may stop it (only when no command holds it).
+    // A marked worker's work is saved; recovery may stop it (only when no command holds it).
     if(alive(binding.pid)&&await this.parkedMarker(binding)){try{await this.stopParked(binding);}catch{return false;}}
     await this.workerReceipt(binding,context.id,{...context,...scope});const root=await realpath(binding.root);
     if(!ownedDirectory(root,this.directory(),[binding.kind,binding.context??binding.target,basename(root)])||binding.context!==context.id||binding.target!==scope.target||
@@ -1756,13 +1760,15 @@ public class ${name} extends GhidraScript {
     // or its hold ends; a worker without this request (an earlier build) or a command without a hold is stopped instead.
     const holder=workerLeaseHolder(binding.root);if(!holder)return false;
     try{if((await this.lease(binding,'park_held',holder)).state!=='held')return false;}catch{return false;}
-    // The marker precedes the close: whatever interrupts this command afterwards, the next one finds a worker whose
-    // project may be closed and reopens or stops it. Without a proved release the caller stops the worker now.
-    await durable(join(binding.root,'parked.json'),{schema:1,pid:binding.pid,tokenSecret:binding.tokenSecret,at:new Date().toISOString()});
+    // The marker precedes the close and says only that a close may be under way: a worker left like that is stopped,
+    // never reopened, because the close may still complete. Only the proved release of the project lock records the
+    // project as closed, which is what lets a later command reopen it.
+    const marker=join(binding.root,'parked.json'),mark={pid:binding.pid,tokenSecret:binding.tokenSecret,at:new Date().toISOString()};
+    await durable(marker,{schema:2,closed:false,...mark});
     try{await record.http.call('/close_project');}catch{return false;}
     const locks=[join(binding.root,'view.lock'),join(binding.root,'view.lock~')];
     for(const deadline=Date.now()+this.parkWaitMs;Date.now()<deadline;await delay(100))
-      if(!(await Promise.all(locks.map(exists))).some(Boolean))return true;
+      if(!(await Promise.all(locks.map(exists))).some(Boolean)){await durable(marker,{schema:2,closed:true,...mark});return true;}
     return false;
   }
   /** This worker process executed agent-supplied script code. */
@@ -1770,11 +1776,17 @@ public class ${name} extends GhidraScript {
     try{const value=object(JSON.parse(await readFile(join(binding.root,'agent-code.json'),'utf8')));return value.pid===binding.pid&&value.tokenSecret===binding.tokenSecret;}
     catch(error){return (error as NodeJS.ErrnoException).code!=='ENOENT';}
   }
-  private async parkedMarker(binding:ProcessBinding){
-    try{const value=object(JSON.parse(await readFile(join(binding.root,'parked.json'),'utf8')));return value.pid===binding.pid&&value.tokenSecret===binding.tokenSecret;}
-    catch{return false;}
+  /** This worker's marker: `closed` once its project lock was proved released, `closing` while a close may be under way. */
+  private async parkedState(binding:ProcessBinding):Promise<'closed'|'closing'|undefined>{
+    try{
+      const value=object(JSON.parse(await readFile(join(binding.root,'parked.json'),'utf8')));
+      if(value.pid!==binding.pid||value.tokenSecret!==binding.tokenSecret)return;
+      // Earlier builds wrote the marker (schema 1) only after the proved release.
+      return value.schema===1||value.closed===true?'closed':'closing';
+    }catch{return;}
   }
-  /** Stop a parked worker (it holds no project and no unsaved work). */
+  private async parkedMarker(binding:ProcessBinding){return await this.parkedState(binding)!==undefined;}
+  /** Stop a marked worker. Its work is saved; its project may be closed, closing or still open. */
   private async stopParked(binding:ProcessBinding){
     const record=this.running.get(binding.root);
     if(alive(binding.pid)){
@@ -1797,7 +1809,8 @@ public class ${name} extends GhidraScript {
     try{binding=JSON.parse(await readFile(join(this.directory(),'context',context.id,'current.json'),'utf8')) as ProcessBinding;}catch{return;}
     if(binding.context!==context.id||!await this.parkedMarker(binding))return;
     const checkout=context.nativeCheckout;
-    const resumable=alive(binding.pid)&&checkout?.state==='active'&&checkout.root===binding.root&&!this.workspace.unresolved(scope).length&&!context.debugger?.connected;
+    // A close that was never proved may still complete: such a worker is stopped, and stays marked until it is.
+    const resumable=await this.parkedState(binding)==='closed'&&alive(binding.pid)&&checkout?.state==='active'&&checkout.root===binding.root&&!this.workspace.unresolved(scope).length&&!context.debugger?.connected;
     if(!resumable){await this.stopParked(binding);return;}
     const target=this.workspace.target(scope.target),token=await this.c.secrets.require(binding.tokenSecret);
     // Always a fresh bridge on this (uncancelled) fork's signal; a cached record may carry the command's own.

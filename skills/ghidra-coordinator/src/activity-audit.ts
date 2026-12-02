@@ -66,7 +66,10 @@ export class AuditStore {
  readonly path:string;
  private readonly initialPolicy:AuditPolicy;
  private readonly admissionMs:number;
- /** `admissionMs` bounds each wait of a write for the database: its opening reads, the shared writer lock and its commit (default three seconds). */
+ /**
+  * `admissionMs` bounds the wait of a write for the shared writer lock (default three seconds). Its opening reads
+  * and its commit each wait for the database that long as well, and never less than three seconds; the waits add up.
+  */
  constructor(readonly directory:string,limits:{events:number;days:number;databaseBytes?:number}=auditLimits,options:{admissionMs?:number}={}){
   this.path=join(directory,'activity.sqlite');this.initialPolicy=auditPolicy(limits);this.admissionMs=options.admissionMs??auditAdmissionMs;
   if(!Number.isSafeInteger(this.admissionMs)||this.admissionMs<1||this.admissionMs>60000)throw new Error('Invalid audit admission wait.');

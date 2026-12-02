@@ -604,16 +604,18 @@ refuses them. Three consecutive start failures leave one-shot helpers in charge 
 Native Update and check-in need the checkout project closed. Instead of stopping the worker's JVM,
 the coordinator parks it: it records `parked.json`, the worker closes its project, and only a
 proved release of Ghidra's project lock on disk (the bridge reports success even when closing
-fails) lets the native operation use the checkout. The marker says that a close may have been
-attempted, never that the project is closed; without the proved release the worker is stopped, and
-if it cannot be stopped the Update is reported as not sent.
+fails) lets the native operation use the checkout and records the project as closed in the marker.
+Until then the marker says only that a close may be under way: such a worker is stopped and never
+reopened, because that close may still complete, and it stays marked until it is stopped. Any
+failure while the worker is parked or stopped reports the Update as not sent.
 Only a worker that never ran agent-supplied code (inline or selected Ghidra scripts) is parked:
 such code could leave threads or domain objects that survive a project close, so that worker is
 stopped as before. Resume and its fallback stop run even when the command was cancelled.
 After the merge or refresh the worker reopens the project at its new base and continues; an
 unresolved outcome, a disposed checkout or a failed reopen stops it instead, as before. A worker
 left marked by an ended owner may or may not hold its project: its next open, or recovery, reopens
-or stops it and never treats the marker as a released checkout. For the owned local server, the actual reader and publisher
+it only from a recorded proved close and otherwise stops it, and never treats the marker as a
+released checkout. For the owned local server, the actual reader and publisher
 role check runs once per authenticated server process and is recorded in `server/authority.json`;
 a restarted server is checked again, and every native operation still verifies its own role. Investigator CLI operations expose inspection
 and proposal submission only. Ghidra Server ACLs must restrict readers; advisory locks do not
