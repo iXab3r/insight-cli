@@ -1778,12 +1778,15 @@ public class ${name} extends GhidraScript {
   }
   /** This worker's marker: `closed` once its project lock was proved released, `closing` while a close may be under way. */
   private async parkedState(binding:ProcessBinding):Promise<'closed'|'closing'|undefined>{
-    try{
-      const value=object(JSON.parse(await readFile(join(binding.root,'parked.json'),'utf8')));
-      if(value.pid!==binding.pid||value.tokenSecret!==binding.tokenSecret)return;
-      // Earlier builds wrote the marker (schema 1) only after the proved release.
-      return value.schema===1||value.closed===true?'closed':'closing';
-    }catch{return;}
+    // Only an absent marker means an unmarked worker: an unreadable one must not let a command use the worker.
+    let text:string;
+    try{text=await readFile(join(binding.root,'parked.json'),'utf8');}
+    catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}
+    const value=object(JSON.parse(text));
+    if(value.pid!==binding.pid||value.tokenSecret!==binding.tokenSecret)return;
+    // Only this explicit record proves the close. Earlier markers (schema 1) were written by some builds before the
+    // close was sent, so they prove nothing and their worker is stopped.
+    return value.schema===2&&value.closed===true?'closed':'closing';
   }
   private async parkedMarker(binding:ProcessBinding){return await this.parkedState(binding)!==undefined;}
   /** Stop a marked worker. Its work is saved; its project may be closed, closing or still open. */

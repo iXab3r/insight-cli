@@ -231,7 +231,7 @@ async function parkedFixture(t:test.TestContext,pid:number){
   const binding={...f.processBinding(pid),leasePort:1,viewEpoch:2,baseRevision:1};
   await writeFile(join(f.checkout.root,'process.json'),JSON.stringify(binding));
   await writeFile(join(w.directory,'ghidra-native','context',context.id,'current.json'),JSON.stringify(binding));
-  await writeFile(join(f.checkout.root,'parked.json'),JSON.stringify({schema:1,pid,tokenSecret:binding.tokenSecret,at:new Date().toISOString()}));
+  await writeFile(join(f.checkout.root,'parked.json'),JSON.stringify({schema:2,closed:true,pid,tokenSecret:binding.tokenSecret,at:new Date().toISOString()}));
   const backend=f.backend() as unknown as {resumeParked:(scope:unknown)=>Promise<void>};
   return {f,w,context,binding,backend};
 }
@@ -256,7 +256,7 @@ test('a parked worker reopens its project at the new base and serves again',asyn
   assert.deepEqual(paths.filter(p=>p.startsWith('/open')),['/open_project','/open_program']);
   assert.equal(leases[0],'acquire');assert.ok(paths.indexOf('/insight/lease')<paths.indexOf('/open_project'));
   // A hold kept from before the native operation may have expired in the worker: it is reaffirmed there, not trusted.
-  await writeFile(join(f.checkout.root,'parked.json'),JSON.stringify({schema:1,pid:process.pid,tokenSecret:binding.tokenSecret,at:new Date().toISOString()}));
+  await writeFile(join(f.checkout.root,'parked.json'),JSON.stringify({schema:2,closed:true,pid:process.pid,tokenSecret:binding.tokenSecret,at:new Date().toISOString()}));
   leases.length=0;paths.length=0;
   await withWorkerLeases(async()=>{holdWorkerLease(binding.root,{holder:'kept-hold',renew:async()=>{},release:async()=>{leases.push('release');}});await backend.resumeParked(f.scope);});
   assert.equal(leases[0],'renew');assert.ok(paths.indexOf('/insight/lease')<paths.indexOf('/open_project'));
@@ -269,17 +269,22 @@ test('a parked worker reopens its project at the new base and serves again',asyn
   assert.equal(lifecycle.at(-1).event,'restore');
 });
 test('a worker whose close was never proved is stopped, not reopened, and stays marked until it is',async t=>{
-  const {f,binding,backend}=await parkedFixture(t,process.pid);const paths:string[]=[];
-  // The close may still complete: reopening now could end with a closed project and no marker.
-  await writeFile(join(f.checkout.root,'parked.json'),JSON.stringify({schema:2,closed:false,pid:process.pid,tokenSecret:binding.tokenSecret,at:new Date().toISOString()}));
+  const {f,binding,backend}=await parkedFixture(t,process.pid);const paths:string[]=[],marker=join(f.checkout.root,'parked.json');
   t.mock.method(globalThis,'fetch',async(input:string|URL)=>{
     const path=new URL(String(input)).pathname;paths.push(path);
     // A command still holds the worker, so it cannot be retired yet.
     return path==='/insight/lease'?Response.json({state:'held',pid:process.pid,holders:1},{status:423}):Response.json({success:true});
   });
-  await assert.rejects(backend.resumeParked(f.scope),(error:unknown)=>(error as {code:string}).code==='coordinator.busy');
-  assert.equal(paths.some(path=>path.startsWith('/open')),false);
-  assert.equal(JSON.parse(await readFile(join(f.checkout.root,'parked.json'),'utf8')).closed,false,'The marker outlives a stop that did not happen');
+  // The close may still complete: reopening now could end with a closed project and no marker. A schema 1 marker
+  // proves nothing either, since some builds wrote it before the close was sent.
+  for(const unproved of [{schema:2,closed:false},{schema:1}]){
+    const text=JSON.stringify({...unproved,pid:process.pid,tokenSecret:binding.tokenSecret,at:new Date().toISOString()});await writeFile(marker,text);
+    await assert.rejects(backend.resumeParked(f.scope),(error:unknown)=>(error as {code:string}).code==='coordinator.busy');
+    assert.equal(paths.some(path=>path.startsWith('/open')),false);
+    assert.equal(await readFile(marker,'utf8'),text,'The marker outlives a stop that did not happen');
+  }
+  // An unreadable marker is not an absent one: the worker is not used as if it were unmarked.
+  await writeFile(marker,'{');await assert.rejects(backend.resumeParked(f.scope));assert.equal(paths.some(path=>path.startsWith('/open')),false);
 });
 test('a parked worker that cannot continue becomes an ordinary stop',async t=>{
   const {f,backend}=await parkedFixture(t,dead);
