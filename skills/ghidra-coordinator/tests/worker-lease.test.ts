@@ -283,8 +283,17 @@ test('a worker whose close was never proved is stopped, not reopened, and stays 
     assert.equal(paths.some(path=>path.startsWith('/open')),false);
     assert.equal(await readFile(marker,'utf8'),text,'The marker outlives a stop that did not happen');
   }
-  // An unreadable marker is not an absent one: the worker is not used as if it were unmarked.
-  await writeFile(marker,'{');await assert.rejects(backend.resumeParked(f.scope));assert.equal(paths.some(path=>path.startsWith('/open')),false);
+  // A damaged marker may be this worker's own pending close: it counts as closing, never as absent or as another worker's.
+  const state=(backend as unknown as {parkedState:(binding:unknown)=>Promise<string|undefined>}).parkedState.bind(backend);
+  for(const damaged of ['{','{}',JSON.stringify({schema:2,closed:true,pid:process.pid}),JSON.stringify({schema:2,closed:true,pid:'x',tokenSecret:binding.tokenSecret})]){
+    await writeFile(marker,damaged);assert.equal(await state(binding),'closing');
+    await assert.rejects(backend.resumeParked(f.scope),(error:unknown)=>(error as {code:string}).code==='coordinator.busy');assert.equal(paths.some(path=>path.startsWith('/open')),false);
+  }
+  // A well-formed marker of another worker is not this worker's; a proved close is recognised.
+  await writeFile(marker,JSON.stringify({schema:2,closed:true,pid:process.pid,tokenSecret:'context-other'}));assert.equal(await state(binding),undefined);
+  await writeFile(marker,JSON.stringify({schema:2,closed:true,pid:process.pid,tokenSecret:binding.tokenSecret}));assert.equal(await state(binding),'closed');
+  // Nothing runs in a marked worker until it is reopened or stopped.
+  await assert.rejects((backend as unknown as {selected:(scope:unknown)=>Promise<unknown>}).selected(f.scope),(error:unknown)=>(error as {code:string}).code==='coordinator.busy');
 });
 test('a parked worker that cannot continue becomes an ordinary stop',async t=>{
   const {f,backend}=await parkedFixture(t,dead);

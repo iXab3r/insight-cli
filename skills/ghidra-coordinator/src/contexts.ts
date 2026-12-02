@@ -231,6 +231,8 @@ export class GhidraContexts {
     mode: ToolMode, context: string|undefined, credentials: Record<string,string>): Promise<Running> {
     if((await nativeInputs(this.c.profile.values,this.workspace.directory,this.c)).fingerprint!==this.inputs.fingerprint)
       fail('binding','Native runtime inputs changed while this owner runs; stop the CLI owner (ipc-server stop) and repeat the command. Workers of the previous runtime stop when their contexts are next used.');
+    // A launch follows the proved end of the root's previous worker: its marker, readable or not, names nothing now.
+    await rm(join(root,'parked.json'),{force:true}).catch(()=>{});
     const endpointPort=await port(),tokenSecret='context-'+randomUUID(),token=randomBytes(32).toString('hex');
     // Headless context workers outlive their Factory owner and cool down after the configured idle time.
     const lease=kind==='context'&&mode==='headless'?{leasePort:await port(),idleMs:this.idleMs()}:undefined;
@@ -1060,6 +1062,8 @@ export class GhidraContexts {
     const context=this.workspace.context(scope);
     const binding=JSON.parse(await readFile(join(this.directory(),'context',context.id,'current.json'),'utf8')) as ProcessBinding;
     if(binding.context!==context.id)fail('binding','Context process binding changed.');
+    // A marked worker's project may be closing: nothing runs in it until it is reopened or stopped.
+    if(await this.parkedMarker(binding))fail('busy','This context worker is being reopened or stopped after a native operation; run the command again.');
     return this.verified(binding,this.workspace.target(scope.target));
   }
   async observation(scope:Scope){
@@ -1517,6 +1521,7 @@ public class ${name} extends GhidraScript {
     const {binding,unfinished}=await this.lastWorker(context.id,{...context,...scope});
     if(!binding)return true;
     // A marked worker's work is saved; recovery may stop it (only when no command holds it).
+    // A marked worker that cannot be stopped is not closed; `selected` refuses it as a live one as well.
     if(alive(binding.pid)&&await this.parkedMarker(binding)){try{await this.stopParked(binding);}catch{return false;}}
     await this.workerReceipt(binding,context.id,{...context,...scope});const root=await realpath(binding.root);
     if(!ownedDirectory(root,this.directory(),[binding.kind,binding.context??binding.target,basename(root)])||binding.context!==context.id||binding.target!==scope.target||
@@ -1778,11 +1783,15 @@ public class ${name} extends GhidraScript {
   }
   /** This worker's marker: `closed` once its project lock was proved released, `closing` while a close may be under way. */
   private async parkedState(binding:ProcessBinding):Promise<'closed'|'closing'|undefined>{
-    // Only an absent marker means an unmarked worker: an unreadable one must not let a command use the worker.
+    // This never fails and decides one way when in doubt. A worker is unmarked only when the file is absent or
+    // names another worker; an unreadable or damaged file may be this worker's own pending close, so the worker
+    // counts as closing and is stopped. A new worker's launch clears whatever its predecessor left.
     let text:string;
     try{text=await readFile(join(binding.root,'parked.json'),'utf8');}
-    catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}
-    const value=object(JSON.parse(text));
+    catch(error){return (error as NodeJS.ErrnoException).code==='ENOENT'?undefined:'closing';}
+    let value:Record<string,unknown>;
+    try{value=object(JSON.parse(text));}catch{return 'closing';}
+    if(!Number.isSafeInteger(value.pid)||typeof value.tokenSecret!=='string')return 'closing';
     if(value.pid!==binding.pid||value.tokenSecret!==binding.tokenSecret)return;
     // Only this explicit record proves the close. Earlier markers (schema 1) were written by some builds before the
     // close was sent, so they prove nothing and their worker is stopped.
@@ -1796,7 +1805,8 @@ public class ${name} extends GhidraScript {
       if(record?.child&&record.child.pid===binding.pid)await this.stopRecord(record,false,true,'view_replaced');
       else if((await releaseWorkerLease(binding.root),!await this.retireWorker(binding,'maintenance'))&&alive(binding.pid))fail('busy','A parked context worker is still held by a command; retry after it ends.');
     }else await this.stopRecord({binding,http:new HttpBridge(binding.endpoint)},false,true,'view_replaced');
-    await rm(join(binding.root,'parked.json'),{force:true});
+    // The worker is gone; a marker that cannot be removed now is cleared by the next launch in this root.
+    await rm(join(binding.root,'parked.json'),{force:true}).catch(()=>{});
   }
   /**
    * After a merge or refresh: reopen the parked worker's project at its new base, or stop it when the context
