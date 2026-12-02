@@ -1,23 +1,46 @@
+import {CliError} from '@eyeauras/cli-factory';
 import type {Workspace,Scope} from './workspace.js';
-import {fail} from './model.js';
+import {fail,object} from './model.js';
 
 /**
- * What an unresolved outcome blocks and the one command that reconciles it. Opening the owning context reconciles
- * every outcome its proofs establish; an outcome they cannot establish keeps its work in that context, and research
- * continues in a new session. The publication of another session blocks the target lane and is named as such.
+ * What an unresolved outcome blocks and what to do. Opening the owning context reconciles every outcome its proofs
+ * establish. An outcome they cannot establish keeps the saved project and its journals. A context-local outcome
+ * leaves the target free, so research continues in a new session; an unresolved publication or shared model holds
+ * the whole target, so a new session of it waits too (other targets are unaffected).
  */
 export function unresolvedGuidance(workspace:Workspace,scope:Scope){
   const requests=workspace.unresolved(scope).map(request=>({id:request.id,...(request.callerId?{requestId:request.callerId}:{}),operation:request.operation,state:request.state}));
   const publication=workspace.activePublication(scope.target),owner=publication?{session:publication.session,target:publication.target}:scope;
-  return {session:scope.session,target:scope.target,unresolvedRequests:requests,
+  let modelUnresolved=false;try{modelUnresolved=workspace.model(scope.target).state!=='ready';}catch{/* No shared model yet. */}
+  const targetHeld=Boolean(publication)||modelUnresolved;
+  return {session:scope.session,target:scope.target,unresolvedRequests:requests,targetHeld,
     ...(publication?{publication:{id:publication.id,session:publication.session,state:publication.state}}:{}),
     next:{reconcile:`insight-cli ghidra open --target ${owner.target} --session ${owner.session}`,inspect:`insight-cli sessions status ${owner.session} --target ${owner.target}`,
-      continueElsewhere:`insight-cli ghidra open --target ${scope.target} --session new`}};
+      ...(targetHeld?{}:{continueElsewhere:`insight-cli ghidra open --target ${scope.target} --session new`})}};
+}
+type Guidance=ReturnType<typeof unresolvedGuidance>;
+
+/** The advice sentence: reconcile (or, after a reconciliation that could not prove it, when to try again) and how to go on. */
+export function unresolvedAdvice(detail:Guidance,reconciled=false){
+  const first=reconciled
+    ?`Reconciliation could not prove its outcome yet; inspect \`${detail.next.inspect}\` and run \`${detail.next.reconcile}\` again once the cause (for example low memory or a busy server) is gone.`
+    :`Run \`${detail.next.reconcile}\` to reconcile it; it settles every outcome it can prove.`;
+  const meanwhile=detail.next.continueElsewhere?`Continue meanwhile with \`${detail.next.continueElsewhere}\`.`
+    :detail.publication?`The unresolved publication of session ${detail.publication.session} holds this target, so a new session of it waits as well; other targets are unaffected.`
+    :'The shared model of this target is unresolved, so a new session of it waits as well; other targets are unaffected.';
+  return `${first} The saved project and its journals are retained. ${meanwhile}`;
 }
 
 /** Refuse with the unresolved outcome, the reconciling command and how to keep working meanwhile. */
-export function failUnresolved(workspace:Workspace,scope:Scope,message:string):never{
+export function failUnresolved(workspace:Workspace,scope:Scope,message:string,reconciled=false):never{
   const detail=unresolvedGuidance(workspace,scope);
-  fail('blocked',`${message} Run \`${detail.next.reconcile}\` to reconcile it; it settles every outcome it can prove. `+
-    `An outcome that stays unresolved keeps its work in that context (nothing is lost); continue meanwhile with \`${detail.next.continueElsewhere}\`.`,detail);
+  fail('blocked',`${message} ${unresolvedAdvice(detail,reconciled)}`,detail);
+}
+
+/** An operation whose outcome was just recorded as unknown keeps its error code; it gains the same guidance. */
+export function unknownOutcome(workspace:Workspace,scope:Scope,error:unknown):unknown{
+  if(!(error instanceof CliError))return error;
+  const detail=unresolvedGuidance(workspace,scope);
+  return new CliError(`${error.message} Its outcome is recorded as unknown and is never repeated blindly. ${unresolvedAdvice(detail)}`,
+    {code:error.code,cause:error,result:{...object(error.result??{}),...detail}});
 }

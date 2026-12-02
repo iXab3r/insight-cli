@@ -102,14 +102,21 @@ owning context. Every refusal caused by an unresolved outcome (`coordinator.bloc
 command in its message and in `next.reconcile`, lists the unresolved requests (ID, caller request
 ID, operation, state) and, when another session's publication holds the lane, that publication. An Update is settled as not sent
 only when the checkout also still holds the recorded bytes at the recorded base. A check-in is settled as not sent
-only when, in addition, its journal is absent or holds only its own intent, server history has no
-version carrying its marker and no active check-in (read before and after), and the checkout
-still holds exactly the prepared bytes at the expected base. A check-in completes only on its
-client's final commit, so with no client left it can no longer complete; while the server still
-reports a stale check-in as active, the outcome stays unknown. If any proof is missing, the
+only when its journal is absent and, as a cross-check against a journal lost to a machine crash,
+server history has no version carrying its marker and no active check-in (read before and after)
+and the checkout still holds exactly the prepared bytes at the expected base. A journal that holds
+the check-in intent without a result stays unknown: the intent precedes the call, which may have
+reached the server. If any proof is missing, the
 lane stays frozen as described below; free memory or reduce concurrent sessions before retrying.
-Nothing is lost while it stays frozen: the context keeps its work, and research continues in a new
-session (`next.continueElsewhere`, `insight-cli ghidra open --target <target> --session new`).
+While it stays frozen the saved project and its journals are retained. A context-local outcome
+leaves the target free: research continues in a new session (`next.continueElsewhere`,
+`insight-cli ghidra open --target <target> --session new`). An unresolved publication or shared
+model holds the whole target (`targetHeld: true`, no `continueElsewhere`): a new session of it
+waits as well, other targets are unaffected. When the reconciling open cannot prove an outcome
+yet, it says so and when to run it again; when it settles outcomes, its result lists them in
+`reconciled` (request ID, operation, final state and reason). A request settled as not sent is
+terminal: run the operation again with a new request ID. A merge or refresh recorded as unknown
+keeps its error code and adds the same guidance to its message and result.
 `ghidra abandon` applies only to legacy detached program attempts; for a native outcome it refuses
 with the same reconciliation command.
 

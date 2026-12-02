@@ -31,19 +31,20 @@ async function unsentFixture(t:test.TestContext,journal:'absent'|'intent',stoppe
 }
 const reconcile=async(f:Awaited<ReturnType<typeof unsentFixture>>)=>{const backend=f.backend();await new Research(f.workspace,async()=>backend).reconcileRequests(f.scope,backend);};
 
-for(const journal of ['absent','intent'] as const)test(`a check-in whose helper ended with its journal ${journal} is settled as not sent and reopens the lane`,async t=>{
-  const f=await unsentFixture(t,journal),before=f.workspace.context(f.scope),original=journal==='intent'?await readFile(f.path,'utf8'):undefined;
+test('a check-in whose helper ended before its journal is settled as not sent and reopens the lane',async t=>{
+  const f=await unsentFixture(t,'absent'),before=f.workspace.context(f.scope);
   await reconcile(f);
   const w=f.workspace,result:any=w.request(f.q.id).result;
   assert.equal(w.request(f.q.id).state,'failed');assert.equal(result.state,'not_published');assert.equal(result.reason,'not_sent');assert.equal(result.pendingChanges,1);
   assert.equal(w.publication(f.q.id).state,'conflict');assert.equal(w.model(f.scope.target).state,'ready');assert.equal(w.model(f.scope.target).sharedRevision,1);
   assert.equal(w.activePublication(f.scope.target),undefined);assert.deepEqual(w.context(f.scope),before,'Private work and checkout are retained');
-  if(original)assert.equal(await readFile(f.path,'utf8'),original,'The journal is preserved');
   assert.ok(f.calls.every(q=>['verify','history','status'].includes(String(q.operation))),'Readback only');
 });
 
 const freezes:Record<string,(f:Awaited<ReturnType<typeof unsentFixture>>)=>Promise<void>|void>={
   'a writer process may still be alive':f=>{f.state.writersSettled=false;},
+  // The intent precedes checkin(): the call may have reached the server.
+  'the journal holds the check-in intent':async f=>{await writeFile(f.path,JSON.stringify(f.intent));},
   'the server history carries its marker':f=>{f.state.history.versions=[{version:1,comment:'initial'},{version:2,comment:'insight native '+f.q.id}];},
   'a server check-in is active':f=>{f.state.history.checkinActive=true;},
   'the server no longer lists the checkout':f=>{f.state.history.checkouts=[];},
@@ -228,4 +229,29 @@ test('a live "not sent" names its memory cause and says the context stays usable
     {code:'tool.exit.code',result:{memory:'exhausted',reason:'out_of_memory',memoryCause:'The paging file is too small'}});};
   await assert.rejects(f.backend().publishNative(f.workspace.publication(f.q.id)),(e:any)=>e.code==='coordinator.notSent'&&e.result.reason==='out_of_memory'&&
     e.result.memoryCause==='The paging file is too small'&&/stays usable.*paging file is too small/.test(e.message));
+});
+
+test('a new session of a target held by an unresolved publication is told so, without a dead-end suggestion',async t=>{
+  const f=await unsentFixture(t,'intent'),w=f.workspace,backend=f.backend();
+  await assert.rejects(new Research(w,async()=>backend).open(f.scope.target,'new',{autoAnalyze:false}),(e:any)=>{
+    assert.equal(e.code,'coordinator.blocked');const detail=e.result.detail;
+    assert.equal(detail.publication.session,f.scope.session);assert.equal(detail.targetHeld,true);assert.equal(detail.next.continueElsewhere,undefined);
+    assert.equal(detail.next.reconcile,`insight-cli ghidra open --target ${f.scope.target} --session ${f.scope.session}`);
+    assert.match(e.message,/holds this target, so a new session of it waits as well/);return true;});
+});
+
+test('the reconciling open names what it could not prove and, once proved, what it settled',async t=>{
+  const f=await recoveryFixture(t),w=f.workspace;
+  const refresh=w.reserveRequest(f.scope,'ghidra.refresh',{},'stuck-refresh').request;w.startRequest(refresh.id,{kind:'native-update'});w.recordRequest(refresh.id,'unknown',{state:'unknown'});
+  const backend=f.backend(),research=new Research(w,async()=>backend);
+  Object.assign(backend,{open:async()=>w.context(f.scope)});
+  f.state.writersSettled=false;
+  await assert.rejects(research.open(f.scope.target,f.scope.session,{autoAnalyze:false}),(e:any)=>{
+    assert.equal(e.code,'coordinator.blocked');assert.equal(e.result.unresolvedRequests[0].requestId,'stuck-refresh');
+    assert.match(e.message,/could not prove its outcome yet; inspect `insight-cli sessions status .*` and run `insight-cli ghidra open .*` again/);
+    assert.match(e.message,/Continue meanwhile with `insight-cli ghidra open --target .* --session new`/);return true;});
+  f.state.writersSettled=true;
+  const opened:any=await research.open(f.scope.target,f.scope.session,{autoAnalyze:false});
+  assert.equal(opened.state,'ready');
+  assert.deepEqual(opened.reconciled,[{id:refresh.id,requestId:'stuck-refresh',operation:'ghidra.refresh',state:'failed',reason:'not_sent'}]);
 });

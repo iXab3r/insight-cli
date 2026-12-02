@@ -500,7 +500,8 @@ export class GhidraContexts {
   private async initialModel(target: ResearchTarget) {
     const model=this.workspace.model(target.id);if(model.state==='ready')return;
     const server=this.server(),binding=await server.ensure();
-    if(this.workspace.activePublication(target.id))fail('blocked','Shared publication requires reconciliation before initial-model recovery.');
+    const held=this.workspace.activePublication(target.id);
+    if(held)failUnresolved(this.workspace,{session:held.session,target:target.id},'Shared publication requires reconciliation before initial-model recovery.');
     const intent=await initialIntent(this.workspace,target.id);
     if(intent){
       await validateInitialIntent(this.workspace,target,binding,this.inputs.fingerprint,undefined,true);
@@ -1584,21 +1585,20 @@ public class ${name} extends GhidraScript {
     return {state:'verified',revision:revisionNumber,snapshot:shared.snapshot};
   }
   /**
-   * A check-in whose helper ended before completing it, for example out of memory: its journal is absent (the helper
-   * ended before its intent) or holds only this exact intent. With no process left that could still write it, the
-   * server history has no version carrying its marker and no active check-in, read before and after an independent
-   * observation of the checkout still holding exactly the prepared bytes at the expected base: the check-in never
-   * reached the server and can no longer reach it. Anything less stays unknown.
+   * A check-in whose helper ended before its journal intent, for example unable to start for lack of memory. The
+   * intent always precedes checkin(), so an absent journal with no process left that could still write it proves the
+   * call never happened. An intent without a result stays unknown: the call may have reached the server. Server
+   * history (no version with its marker, no active check-in, read before and after) and the checkout still holding
+   * the prepared bytes at the expected base are cross-checked against a journal lost to a crash of the machine.
    */
-  private async recoverUnsentCheckin(publication:Publication,checkout:NativeCheckout,saved:Record<string,unknown>,path:string,q:Record<string,unknown>){
+  private async recoverUnsentCheckin(publication:Publication,checkout:NativeCheckout,saved:Record<string,unknown>,path:string){
     const unknown={state:'unknown' as const},context=this.workspace.context(publication),server=this.server(),marker='insight native '+publication.id;
     if(context.generation!==publication.generation||context.workingSnapshot?.id!==publication.snapshot.id||
       checkout.state!=='active'||stable(context.nativeCheckout)!==stable(checkout)||saved.fileId!==checkout.fileId||saved.version!==checkout.baseVersion||
       checkout.baseVersion!==publication.expectedRevision||typeof saved.fingerprint!=='string'||!/^[a-f0-9]{64}$/.test(saved.fingerprint)||
       !await this.neverStartedOrClosed(context)||!await server.nativeWritersSettled())return unknown;
-    const read=async()=>{try{return await readFile(path,'utf8');}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return undefined;throw error;}};
-    const before=await read();
-    if(before!==undefined){const journal=object(JSON.parse(before));if(journal.result!==undefined||stable(journal.request)!==stable(q))return unknown;}
+    const absent=async()=>{try{await lstat(path);return false;}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return true;throw error;}};
+    if(!await absent())return unknown;
     const {binding}=await this.nativeOwner(checkout);
     const history=(value:Record<string,unknown>)=>value.repository===checkout.repository&&value.path===checkout.path&&value.checkinActive===false&&
       Array.isArray(value.versions)&&value.versions.length>0&&value.versions.map(object).every(v=>Number.isSafeInteger(v.version)&&typeof v.comment==='string'&&v.comment!==marker)&&
@@ -1609,7 +1609,7 @@ public class ${name} extends GhidraScript {
       observed.fileId!==checkout.fileId||observed.checkoutId!==checkout.checkoutId||observed.baseVersion!==checkout.baseVersion||
       object(observed.saved??{}).fingerprint!==saved.fingerprint)return unknown;
     const after=await server.programStatus(binding,checkout.path);
-    if(!history(after)||stable(after.versions)!==stable(prior.versions)||!await server.nativeWritersSettled()||await read()!==before)return unknown;
+    if(!history(after)||stable(after.versions)!==stable(prior.versions)||!await server.nativeWritersSettled()||!await absent())return unknown;
     return {state:'unsent' as const};
   }
   /** Only the completed head-race branch before checkin() has this journal shape. */
@@ -1624,8 +1624,7 @@ public class ${name} extends GhidraScript {
     const q={root:checkout.root,owner,operation:'checkin',fileId:checkout.fileId,checkoutId:checkout.checkoutId,
       request:publication.id,fingerprint:saved.fingerprint,expectedVersion:publication.expectedRevision};
     try{if(await realpath(path)!==resolve(path))return unknown;journal=object(JSON.parse(await readFile(path,'utf8')));}
-    catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return this.recoverUnsentCheckin(publication,checkout,saved,path,q);throw error;}
-    if(journal.result===undefined&&stable(journal.request)===stable(q))return this.recoverUnsentCheckin(publication,checkout,saved,path,q);
+    catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return this.recoverUnsentCheckin(publication,checkout,saved,path);throw error;}
     const result=object(journal.result??{}),before=object(journal.before??{});
     if(stable(journal.request)!==stable(q)||journal.marker!==undefined||journal.checkoutId!==checkout.checkoutId||journal.baseVersion!==checkout.baseVersion||
       !Number.isSafeInteger(journal.headVersion)||Number(journal.headVersion)<=publication.expectedRevision||result.state!=='conflict'||
@@ -1749,7 +1748,8 @@ public class ${name} extends GhidraScript {
       const memory=object(error.result??{}).memory==='exhausted';
       const ended=memory||error.code==='coordinator.malformed'||error.code.startsWith('tool.')&&error.code!=='tool.termination.unverified';
       if(error.code==='tool.notSent'||ended&&await this.journalAbsent(checkout,request,phase))
-        fail('notSent','Native '+phase+' was not sent; nothing changed on the server and this context stays usable.'+(memory?' '+error.message:' Retry it.'),
+        fail('notSent','Native '+phase+' was not sent; nothing changed on the server and this context stays usable.'+(memory?' '+error.message:'')+
+          ' This request is settled as not sent; run the operation again with a new request ID'+(memory?' once memory is available.':'.'),
           {phase,cause:{code:error.code,message:error.message},...(memory?{memory:'exhausted',reason:'out_of_memory',memoryCause:object(error.result).memoryCause}:{})});
       throw error;
     }

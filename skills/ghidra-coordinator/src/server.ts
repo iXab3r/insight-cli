@@ -100,7 +100,7 @@ export class GhidraServer {
     // The most specific line names the cause (for example the commit failure), not only the generic banner.
     const lines=evidence.split(/\r?\n/).map(line=>line.replace(/^[#\s]+/,'').trim()).filter(line=>outOfMemoryText.test(line));
     const cause=(lines.find(line=>/paging file|commit_memory|errno=/i.test(line))??lines[0]??'').slice(0,300);
-    throw new CliError(`The native helper ran out of memory (${cause}). Free memory or run fewer concurrent sessions, then retry.`,
+    throw new CliError(`The native helper ran out of memory (${cause}). Free memory or run fewer concurrent sessions.`,
       {code:error.code,cause:error,result:{...result,memory:'exhausted',reason:'out_of_memory',memoryCause:cause}});
   }
   /**

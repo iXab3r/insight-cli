@@ -7,7 +7,7 @@ import type { Artifact } from './artifacts.js';
 import type { GhidraContext, Scope, ScalarChange, Publication, ResearchRequest,DebuggerState,GhidraLoadSettings,NativeCheckout } from './workspace.js';
 import { Workspace } from './workspace.js';
 import { fail, id, object, text,digest,fieldKey } from './model.js';
-import {failUnresolved,unresolvedGuidance} from './unresolved-guidance.js';
+import {failUnresolved,unresolvedGuidance,unresolvedAdvice,unknownOutcome} from './unresolved-guidance.js';
 import type { ToolMode } from './contexts.js';
 import type {ScriptPage} from './scripts.js';
 import {verifyMutation} from './mutation-effects.js';
@@ -120,6 +120,8 @@ function pageResult(value: unknown, key: string, limit: number, offset: number) 
 
 /** A native step the coordinator proves was never sent (only Update/check-in report this). */
 const notSent=(error:unknown)=>error instanceof CliError&&error.code==='coordinator.notSent';
+/** A not-sent request keeps its memory diagnosis in its saved result, not only in the first response. */
+const memoryOf=(error:unknown)=>{const result=object(error instanceof CliError?error.result??{}:{});return result.memory==='exhausted'?{memory:'exhausted',memoryCause:result.memoryCause}:{};};
 /** One ordered working context per tuple, shared by every transport through the Factory owner. */
 export class Research {
   constructor(readonly workspace: Workspace, private readonly backend: ()=>Promise<ResearchBackend>,
@@ -183,12 +185,13 @@ export class Research {
       code:error instanceof CliError?error.code:'coordinator.unknown',result:{...retained(state),...(error instanceof CliError&&error.result&&typeof error.result==='object'?{detail:error.result}:{})},next:error instanceof CliError&&error.code==='coordinator.migration'?[['ghidra','migrate','--target',target,'--dry-run'],['ghidra','migrate','--target',target],...next]:next});
     return this.ordered(reserved.context,async()=>{
       if(this.workspace.request(reserved.request.id).state==='applied')return opened(this.workspace.request(reserved.request.id).result);
-      let backend:ResearchBackend;
+      let backend:ResearchBackend,pending:{id:string}[]=[];
       try{
         backend=await this.backend();
         // Reconciliation acts only on a retained publication or this context's own unresolved requests. Without
         // either it has nothing to do, so the open does not wait behind another context's merge in the target lane.
         const selected={session:reserved.context.session,target};
+        pending=this.workspace.unresolved(selected).filter(other=>other.id!==reserved.request.id);
         if(this.workspace.activePublication(target)||this.workspace.unresolved(selected).length)await this.sharedOrder(target,()=>this.reconcile(selected,backend,true));
       }
       catch(error){
@@ -203,17 +206,22 @@ export class Research {
       if(unresolved.length) {
         const result={session:reserved.context.session,target,state:'blocked'};
         this.workspace.recordRequest(request.id,'failed',result);
-        const close=unresolved.find(other=>other.operation==='ghidra.close');
-        throw new CliError('This context retains an unproved effect; continuation did not start a second operation.',{
-          code:'coordinator.blocked',result,next:close?[['ghidra','close','--session',reserved.context.session,'--target',target,'--request-id',close.callerId??close.id]]:next});
+        const close=unresolved.find(other=>other.operation==='ghidra.close'),guidance=unresolvedGuidance(this.workspace,reserved.context);
+        // An unfinished close is finished by its own command; anything else waits for a reconciliation that can prove it.
+        const advice=close?`Finish it with \`insight-cli ghidra close --session ${reserved.context.session} --target ${target} --request-id ${close.callerId??close.id}\`; the saved project and its journals are retained.`:unresolvedAdvice(guidance,true);
+        throw new CliError('This context retains an unproved effect; continuation did not start a second operation. '+advice,{
+          code:'coordinator.blocked',result:{...result,...guidance},next:close?[['ghidra','close','--session',reserved.context.session,'--target',target,'--request-id',close.callerId??close.id]]:next});
       }
       this.workspace.startRequest(request.id);
       try {
         await backend.open(reserved.context,request.id);
         if(mode)await backend.mode(reserved.context,mode);
         const context=this.workspace.context(reserved.context);
+        // Outcomes this open settled are named, so an agent learns how its interrupted request ended.
+        const reconciled=pending.map(other=>this.workspace.request(other.id)).filter(other=>!['running','unknown'].includes(other.state))
+          .map(other=>({id:other.id,...(other.callerId?{requestId:other.callerId}:{}),operation:other.operation,state:other.state,...(object(other.result??{}).reason?{reason:object(other.result).reason}:{})}));
         const result={session:context.session,target:context.target,state:'ready',baseRevision:revision(context.baseRevision),
-          sharedRevision:revision(this.workspace.model(target).sharedRevision),pendingChanges:count(context)};
+          sharedRevision:revision(this.workspace.model(target).sharedRevision),pendingChanges:count(context),...(reconciled.length?{reconciled}:{})};
         this.workspace.completeSavedRequest(context,request.id,context.generation,{},result);return result;
       } catch(error) {
         const migration=error instanceof CliError&&error.code==='coordinator.migration';
@@ -687,7 +695,7 @@ export class Research {
         const state=this.workspace.request(request.id).state;
         // A native Update or check-in that provably never left this process: nothing was published.
         if(notSent(error)&&state!=='applied'&&state!=='failed'){
-          const result={...selected,state:'not_published',applied:0,reason:'not_sent',engine:'ghidra-native'};
+          const result={...selected,state:'not_published',applied:0,reason:'not_sent',engine:'ghidra-native',...memoryOf(error)};
           if(publication&&['preparing','commit_intent'].includes(this.workspace.publication(publication.id).state))this.workspace.rejectPublication(publication.id,result);
           else this.workspace.recordRequest(request.id,'failed',result);
           throw error;
@@ -697,6 +705,7 @@ export class Research {
           // An uncertain release or any publication still follows the unknown-outcome path below.
           if(publication&&['commit_intent','unknown'].includes(this.workspace.publication(publication.id).state))this.workspace.unknownPublication(publication.id,{state:'unknown',engine:'ghidra-native'});
           this.workspace.recordRequest(request.id,'unknown',{...selected,state:'unknown',engine:'ghidra-native'});
+          throw unknownOutcome(this.workspace,selected,error);
         }
         throw error;
       }
@@ -726,8 +735,10 @@ export class Research {
           preservedLocalChanges:count(context),nativeMergeInvocations:update.nativeMergeInvocations,conflicts:[]};
         this.workspace.completeSavedRequest(selected,request.id,context.generation,{},result);return result;
       }catch(error){
-        if(!['applied','failed'].includes(this.workspace.request(request.id).state))
-          this.workspace.recordRequest(request.id,notSent(error)?'failed':'unknown',notSent(error)?{...selected,state:'not_updated',receivedChanges:0,reason:'not_sent',engine:'ghidra-native'}:{...selected,state:'unknown',engine:'ghidra-native'});
+        if(!['applied','failed'].includes(this.workspace.request(request.id).state)){
+          this.workspace.recordRequest(request.id,notSent(error)?'failed':'unknown',notSent(error)?{...selected,state:'not_updated',receivedChanges:0,reason:'not_sent',engine:'ghidra-native',...memoryOf(error)}:{...selected,state:'unknown',engine:'ghidra-native'});
+          if(!notSent(error))throw unknownOutcome(this.workspace,selected,error);
+        }
         throw error;
       }
     })));
