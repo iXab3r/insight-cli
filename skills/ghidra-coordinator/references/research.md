@@ -53,8 +53,8 @@ long session without reopening. Backups that Update left and its journals prove 
 removed. `ghidra merge --close` (or a kept checkout that cannot be proved unchanged) releases and
 drops the project instead; continued work then receives a fresh checkout. During Update/check-in the
 warm worker only closes its project and reopens it afterwards at the new base, so the next command
-needs no new JVM (if the project cannot be proved released or reopened, the worker restarts as
-before); worker/owner restart before publication reopens the same project without packed-snapshot
+needs no new JVM (a worker that ran agent scripts, or whose project cannot be proved released or
+reopened, restarts as before); worker/owner restart before publication reopens the same project without packed-snapshot
 import.
 
 Ordinary saves retain the native DB and lightweight saved-view receipts. Full packed exports are

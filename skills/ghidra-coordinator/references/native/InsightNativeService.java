@@ -31,9 +31,11 @@ public final class InsightNativeService {
                     // Answer with the id when one was readable, so the caller reports this request instead of waiting.
                     output.println(id==null?"{\"error\":\"malformed\"}":InsightNativeCheckout.GSON.toJson(Map.of("id",id,"result",Map.of("state","unknown","diagnostic","Malformed","reason","Malformed native service request","code","unknown"))));continue;}
                 Map<String,Object> result=role.equals("publisher")?InsightNativeCheckout.handle(request):InsightNativeRead.handle(request);
-                output.println(InsightNativeCheckout.GSON.toJson(Map.of("id",id,"result",result)));
-                // A doubtful JVM state never serves another request: the next one starts a fresh service.
-                if(InsightNativeCheckout.poisoned||InsightNativeRead.poisoned)break;
+                // A doubtful JVM state never serves another request: the reply announces the exit, so the caller
+                // never sends a queued request here, and the next one starts a fresh service.
+                boolean closing=InsightNativeCheckout.poisoned||InsightNativeRead.poisoned;
+                output.println(InsightNativeCheckout.GSON.toJson(closing?Map.of("id",id,"result",result,"closing",true):Map.of("id",id,"result",result)));
+                if(closing)break;
             }
         }catch(Throwable failure){failure.printStackTrace(System.err);}
         System.exit(0);

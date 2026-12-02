@@ -337,7 +337,7 @@ test('native release verifies Ghidra status, local files, recovery data and unce
  await writeFile(join(f.workspace.directory,'ghidra-native','context',c.id,'current.json'),'{}');
  let observed:Record<string,unknown>=clean;
  Object.assign(backend,{closed:async()=>closed,nativeOperation:async(_c:unknown,op:string)=>{operations.push(op);return op==='status'?observed:{state:op==='release'?'released':'dropped'};}});
- for(const changed of [{modified:true},{recoverable:true},{recoverable:undefined},{checkoutId:4},{baseVersion:2},{checkedOut:false},{state:'unknown'},{saved:{fingerprint:'b'.repeat(64)}},{projectFiles:[c.target+'.bin','Traces/owned']},{projectFiles:undefined}]){
+ for(const changed of [{recoverable:true},{recoverable:undefined},{checkoutId:4},{baseVersion:2},{checkedOut:false},{state:'unknown'},{saved:{fingerprint:'b'.repeat(64)}},{projectFiles:[c.target+'.bin','Traces/owned']},{projectFiles:undefined}]){
   observed={...clean,...changed};assert.equal(await backend.releaseUnchanged(c),false,JSON.stringify(changed));
  }
  observed=clean;closed=false;assert.equal(await backend.releaseUnchanged(c),false);closed=true;
@@ -346,6 +346,27 @@ test('native release verifies Ghidra status, local files, recovery data and unce
  f.workspace.uncertainOutcome=()=>false;operations.length=0;
  assert.equal(await backend.releaseUnchanged(c),true);assert.deepEqual(operations,['status','release','drop']);
  assert.equal(f.workspace.context(current).nativeCheckout!.state,'dropped');assert.equal(await backend.releaseUnchanged(c),false);
+});
+test('a checkout Ghidra flags modified while its whole buffer file equals the base is released with that proof',async t=>{
+ const f=await fixture(t),c=await nativeContext(f,'a'.repeat(64),'a'.repeat(64)),path=join(f.root,randomUUID());
+ await writeFile(path,JSON.stringify({source:'server',version:1,fileId:'file',fingerprint:'a'.repeat(64)}));const base=await f.workspace.captureNative(path);
+ f.workspace.saveContext(c,f.workspace.context(c).generation,{baseSnapshot:base});
+ const backend=new GhidraContexts(f.workspace,{} as NativeInputs,{} as CommandContext);const calls:{op:string;parameters:Record<string,unknown>}[]=[];
+ await writeFile(join(f.workspace.directory,'ghidra-native','context',c.id,'current.json'),'{}');
+ const observed={state:'ready',checkedOut:true,modified:true,recoverable:false,fileId:'file',checkoutId:3,baseVersion:1,saved:{fingerprint:'a'.repeat(64)},projectFiles:[c.target+'.bin']};
+ Object.assign(backend,{closed:async()=>true,nativeOperation:async(_c:unknown,op:string,parameters:Record<string,unknown>={})=>{calls.push({op,parameters});return op==='status'?observed:{state:op==='release'?'released':'dropped'};}});
+ f.workspace.uncertainOutcome=()=>false;
+ assert.equal(await backend.releaseUnchanged(c),true);
+ const release=calls.find(call=>call.op==='release')!;assert.equal(release.parameters.opened,'a'.repeat(64));assert.equal(release.parameters.openedVerified,true);
+ // Different bytes without a recorded pristine-open state are never released.
+ const other=await nativeContext(f,'a'.repeat(64),'a'.repeat(64));f.workspace.saveContext(other,f.workspace.context(other).generation,{baseSnapshot:base});
+ await writeFile(join(f.workspace.directory,'ghidra-native','context',other.id,'current.json'),'{}');
+ Object.assign(observed,{saved:{fingerprint:'b'.repeat(64)}});assert.equal(await backend.releaseUnchanged(other),false);
+ // An Update backup reaches the native release, which accepts it only when this checkout's journals prove it disposable.
+ const kept=await nativeContext(f,'a'.repeat(64),'a'.repeat(64));f.workspace.saveContext(kept,f.workspace.context(kept).generation,{baseSnapshot:base});
+ await writeFile(join(f.workspace.directory,'ghidra-native','context',kept.id,'current.json'),'{}');
+ Object.assign(observed,{saved:{fingerprint:'a'.repeat(64)},projectFiles:[kept.target+'.bin',kept.target+'.bin.keep']});calls.length=0;
+ assert.equal(await backend.releaseUnchanged(kept),true);assert.deepEqual(calls.map(call=>call.op),['status','release','drop']);
 });
 test('an interrupted disposal stays verified and resumes on the next release',async t=>{
  const f=await fixture(t),c=await nativeContext(f,'a'.repeat(64),'a'.repeat(64)),path=join(f.root,randomUUID());

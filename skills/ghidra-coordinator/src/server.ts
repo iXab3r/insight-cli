@@ -75,7 +75,7 @@ async function ports(count: number): Promise<number> {
 /** Own local startup; external profiles connect without taking ownership of their server. */
 export class GhidraServer {
   constructor(readonly directory: string, private readonly inputs: NativeInputs, private readonly c: CommandContext,
-    private readonly state: {initializing?: Promise<ServerBinding>; child?: ChildProcess; services?: NativeServices} = {}) {}
+    private readonly state: {initializing?: Promise<ServerBinding>; child?: ChildProcess; services?: NativeServices; servicesClosed?: boolean} = {}) {}
   fork(c: CommandContext) {return new GhidraServer(this.directory,this.inputs,c,this.state);}
   private root() { return join(this.directory, 'server'); }
   private async run(label: string, main: string, args: string[], environment: Record<string,string> = {}, input?: string, acceptedCodes=[0],timeoutMilliseconds=120000): Promise<Record<string,unknown>> {
@@ -97,8 +97,9 @@ export class GhidraServer {
   private async viaService(role:ServiceRole,label:string,main:string,requestFile:string,binding:ServerBinding,timeoutMilliseconds:number){
     const credentials=await this.credentials(binding,role);
     const key=digest({origin:binding.origin,repository:binding.repository,user:credentials.GHIDRA_SERVER_USER,secret:role==='reader'?binding.readerSecret:binding.publisherSecret,runtime:this.inputs.fingerprint});
-    const services=this.state.services??=new NativeServices();
-    const value=await services.call(role,key,async()=>{
+    // After owner disposal no new service starts; such a late request runs as a one-shot helper.
+    const services=this.state.servicesClosed?undefined:this.state.services??=new NativeServices();
+    const value=await services?.call(role,key,async()=>{
       const root=join(this.root(),'services',role+'-'+randomUUID());
       const classes=await nativeHelpers(this.directory,this.inputs,this.c);
       return {directory:this.c.appArguments.AppDataDirectory,installation:this.inputs.fingerprint,executable:this.inputs.java,root,
@@ -108,9 +109,9 @@ export class GhidraServer {
     return value===undefined?this.run(label,main,[requestFile],credentials,undefined,[0],timeoutMilliseconds):interpret(object(value));
   }
   /** Owner disposal: close the services for good (in-flight requests end with their termination outcome). */
-  async stopServices(){const services=this.state.services;this.state.services=undefined;await services?.stop();}
+  async stopServices(){this.state.servicesClosed=true;const services=this.state.services;this.state.services=undefined;await services?.stop();}
   /** Maintenance: stop idle services now; false while a service is still running a request. */
-  stopIdleServices(){return this.state.services?.stopIdle()??true;}
+  async stopIdleServices(){return await this.state.services?.stopIdle()??true;}
 
   async credentials(binding: ServerBinding, role: 'reader' | 'publisher'): Promise<Record<string,string>> {
     const url = new URL(binding.origin);

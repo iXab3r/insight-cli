@@ -40,7 +40,7 @@ Reads of the current head, refusal recovery and an item with a different file ID
 from it. The publication verification that opens the new version by its history marker seeds it.
 
 Close and `gc` accept saved buffers that equal either the base or one of these recorded
-states, byte for byte. Only then may the native status report a modification. The release
+states, byte for byte. Only then may the native status report a modification; the fingerprint covers the whole saved buffer file, so a checkout flagged modified whose bytes equal the base is released too, with those exact bytes as the release proof. The release
 passes the observed fingerprint, and Ghidra's `undoCheckout(false)` is invoked only for
 exactly those bytes; any other modified checkout stays retained. Copies left by earlier
 releases become reclaimable once any context opens a pristine checkout of the same version

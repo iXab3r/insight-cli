@@ -694,6 +694,10 @@ export class GhidraContexts {
     const snapshot=await this.nativeReceipt(next,object(value.saved));
     const shared=await this.serverView(scope.target,next.baseVersion,next.fileId);this.observeNativeShared(scope.target,shared);
     context=this.workspace.saveContext(scope,context.generation,{nativeCheckout:next,state:'stopped',workingSnapshot:snapshot,baseSnapshot:shared.snapshot,baseRevision:next.baseVersion,viewEpoch:(context.viewEpoch??0)+1});
+    // A dirty Update that left no private change keeps only a backup that its own journal proves disposable; remove it
+    // now so a context that continues in this checkout can later be proved pristine and released. A refusal keeps it.
+    if(value.modified===false&&Object.keys(object(value.disposableBackups??{})).length)
+      await this.nativeOperation(next,'prune-backups',{verifiedVersion:next.baseVersion}).catch(()=>undefined);
     // A pristine open can mark Ghidra's checkout modified without caller work. Compare the saved buffers with the
     // independently read post-Update base and its proved opened states; diagnostic edit counts are not a work test.
     const empty=this.workspace.unchangedNative(context);
@@ -798,7 +802,9 @@ export class GhidraContexts {
     // No new server version; the independent base view must equal all saved local buffers.
     const local=object(JSON.parse(await readFile(await this.workspace.artifacts.verify(context.workingSnapshot!),'utf8'))),base=object(JSON.parse(await readFile(await this.workspace.artifacts.verify(context.baseSnapshot!),'utf8')));
     if(!this.workspace.unchangedBuffers(context.target,base,local.fingerprint))fail('binding','An unchanged native checkout differs from its shared base.');
-    const opened=local.fingerprint===base.fingerprint?{}:{opened:text(local.fingerprint)};
+    // The release authorizes exactly these proved no-work bytes. Ghidra may flag a checkout modified while its
+    // whole buffer file still equals the base, so the proof is passed even then.
+    const opened={opened:text(local.fingerprint)};
     const {opened:previousOpened,...checkout}=context.nativeCheckout;
     // Keep the original saved view and diagnostics until release succeeds. A refused release is still private work.
     this.workspace.saveContext(scope,context.generation,{state:'stopped',nativeCheckout:{...checkout,...opened,state:'verified'}});
@@ -812,11 +818,13 @@ export class GhidraContexts {
     if(checkout.state==='verified'){await this.dropNative(scope);return true;}
     const base=object(JSON.parse(await readFile(await this.workspace.artifacts.verify(context.baseSnapshot!),'utf8'))),observed=await this.nativeOperation(checkout,'status');
     const fingerprint=observed.saved&&typeof observed.saved==='object'?(observed.saved as Record<string,unknown>).fingerprint:undefined;
-    // Ghidra reports its own open rewrite as a modification; only exact no-work bytes may carry it.
+    // Ghidra reports its own open rewrite as a modification; only exact no-work bytes (the base or a recorded
+    // pristine-open state, compared over the whole buffer file) may carry it.
     if(base.source!=='server'||base.version!==checkout.baseVersion||observed.state!=='ready'||observed.checkedOut!==true||observed.recoverable!==false||observed.fileId!==checkout.fileId||
       observed.checkoutId!==checkout.checkoutId||observed.baseVersion!==checkout.baseVersion||!this.workspace.unchangedBuffers(context.target,base,fingerprint)||
-      (observed.modified!==false&&fingerprint===base.fingerprint)||typeof observed.modified!=='boolean'||
-      !Array.isArray(observed.projectFiles)||observed.projectFiles.some(name=>name!==basename(checkout.path)))return false;
+      typeof observed.modified!=='boolean'||
+      // Backups are checked by the native release itself: each must be proved disposable by this checkout's journals.
+      !Array.isArray(observed.projectFiles)||observed.projectFiles.some(name=>name!==basename(checkout.path)&&!this.nativeKeepName(checkout,String(name))))return false;
     // The release accepts exactly the observed bytes, never the older receipt.
     if(fingerprint!==object(JSON.parse(await readFile(await this.workspace.artifacts.verify(context.workingSnapshot!),'utf8'))).fingerprint){
       const snapshot=await this.nativeReceipt(checkout,object(observed.saved));
@@ -864,7 +872,7 @@ export class GhidraContexts {
         if(object(value).context===context.id)fail('blocked','A project of this context still exists under another name; restore its directory.');
       }
     // This owner's own idle native services are not foreign helpers; busy ones refuse.
-    this.requireIdleServices();
+    await this.requireIdleServices();
     const process=await runtimeProcesses(dirname(this.workspace.directory));
     if(this.capacity.slots.has(context.id)||process.some(p=>p.kind!=='server')||(await migrationProcessBlockers(this.c.appArguments.AppDataDirectory)).length)
       fail('busy','Stop or reconcile every Ghidra worker and native helper before giving up a missing checkout.');
@@ -1034,6 +1042,8 @@ export class GhidraContexts {
   }
   async inlineScript(scope:Scope,parameters:Record<string,unknown>,requestId:string){
     const record=await this.selected(scope);
+    // Agent-supplied code may leave threads or domain objects behind: this JVM is never parked, only stopped.
+    await durable(join(record.binding.root,'agent-code.json'),{schema:1,pid:record.binding.pid,tokenSecret:record.binding.tokenSecret});
     return runInline(record.http,record.binding.program,record.binding.root,parameters,requestId);
   }
   async call(scope: Scope, operation: string, parameters: Record<string,unknown> = {}): Promise<unknown> {
@@ -1073,6 +1083,8 @@ public class ${name} extends GhidraScript {public void run(){ghidra.app.plugin.c
       if(initialized.success!==true||typeof initialized.console_output!=='string'||!initialized.console_output.includes('INSIGHT_ANALYZER_OPTIONS_READY'))fail('partial','Installed analyzer option registration could not be established.');
     }
     if(operation==='/run_ghidra_script') {
+      // An agent-selected script is agent code: this JVM is never parked afterwards.
+      await durable(join(record.binding.root,'agent-code.json'),{schema:1,pid:record.binding.pid,tokenSecret:record.binding.tokenSecret});
       const script=String(parameters.script_name),path=await scriptPath(this.inputs.ghidraHome,record.binding.root,script,this.inputs.extensionRoots);
       const value=object(await record.http.call(operation,{...parameters,script_name:path,program:record.binding.program}));
       delete value.script_path;value.script_name=script;return value;
@@ -1666,7 +1678,7 @@ public class ${name} extends GhidraScript {
   async quiesce(){
     // Like disposal, maintenance may follow a command whose signal Factory already cancelled.
     const worker=this.fork({...this.c,signal:new AbortController().signal});
-    worker.requireIdleServices();
+    await worker.requireIdleServices();
     if(!this.capacity.inventory)this.capacity.inventory=worker.inventory().catch(error=>{this.capacity.inventory=undefined;throw error;});
     await this.capacity.inventory;
     for(const record of [...this.running.values()]){
@@ -1684,6 +1696,7 @@ public class ${name} extends GhidraScript {
   private async park(record:Running):Promise<boolean>{return timed('worker.park','close_project',()=>this.parkWorker(record));}
   private async parkWorker(record:Running):Promise<boolean>{
     const {binding}=record;if(binding.kind!=='context'||binding.mode!=='headless'||!binding.leasePort)return false;
+    if(await this.ranAgentCode(binding))return false;
     try{await record.http.call('/close_project');}catch{return false;}
     const locks=[join(binding.root,'view.lock'),join(binding.root,'view.lock~')];
     for(const deadline=Date.now()+this.parkWaitMs;Date.now()<deadline;await delay(100)){
@@ -1692,6 +1705,11 @@ public class ${name} extends GhidraScript {
       }
     }
     return false;
+  }
+  /** This worker process executed agent-supplied script code. */
+  private async ranAgentCode(binding:ProcessBinding){
+    try{const value=object(JSON.parse(await readFile(join(binding.root,'agent-code.json'),'utf8')));return value.pid===binding.pid&&value.tokenSecret===binding.tokenSecret;}
+    catch(error){return (error as NodeJS.ErrnoException).code!=='ENOENT';}
   }
   private async parkedMarker(binding:ProcessBinding){
     try{const value=object(JSON.parse(await readFile(join(binding.root,'parked.json'),'utf8')));return value.pid===binding.pid&&value.tokenSecret===binding.tokenSecret;}
@@ -1711,7 +1729,10 @@ public class ${name} extends GhidraScript {
    * cannot continue in it (unresolved outcome, disposed checkout, failed reopen). Either way no parked worker
    * outlives the command that parked it.
    */
-  async resumeParked(scope:Scope){return timed('worker.resume','open_project',()=>this.resumeWorker(scope));}
+  async resumeParked(scope:Scope){
+    // The command may already be cancelled; the reopen or stop must still complete.
+    return timed('worker.resume','open_project',()=>this.fork({...this.c,signal:new AbortController().signal}).resumeWorker(scope));
+  }
   private async resumeWorker(scope:Scope){
     const context=this.workspace.context(scope);let binding:ProcessBinding;
     try{binding=JSON.parse(await readFile(join(this.directory(),'context',context.id,'current.json'),'utf8')) as ProcessBinding;}catch{return;}
@@ -1738,6 +1759,7 @@ public class ${name} extends GhidraScript {
         if(pristine)await this.recordOpened(scope,checkout,live,pristine);
         await rm(join(checkout.root,'continued.json'),{force:true});
       }
+      const settled=this.workspace.context(scope);this.workspace.saveContext(scope,settled.generation,{state:'ready'});
     }catch{
       // Reopen failed: the next command relaunches the worker on its saved project.
       if(await this.parkedMarker(binding)||alive(binding.pid))await this.stopParked(binding).catch(()=>{});
@@ -1746,7 +1768,7 @@ public class ${name} extends GhidraScript {
   /** This owner's native services; servers without them (tests, external adapters) have nothing to stop. */
   private async stopServices(){await (this.server() as Partial<GhidraServer>).stopServices?.();}
   /** Stop idle services; a service running another command's request refuses exclusive work instead of being killed. */
-  private requireIdleServices(){if((this.server() as Partial<GhidraServer>).stopIdleServices?.()===false)fail('busy','A native service is still running another command; retry when it ends.');}
+  private async requireIdleServices(){if(await (this.server() as Partial<GhidraServer>).stopIdleServices?.()===false)fail('busy','A native service is still running or starting for another command; retry when it ends.');}
   private async detachable(record:Running){
     const {binding}=record;
     if(!binding.leasePort||binding.kind!=='context'||binding.mode!=='headless'||!binding.context||!alive(binding.pid))return false;

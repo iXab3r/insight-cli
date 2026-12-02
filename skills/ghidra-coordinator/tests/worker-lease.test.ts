@@ -202,6 +202,49 @@ test('a worker is parked only after its project lock is proved released on disk'
   // The bridge reports success even when closing failed: a remaining lock is never a parked worker.
   await remove(join(root,'parked.json'));await locks();
   assert.equal(await backend.park({binding,http:{call:async()=>({success:true})}}),false);assert.equal(await backend.parkedMarker(binding),false);
+  // A worker that ran agent code is never parked (agent threads or objects may survive a project close).
+  await writeFile(join(root,'agent-code.json'),JSON.stringify({schema:1,pid:binding.pid,tokenSecret:binding.tokenSecret}));
+  assert.equal(await backend.park({binding,http:{call:async()=>{calls++;return {};}}}),false);await remove(join(root,'agent-code.json'));
   // Workers without cool-down (GUI, older builds) are never parked.
   assert.equal(await backend.park({binding:{...binding,leasePort:undefined},http:{call:async()=>{calls++;return {};}}}),false);assert.equal(calls,1);
+});
+
+async function parkedFixture(t:test.TestContext,pid:number){
+  const f=await recoveryFixture(t),w=f.workspace,context=w.context(f.scope);
+  Object.assign(f.server,{fork(){return f.server;}});
+  w.saveContext(f.scope,context.generation,{complexChanges:[],scalars:[],viewEpoch:3,baseRevision:1});
+  const binding={...f.processBinding(pid),leasePort:1,viewEpoch:2,baseRevision:1};
+  await writeFile(join(f.checkout.root,'process.json'),JSON.stringify(binding));
+  await writeFile(join(w.directory,'ghidra-native','context',context.id,'current.json'),JSON.stringify(binding));
+  await writeFile(join(f.checkout.root,'parked.json'),JSON.stringify({schema:1,pid,tokenSecret:binding.tokenSecret,at:new Date().toISOString()}));
+  const backend=f.backend() as unknown as {resumeParked:(scope:unknown)=>Promise<void>};
+  return {f,w,context,binding,backend};
+}
+test('a parked worker reopens its project at the new base and serves again',async t=>{
+  const {f,w,context,binding,backend}=await parkedFixture(t,process.pid);const paths:string[]=[];
+  const port=Number(new URL(binding.endpoint).port),target=w.target(f.scope.target);
+  t.mock.method(globalThis,'fetch',async(input:string|URL)=>{
+    const path=new URL(String(input)).pathname;paths.push(path);
+    const reply:Record<string,unknown>=path==='/mcp/schema'?{tools:[['/open_project',['path']],['/open_program',['path']],['/get_program_options',['program','group']],['/get_metadata',['program']]]
+        .map(([p,params])=>({path:p,method:'GET',params:(params as string[]).map(name=>({name,source:'query'}))}))}:
+      path==='/mcp/instance_info'?{pid:process.pid,tcp_port:port,project_path:join(f.checkout.root,'view')}:
+      path==='/open_program'?{path:binding.program,read_only:false}:
+      path==='/get_program_options'?{options:[{name:'Executable SHA256',value:target.binarySha256}]}:{success:true};
+    return Response.json(reply);
+  });
+  await backend.resumeParked(f.scope);
+  assert.deepEqual(paths.filter(p=>p.startsWith('/open')),['/open_project','/open_program']);
+  const current=JSON.parse(await readFile(join(w.directory,'ghidra-native','context',context.id,'current.json'),'utf8'));
+  assert.equal(current.viewEpoch,3,'The binding follows the new view, so the next command reuses this worker');
+  assert.equal(w.context(f.scope).state,'ready');
+  await assert.rejects(readFile(join(f.checkout.root,'parked.json')),'The parked marker is gone');
+  const lifecycle=JSON.parse(await readFile(join(w.directory,'diagnostics','lifecycle',context.id+'.json'),'utf8'));
+  assert.equal(lifecycle.at(-1).event,'restore');
+});
+test('a parked worker that cannot continue becomes an ordinary stop',async t=>{
+  const {f,backend}=await parkedFixture(t,dead);
+  await backend.resumeParked(f.scope);
+  const stopped=JSON.parse(await readFile(join(f.checkout.root,'stopped.json'),'utf8'));
+  assert.equal(stopped.reason,'view_replaced');assert.equal(stopped.pid,dead);
+  await assert.rejects(readFile(join(f.checkout.root,'parked.json')));
 });

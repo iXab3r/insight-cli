@@ -18,7 +18,8 @@ process.stdin.on('data',chunk=>{buffer+=chunk;let index;while((index=buffer.inde
   const q=JSON.parse(line),r=JSON.parse(fs.readFileSync(q.request,'utf8'));fs.appendFileSync(process.env.RECEIVED,r.name+'\\n');
   chain=chain.then(()=>new Promise(ok=>setTimeout(()=>{
     if(r.raw!==undefined)console.log(r.raw);
-    else console.log(JSON.stringify({id:q.id,result:{...r.result,pid:process.pid,account:process.env.ACCOUNT,password:process.env.GHIDRA_SERVER_PASSWORD?'set':'unset'}}));ok();},r.delay??0)));}});
+    else console.log(JSON.stringify({id:q.id,result:{...r.result,pid:process.pid,account:process.env.ACCOUNT,password:process.env.GHIDRA_SERVER_PASSWORD?'set':'unset'},...(r.closing?{closing:true}:{})}));
+    if(r.closing)process.exit(0);ok();},r.delay??0)));}});
 process.stdin.on('end',()=>process.exit(0));`;
 
 async function fixture(t:test.TestContext,options:{queueMs?:number}={}){
@@ -56,13 +57,32 @@ test('a key change lets the old key finish its in-flight request',async t=>{
   assert.equal((await slow)!.done,true);
 });
 
-test('stopping idle services never kills a busy one; it stops after its queue',async t=>{
+test('stopping idle services awaits their exit, never touches a busy one and leaves it in service',async t=>{
   const f=await fixture(t);
   const warm=await f.services.call('reader','k',f.launch(),await f.request({result:{}}),5000,signal);
-  const slow=f.services.call('reader','k',f.launch(),await f.request({name:'busy',delay:1000,result:{done:true}}),10000,signal);
+  const slow=f.services.call('reader','k',f.launch(),await f.request({name:'busy',delay:60000,result:{done:true}}),120000,signal);
   await f.until('busy');
-  assert.equal(f.services.stopIdle(),false);assert.equal((await slow)!.done,true);
-  const next=await f.services.call('reader','k',f.launch(),await f.request({result:{}}),5000,signal);assert.notEqual(next!.pid,warm!.pid);
+  assert.equal(await f.services.stopIdle(),false,'A busy service refuses maintenance and keeps running');
+  assert.equal(f.busy(),1);
+  await f.services.stop();await assert.rejects(slow);
+  // Stopped in the body: after-hooks run in registration order and the fixture removes its directory first.
+  const fresh=new NativeServices({readyMs:30000});
+  const idle=await fresh.call('reader','k',f.launch(),await f.request({result:{}}),5000,signal);
+  assert.equal(await fresh.stopIdle(),true);
+  const after=await fresh.call('reader','k',f.launch(),await f.request({result:{}}),5000,signal);
+  assert.notEqual(after!.pid,idle!.pid,'Idle services were stopped and proved gone');assert.notEqual(warm!.pid,idle!.pid);
+  await fresh.stop();
+});
+
+test('a service that announces its exit never receives the request queued behind it',async t=>{
+  const f=await fixture(t,{queueMs:60000});
+  const a1=f.services.call('publisher','k',f.launch(),await f.request({name:'a1',delay:1500,closing:true,result:{n:1}}),20000,signal);
+  const a2=f.services.call('publisher','k',f.launch(),await f.request({name:'a2',delay:3000,result:{n:2}}),20000,signal);
+  await f.until('a1');await f.until('a2');
+  const queued=f.services.call('publisher','k',f.launch(),await f.request({name:'queued',result:{n:3}}),20000,signal);
+  const [one,two,three]=await Promise.all([a1,a2,queued]);
+  assert.equal(one!.n,1);assert.equal(two!.n,2);assert.equal(three!.n,3);assert.notEqual(three!.pid,one!.pid);
+  assert.equal((await readFile(f.received,'utf8')).split('\n').filter(line=>line==='queued').length,1,'Sent exactly once');
 });
 
 test('a timed-out request stops its service and reports the timeout; the next request starts a new one',async t=>{
@@ -105,8 +125,9 @@ test('start failures leave one-shot helpers in charge only after repeated failur
   assert.equal((await f.services.call('publisher','k',f.launch(),await f.request({result:{ok:true}}),5000,signal))!.ok,true,'One failure does not disable services');
   await f.services.stop();
   assert.equal(await f.services.call('publisher','k',f.launch(),await f.request({result:{}}),5000,signal),undefined);
-  const disabled=new NativeServices({readyMs:30000});t.after(()=>disabled.stop());
+  const disabled=new NativeServices({readyMs:30000});
   for(let i=0;i<3;i++)assert.equal(await disabled.call('publisher','k',f.launch('fail'),await f.request({result:{}}),5000,signal),undefined);
   const before=f.launches.length;assert.equal(await disabled.call('publisher','k',f.launch(),await f.request({result:{}}),5000,signal),undefined);
   assert.equal(f.launches.length,before,'Disabled for a while after repeated failures');
+  await disabled.stop();
 });

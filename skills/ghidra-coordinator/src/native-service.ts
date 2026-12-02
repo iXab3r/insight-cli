@@ -59,6 +59,8 @@ class Service {
           }
           const waiter=this.inflight;
           if(!waiter||message.id!==waiter.id||!message.result||typeof message.result!=='object'){void this.abort('coordinator.malformed');return;}
+          // A service that announces its exit takes no further request: queued ones are then never sent.
+          if(message.closing===true)this.dead=true;
           this.inflight=undefined;clearTimeout(waiter.timer);void this.retain(waiter);waiter.resolve(message.result as Record<string,unknown>);
         }
         if(this.buffer.length>lineLimit)void this.abort('tool.output.limit');
@@ -108,16 +110,18 @@ class Service {
       clearTimeout(queued);signal.removeEventListener('abort',queuedAbort!);
       if(cancelled)throw new NotSent('abandoned');
       if(this.dead)throw new NotSent('dead');
-      dispatched=true;
       const lease=await withToolUse(this.launch.directory,'ghidra',async()=>undefined);
       try{
+        // Until its line is written the request is not sent: a cancellation or a dead service here is safe.
+        if(signal.aborted)throw new NotSent('cancelled');
+        if(this.dead)throw new NotSent('dead');
+        dispatched=true;
         return await new Promise<Record<string,unknown>>((resolve,reject)=>{
           const id=randomUUID();
           const timer=setTimeout(()=>{void this.abort('tool.timeout');},timeoutMs);timer.unref();
           const abort=()=>{void this.abort('tool.cancelled');};signal.addEventListener('abort',abort,{once:true});
           const done=<T>(settle:(value:T)=>void)=>(value:T)=>{signal.removeEventListener('abort',abort);settle(value);};
           this.inflight={id,timer,requestFile,stderrFrom:this.stderrTotal,resolve:done(resolve),reject:done(reject)};
-          if(signal.aborted){void this.abort('tool.cancelled');return;}
           try{this.child.stdin!.write(JSON.stringify({id,request:requestFile})+'\n');}catch{void this.abort('tool.exit.code');}
         });
       }finally{lease.release();}
@@ -125,8 +129,10 @@ class Service {
     this.queue=run.catch(()=>{});
     return Promise.race([run,notSent]).finally(()=>{this.busy--;if(this.draining&&this.busy===0)void this.terminate();});
   }
-  /** Stop now when idle; otherwise stop after the queued requests finish. */
-  stopIdle():boolean{if(this.busy===0){void this.terminate();return true;}this.draining=true;return false;}
+  /** Retire after the queued requests finish (credential key replaced). */
+  drain(){if(this.busy===0)void this.terminate();else this.draining=true;}
+  /** Stop now when idle and prove the exit; a busy or unproved service reports false and keeps running. */
+  async stopWhenIdle():Promise<boolean>{if(this.busy>0)return false;return await this.terminate()==='exited';}
 }
 
 /**
@@ -140,7 +146,7 @@ export class NativeServices {
   constructor(private readonly options:ServiceOptions={}){}
   async call(role:ServiceRole,key:string,launch:()=>Promise<ServiceLaunch>,requestFile:string,timeoutMs:number,signal:AbortSignal):Promise<Record<string,unknown>|undefined>{
     // Services of a previous credential key drain and stop; they never take requests of another key.
-    for(const [name,pool] of this.pools)if(name.startsWith(role+':')&&name!==role+':'+key)for(const service of pool)service.stopIdle();
+    for(const [name,pool] of this.pools)if(name.startsWith(role+':')&&name!==role+':'+key)for(const service of pool)service.drain();
     for(let attempt=0;attempt<3;attempt++){
       if(this.closed||Date.now()<this.disabledUntil)return;
       const service=await this.pick(role,key,launch);if(!service)return;
@@ -177,8 +183,18 @@ export class NativeServices {
     // Both members are still starting: wait for one of them.
     try{const service=await Promise.any(starting);return this.closed||service.dead?undefined:service;}catch{return;}
   }
-  /** Stop idle services now (busy ones stop when their queue ends); true when none is busy. */
-  stopIdle():boolean{let idle=true;for(const pool of this.pools.values())for(const service of pool)if(!service.stopIdle())idle=false;return idle;}
+  /**
+   * Stop idle services now and await their proved exit; true only when nothing remains running or starting.
+   * Busy services are left untouched (no draining), so a refused maintenance attempt costs nothing later.
+   */
+  async stopIdle():Promise<boolean>{
+    let idle=[...this.starting.values()].every(list=>list.length===0);
+    for(const pool of this.pools.values())for(const service of [...pool]){
+      if(service.dead&&!service.busy){pool.splice(pool.indexOf(service),1);continue;}
+      if(await service.stopWhenIdle())pool.splice(pool.indexOf(service),1);else idle=false;
+    }
+    return idle;
+  }
   /** Close for good: no further requests are accepted and every service terminates. */
   async stop(){
     this.closed=true;

@@ -577,6 +577,9 @@ refuses them. Three consecutive start failures leave one-shot helpers in charge 
 Native Update and check-in need the checkout project closed. Instead of stopping the worker's JVM,
 the coordinator parks it: the worker closes its project, and only a proved release of Ghidra's
 project lock on disk (the bridge reports success even when closing fails) records `parked.json`.
+Only a worker that never ran agent-supplied code (inline or selected Ghidra scripts) is parked:
+such code could leave threads or domain objects that survive a project close, so that worker is
+stopped as before. Resume and its fallback stop run even when the command was cancelled.
 After the merge or refresh the worker reopens the project at its new base and continues; an
 unresolved outcome, a disposed checkout or a failed reopen stops it instead, as before. A worker
 left parked by an ended owner holds no project: its next open, or recovery, stops it. For the owned local server, the actual reader and publisher
