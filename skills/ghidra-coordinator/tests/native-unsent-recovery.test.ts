@@ -194,3 +194,38 @@ test('Update records the exact bytes it hands over, so an Update that never ran 
   await new Research(w,async()=>f.backend()).reconcileRequests(f.scope,f.backend());
   assert.equal(w.request(merge.id).state,'failed');assert.equal((w.request(merge.id).result as any).reason,'not_sent');
 });
+
+test('a JVM that cannot commit its heap is reported with the concrete cause from its stdout banner',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'insight-oom-banner-'));t.after(()=>rm(root,{recursive:true,force:true}));
+  const server=new GhidraServer(root,{} as never,{appArguments:{AppDataDirectory:root}} as never) as unknown as {memoryExhausted:(error:unknown)=>Promise<never>};
+  // HotSpot prints both the commit warning and its fatal banner to stdout; stderr stays empty.
+  const stdout=['OpenJDK 64-Bit Server VM warning: INFO: os::commit_memory(0x0000000080000000, 2147483648, 0) failed; error=\'The paging file is too small for this operation to complete.\' (DOS error/errno=1455)',
+    '#','# There is insufficient memory for the Java Runtime Environment to continue.','# Native memory allocation (mmap) failed to map 2147483648 bytes. Error detail: G1 virtual space','#'].join('\r\n');
+  let thrown:any;try{await server.memoryExhausted(new CliError('Tool execution did not complete successfully: exit_code.',{code:'tool.exit.code',result:{stdout,stderr:'',exitCode:1}}));}catch(error){thrown=error;}
+  assert.equal(thrown.code,'tool.exit.code');assert.equal(thrown.result.reason,'out_of_memory');assert.equal(thrown.result.memory,'exhausted');
+  assert.match(thrown.result.memoryCause,/paging file is too small/);assert.match(thrown.message,/paging file is too small.*Free memory or run fewer concurrent sessions/);
+});
+
+test('a refusal by an unresolved outcome names it, the reconciling command and how to continue meanwhile',async t=>{
+  const f=await recoveryFixture(t),w=f.workspace;
+  const merge=w.reserveRequest(f.scope,'ghidra.merge',{},'stuck-merge').request;w.startRequest(merge.id,{kind:'native-merge'});w.recordRequest(merge.id,'unknown',{state:'unknown'});
+  const backend=f.backend();
+  await assert.rejects(backend.open(f.scope),(e:any)=>{
+    assert.equal(e.code,'coordinator.blocked');
+    assert.deepEqual(e.result.unresolvedRequests,[{id:merge.id,requestId:'stuck-merge',operation:'ghidra.merge',state:'unknown'}]);
+    assert.equal(e.result.next.reconcile,`insight-cli ghidra open --target ${f.scope.target} --session ${f.scope.session}`);
+    assert.equal(e.result.next.inspect,`insight-cli sessions status ${f.scope.session} --target ${f.scope.target}`);
+    assert.equal(e.result.next.continueElsewhere,`insight-cli ghidra open --target ${f.scope.target} --session new`);
+    assert.ok(e.message.includes(e.result.next.reconcile)&&e.message.includes(e.result.next.continueElsewhere));return true;});
+  // Abandon cannot settle a native outcome; it points at the same reconciliation instead of a dead end.
+  await assert.rejects(new Research(w,async()=>backend).abandon(f.scope,'stuck-merge',true),
+    (e:any)=>e.code==='coordinator.unsupported'&&e.message.includes(e.result.next.reconcile)&&e.result.unresolvedRequests.length===1);
+});
+
+test('a live "not sent" names its memory cause and says the context stays usable',async t=>{
+  const f=await unsentFixture(t,'absent');
+  f.server.nativeCheckout=async()=>{throw new CliError('The native helper ran out of memory (The paging file is too small). Free memory or run fewer concurrent sessions, then retry.',
+    {code:'tool.exit.code',result:{memory:'exhausted',reason:'out_of_memory',memoryCause:'The paging file is too small'}});};
+  await assert.rejects(f.backend().publishNative(f.workspace.publication(f.q.id)),(e:any)=>e.code==='coordinator.notSent'&&e.result.reason==='out_of_memory'&&
+    e.result.memoryCause==='The paging file is too small'&&/stays usable.*paging file is too small/.test(e.message));
+});

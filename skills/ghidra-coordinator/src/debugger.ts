@@ -3,6 +3,7 @@ import {resolve} from 'node:path';
 import {Workspace,type Scope,type DebuggerState} from './workspace.js';
 import {Research,scope,address,number,type ResearchBackend} from './research.js';
 import {id,text,object,fail} from './model.js';
+import {failUnresolved} from './unresolved-guidance.js';
 import {selectedOptions} from './arguments.js';
 import {debuggerResult,debuggerExecutionSettled,debuggerProgramMetadata as metadata} from './debugger-results.js';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -24,7 +25,7 @@ export class Debugger {
   private async prepared(selected:Scope,trace?:string,reading=false){
     const backend=await this.backend(),unresolved=this.workspace.unresolved(selected);
     if(!backend.debuggerCall||!backend.debuggerStart||!backend.debuggerSaved)fail('configuration','Selected backend lacks debugger support.');
-    if(unresolved.length){if(!reading||unresolved.some(request=>object(request.execution??{}).kind!=='debugger'))fail('blocked','Selected context retains an unresolved operation.');}
+    if(unresolved.length){if(!reading||unresolved.some(request=>object(request.execution??{}).kind!=='debugger'))failUnresolved(this.workspace,selected,'Selected context retains an unresolved operation.');}
     else{await backend.open(selected);await backend.mode(selected,'gui');await backend.debuggerStart(selected);}
     if(trace){if(!backend.debuggerSelect||!this.workspace.context(selected).debugger?.traces.some(item=>item.id===trace))fail('notFound','Trace is not saved in the selected context.');await backend.debuggerSelect(selected,trace);}
     return backend as ResearchBackend&Required<Pick<ResearchBackend,'debuggerCall'|'debuggerStart'|'debuggerSaved'>>;

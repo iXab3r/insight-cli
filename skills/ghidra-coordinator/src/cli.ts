@@ -364,7 +364,7 @@ export function createDefinition(options: Options = {}): CliDefinition {
             {flags:'--save-seconds <seconds>',description:'Native save/export: 1–3600 seconds'}]})
         ]),
         command('abandon','Retain an uncertain legacy detached program attempt and resume its previous saved view',({options:o},c)=>owner.selected(c).research.abandon(scope(o),id(o.requestId),Boolean(o.acknowledgeUnknownEffects)),
-          {permission:'Destructive',options:[...scoped,{flags:'--request-id <id>',description:'Original unresolved request ID from sessions status',required:true},{flags:'--acknowledge-unknown-effects',description:'Acknowledge that the abandoned effect remains unknown; no script is replayed'}]}),
+          {permission:'Destructive',options:[...scoped,{flags:'--request-id <id>',description:'Original unresolved request ID from `insight-cli sessions status <session> --target <target>`',required:true},{flags:'--acknowledge-unknown-effects',description:'Acknowledge that the abandoned effect remains unknown; no script is replayed'}]}),
         command('refresh','Receive safe shared changes while retaining local conflicts',({options:o},c)=>owner.selected(c).research.refresh(scope(o),o.requestId===undefined?undefined:id(o.requestId)),
           {permission:Permission.Update,options:[...scoped,request]}),
         command('merge','Publish the complete selected context or retain every conflict; the context stays open at the published version',({options:o},c)=>owner.selected(c).research.merge(scope(o),o.requestId===undefined?undefined:id(o.requestId),Boolean(o.close)),

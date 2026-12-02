@@ -23,6 +23,7 @@ import { GhidraServer, type ServerBinding } from './server.js';
 import { Workspace, type ResearchTarget, type Scope, type GhidraContext, type ScalarChange, type Publication,type DebuggerState,type NativeCheckout } from './workspace.js';
 import { type Artifact } from './artifacts.js';
 import { object, fail, text, version, stable, digest } from './model.js';
+import {failUnresolved} from './unresolved-guidance.js';
 import { HttpBridge } from './transport.js';
 import {scriptInventory,scriptPath} from './scripts.js';
 import {logicalPrograms} from './cross-results.js';
@@ -969,7 +970,7 @@ export class GhidraContexts {
   async open(scope: Scope, request?: string): Promise<GhidraContext> {
     const context=this.workspace.context(scope),target=this.workspace.target(scope.target);
     if(this.workspace.unresolved(scope).some(intent=>intent.id!==request&&intent.operation!=='ghidra.open'))
-      fail('blocked','This context retains an unresolved operation; reconcile its recorded outcome before continuing.');
+      failUnresolved(this.workspace,scope,'This context retains an unresolved operation.');
     let binding: ProcessBinding|undefined,unfinished=false;
     ({binding,unfinished}=await this.lastWorker(context.id,{...context,...scope}));
     if(binding)await this.workerReceipt(binding,context.id,{...context,...scope});
@@ -1748,8 +1749,8 @@ public class ${name} extends GhidraScript {
       const memory=object(error.result??{}).memory==='exhausted';
       const ended=memory||error.code==='coordinator.malformed'||error.code.startsWith('tool.')&&error.code!=='tool.termination.unverified';
       if(error.code==='tool.notSent'||ended&&await this.journalAbsent(checkout,request,phase))
-        fail('notSent','Native '+phase+' was not sent; nothing changed on the server.'+(memory?' Its helper ran out of memory; retry when memory is available.':''),
-          {phase,cause:{code:error.code,message:error.message},...(memory?{memory:'exhausted'}:{})});
+        fail('notSent','Native '+phase+' was not sent; nothing changed on the server and this context stays usable.'+(memory?' '+error.message:' Retry it.'),
+          {phase,cause:{code:error.code,message:error.message},...(memory?{memory:'exhausted',reason:'out_of_memory',memoryCause:object(error.result).memoryCause}:{})});
       throw error;
     }
   }

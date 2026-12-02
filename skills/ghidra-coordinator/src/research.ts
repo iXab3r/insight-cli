@@ -7,6 +7,7 @@ import type { Artifact } from './artifacts.js';
 import type { GhidraContext, Scope, ScalarChange, Publication, ResearchRequest,DebuggerState,GhidraLoadSettings,NativeCheckout } from './workspace.js';
 import { Workspace } from './workspace.js';
 import { fail, id, object, text,digest,fieldKey } from './model.js';
+import {failUnresolved,unresolvedGuidance} from './unresolved-guidance.js';
 import type { ToolMode } from './contexts.js';
 import type {ScriptPage} from './scripts.js';
 import {verifyMutation} from './mutation-effects.js';
@@ -156,7 +157,8 @@ export class Research {
     return this.ordered(selected,async()=>{
       if(!acknowledged)fail('invalid','Explicit --acknowledge-unknown-effects is required.');
       const context=this.workspace.context(selected),requests=this.workspace.unresolved(selected);
-      if(context.nativeCheckout)fail('unsupported','A native unknown program outcome must be reconciled on its original project; detached snapshot rollback is disabled.');
+      if(context.nativeCheckout){const guidance=unresolvedGuidance(this.workspace,selected);
+        fail('unsupported',`A native unknown outcome is reconciled on its original project, not abandoned: run \`${guidance.next.reconcile}\`. An outcome that stays unresolved keeps its work in that context; continue meanwhile with \`${guidance.next.continueElsewhere}\`.`,guidance);}
       const request=this.workspace.scopedRequest(selected,requestId);
       if(request?.state==='failed'&&object(request.result??{}).state==='abandoned')return request.result;
       if(!request||!['running','unknown'].includes(request.state)||requests.length!==1||object(request.execution??{}).kind!=='program')fail('blocked','Abandon requires exactly one unresolved private program operation.');
@@ -644,7 +646,7 @@ export class Research {
         if(request.state==='applied')return request.result;
         fail(request.state==='failed'?'conflict':'unknown','This merge retains its recorded outcome; it is never checked in blindly again.',request.result);
       }
-      if(this.workspace.activePublication(selected.target)||this.workspace.model(selected.target).state==='unknown')fail('blocked','Shared publication is unresolved; retain every working copy.');
+      if(this.workspace.activePublication(selected.target)||this.workspace.model(selected.target).state==='unknown')failUnresolved(this.workspace,selected,'Shared publication is unresolved; every working copy is retained.');
       backend??=await this.backend();
       if(backend.nativeEngine!=='native-checkout-v1'||!backend.updateNative||!backend.publishNative||!backend.dropNative||!backend.finishEmptyNative)
         fail('configuration','The primary CLI requires native checkout/Update/check-in; scalar fallback is disabled.');
@@ -708,7 +710,7 @@ export class Research {
         if(request.state==='applied')return request.result;
         fail(request.state==='failed'?'conflict':'unknown','Native Update retains its recorded outcome; its saved checkout is preserved.',request.result);
       }
-      if(this.workspace.activePublication(selected.target)||this.workspace.model(selected.target).state==='unknown')fail('blocked','Shared publication requires reconciliation before Update.');
+      if(this.workspace.activePublication(selected.target)||this.workspace.model(selected.target).state==='unknown')failUnresolved(this.workspace,selected,'Shared publication requires reconciliation before Update.');
       const backend=await this.backend();
       if(backend.nativeEngine!=='native-checkout-v1'||!backend.updateNative)fail('configuration','Native Update is required; scalar refresh fallback is disabled.');
       await backend.open(selected);

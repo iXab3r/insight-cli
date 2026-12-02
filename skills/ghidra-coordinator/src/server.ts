@@ -46,7 +46,7 @@ export async function retireReusedServer(directory:string,control:string,local:L
 function operationLabel(value:unknown){return typeof value==='string'&&/^[a-z][a-z-]{0,39}$/.test(value)?value:'other';}
 /** Shared interpretation of one native helper result, from a one-shot helper or a service. */
 /** JVM and native allocation failures: launch-time heap reservation, Java heap, native threads and commit limits. */
-const outOfMemoryText=/OutOfMemoryError|Could not reserve enough space|insufficient memory for the Java Runtime|Native memory allocation \((m?malloc|mmap)\) failed|unable to create (new )?native thread/i;
+const outOfMemoryText=/OutOfMemoryError|Could not reserve enough space|insufficient memory for the Java Runtime|Native memory allocation \((m?malloc|mmap)\) failed|unable to create (new )?native thread|paging file is too small|errno=1455|os::commit_memory\(.*\) failed/i;
 /** Roles of the processes that can write native checkout journals: the one-shot helper and the publisher service. */
 const nativeWriterRoles=['native-checkout','native-publisher'];
 function interpret(result:Record<string,unknown>){
@@ -93,11 +93,15 @@ export class GhidraServer {
   private async memoryExhausted(error:unknown):Promise<never>{
     if(!(error instanceof CliError)||error.code==='tool.notSent')throw error;
     const result=object(error.result??{});if(result.memory==='exhausted')throw error;
-    // Only this call's own output: the one-shot helper's stderr, or the service's output since this request was sent.
-    const evidence=[result.diagnostic,result.stderr,result.reason].filter(value=>typeof value==='string').join(' ');
+    // Only this call's own output: the one-shot helper's stdout/stderr (HotSpot prints its fatal memory banner to
+    // stdout), or the service's output since this request was sent.
+    const evidence=[result.diagnostic,result.reason,result.stderr,result.stdout].filter(value=>typeof value==='string').join('\n');
     if(!outOfMemoryText.test(evidence))throw error;
-    throw new CliError('The native helper ran out of memory; retry when the machine has free memory or fewer concurrent sessions. '+error.message,
-      {code:error.code,cause:error,result:{...result,memory:'exhausted'}});
+    // The most specific line names the cause (for example the commit failure), not only the generic banner.
+    const lines=evidence.split(/\r?\n/).map(line=>line.replace(/^[#\s]+/,'').trim()).filter(line=>outOfMemoryText.test(line));
+    const cause=(lines.find(line=>/paging file|commit_memory|errno=/i.test(line))??lines[0]??'').slice(0,300);
+    throw new CliError(`The native helper ran out of memory (${cause}). Free memory or run fewer concurrent sessions, then retry.`,
+      {code:error.code,cause:error,result:{...result,memory:'exhausted',reason:'out_of_memory',memoryCause:cause}});
   }
   /**
    * True when no process that could still write a native checkout journal exists: every one-shot helper and publisher

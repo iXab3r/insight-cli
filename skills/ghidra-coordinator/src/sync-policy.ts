@@ -2,6 +2,7 @@ import {command,Permission,type CommandDefinition,type CommandContext} from '@ey
 import {Research,scope} from './research.js';
 import {Workspace,type Scope,type SyncPolicy} from './workspace.js';
 import {fail,id,object,text} from './model.js';
+import {failUnresolved} from './unresolved-guidance.js';
 import {selectedOptions} from './arguments.js';
 export const manualPolicy:SyncPolicy={publish:'manual',refresh:'manual'};
 export function syncPolicy(value:unknown):SyncPolicy {
@@ -15,7 +16,7 @@ export class Synchronization {
     const reserved=this.workspace.reserveRequest(selected,'ghidra.sync-policy.set',policy,callerId);
     return this.research.ordered(selected,async()=>{const request=this.workspace.request(reserved.request.id);if(reserved.replay&&request.state==='applied')return request.result;
       if(request.state!=='accepted')fail('unknown','Policy change has a retained outcome.');
-      if(this.workspace.unresolved(selected).length)fail('blocked','Reconcile the context outcome before changing its synchronization policy.');
+      if(this.workspace.unresolved(selected).length)failUnresolved(this.workspace,selected,'The context outcome is unresolved; its synchronization policy cannot change yet.');
       const current=this.workspace.context(selected),result={...selected,state:'configured',...policy};this.workspace.startRequest(request.id);
       this.workspace.completeSavedRequest(selected,request.id,current.generation,{syncPolicy:policy},result);return result;
     });

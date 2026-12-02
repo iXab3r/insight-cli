@@ -88,15 +88,19 @@ unknown-outcome rules below.
 A native helper can also end before its step reached the server, most often because the machine
 ran out of memory (many concurrent sessions or JVMs). The helper writes its operation journal
 before every server call, so a helper that ended without an answer (exit, timeout, cancellation or
-memory exhaustion) is reported as not sent (with `memory: exhausted` and the original error as
-`cause`) when that journal is absent and no helper or publisher service that could still write it
+memory exhaustion) is reported as not sent (with `memory: exhausted`, `reason: out_of_memory`, the
+concrete JVM cause such as a too-small paging file in `memoryCause` and the message, and the
+original error as `cause`) when that journal is absent and no helper or publisher service that could still write it
 remains: each has proved its exit, or is a publisher service the current owner still tracks as
 serving. A helper that answered keeps its own outcome (refusal, migration, binding or unknown), and
 a helper whose termination could not be proved keeps the outcome unknown. These proofs assume the
 profile's single owner process; process records of any other owner must show their exit.
 
 An outcome already recorded as unknown, for example after the owner itself was stopped, is
-reconciled the same way on the next command for that target. An Update is settled as not sent
+reconciled the same way by `insight-cli ghidra open --target <target> --session <session>` for the
+owning context. Every refusal caused by an unresolved outcome (`coordinator.blocked`) names that
+command in its message and in `next.reconcile`, lists the unresolved requests (ID, caller request
+ID, operation, state) and, when another session's publication holds the lane, that publication. An Update is settled as not sent
 only when the checkout also still holds the recorded bytes at the recorded base. A check-in is settled as not sent
 only when, in addition, its journal is absent or holds only its own intent, server history has no
 version carrying its marker and no active check-in (read before and after), and the checkout
@@ -104,6 +108,10 @@ still holds exactly the prepared bytes at the expected base. A check-in complete
 client's final commit, so with no client left it can no longer complete; while the server still
 reports a stale check-in as active, the outcome stays unknown. If any proof is missing, the
 lane stays frozen as described below; free memory or reduce concurrent sessions before retrying.
+Nothing is lost while it stays frozen: the context keeps its work, and research continues in a new
+session (`next.continueElsewhere`, `insight-cli ghidra open --target <target> --session new`).
+`ghidra abandon` applies only to legacy detached program attempts; for a native outcome it refuses
+with the same reconciliation command.
 
 ## Interrupted save or close
 
