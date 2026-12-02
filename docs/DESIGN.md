@@ -96,8 +96,11 @@ compiled from (the classes are compiled from the very bytes that were hashed, th
 recorded beside them and every caller reads its own from disk).
 The lease admits each execution: a retiring or parked worker admits none, a worker does not retire
 while one runs or waits, at most four are admitted, and they run one at a time. Parking is itself a
-lease request: it is refused while an execution runs or waits (that worker is stopped instead) and
-no execution is admitted until the project is reopened. A request the listener cannot serve is
+lease request made under the parking command's own hold: it is refused while an execution runs or
+waits (that worker is stopped instead), and no execution is admitted until that command reopens
+the project or its hold ends, so an interrupted command cannot leave a worker refusing helpers.
+The listener's threads are shared with heartbeats; a local client that can reach the loopback port
+can still delay them, as it could delay the single lease thread before. A request the listener cannot serve is
 refused before it runs (409 with a reason). For a missing listener, other helper sources or a
 program it does not know, the coordinator uses the pinned inline provider as before; GUI and
 unleased workers always use that provider, with the protection it always had: the command's hold,

@@ -64,8 +64,12 @@ final class InsightOwnedScripts {
     return cause.getClass().getSimpleName()+": "+(message==null?"":message.substring(0,Math.min(message.length(),900)));
   }
   private static final class Bounded extends ByteArrayOutputStream {
-    @Override public synchronized void write(int b){if(count<MAX_CAPTURED_BYTES)super.write(b);}
-    @Override public synchronized void write(byte[] b,int offset,int length){super.write(b,offset,Math.max(0,Math.min(length,MAX_CAPTURED_BYTES-count)));}
+    boolean truncated;
+    @Override public synchronized void write(int b){if(count<MAX_CAPTURED_BYTES)super.write(b);else truncated=true;}
+    @Override public synchronized void write(byte[] b,int offset,int length){
+      int kept=Math.max(0,Math.min(length,MAX_CAPTURED_BYTES-count));super.write(b,offset,kept);if(kept<length)truncated=true;
+    }
+    synchronized boolean truncated(){return truncated;}
   }
 
   static void handle(HttpExchange exchange,byte[] expected)throws java.io.IOException{
@@ -119,7 +123,7 @@ final class InsightOwnedScripts {
           catch(Throwable fatal){reply(exchange,500,Map.of("error",describe(fatal)));return;}
           finally{System.setOut(originalOut);System.setErr(originalErr);}
           writer.flush();
-          String output=console.toString(),process=captured.toString(StandardCharsets.UTF_8)+(captured.size()>=MAX_CAPTURED_BYTES?"\n[process output truncated]":"");
+          String output=console.toString(),process=captured.toString(StandardCharsets.UTF_8)+(captured.truncated()?"\n[process output truncated]":"");
           result.put("console_output",process.isEmpty()?output:output+"\n--- CONSOLE OUTPUT ---\n"+process+"\n");
           reply(exchange,200,result);
         }finally{EXECUTION.unlock();}

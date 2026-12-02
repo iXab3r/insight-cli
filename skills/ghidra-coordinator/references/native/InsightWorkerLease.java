@@ -36,8 +36,11 @@ final class InsightWorkerLease {
   private static String retiring;
   /** Admitted helper-script requests (running or waiting their turn); the worker never retires while any exists. */
   private static int scripts;
-  /** The project is closed for a native Update or check-in: no helper script is admitted until it is reopened. */
-  private static boolean parked;
+  /**
+   * The holder whose command closed the project for a native Update or check-in. No helper script is admitted
+   * until that command reopens it, or its hold ends (released, or expired because its owner died).
+   */
+  private static String parkedBy;
   private static final int MAX_SCRIPTS=4;
   private InsightWorkerLease(){}
 
@@ -45,7 +48,7 @@ final class InsightWorkerLease {
   private static long nanos(long millis){return millis*1_000_000L;}
 
   /** Admit one helper-script request, or name why not: nothing is admitted to a retiring worker. */
-  static String admitScript(){synchronized(LOCK){if(retiring!=null)return "retiring";if(parked)return "parked";if(scripts>=MAX_SCRIPTS)return "busy";scripts++;lastActivity=now();return null;}}
+  static String admitScript(){synchronized(LOCK){if(retiring!=null)return "retiring";if(parkedBy!=null&&!holders.containsKey(parkedBy))parkedBy=null;if(parkedBy!=null)return "parked";if(scripts>=MAX_SCRIPTS)return "busy";scripts++;lastActivity=now();return null;}}
   static void finishScript(){synchronized(LOCK){scripts--;lastActivity=now();}}
 
   static void start() throws Exception {
@@ -69,7 +72,7 @@ final class InsightWorkerLease {
         try{q=JsonParser.parseString(new String(exchange.getRequestBody().readNBytes(4096),StandardCharsets.UTF_8)).getAsJsonObject();}
         catch(RuntimeException malformed){exchange.sendResponseHeaders(400,-1);return;}
         String action=q.has("action")?q.get("action").getAsString():"",holder=q.has("holder")?q.get("holder").getAsString():"";
-        if(!action.matches("acquire|renew|release|status|retire|park|unpark")||action.matches("acquire|renew|release")&&!holder.matches("[a-f0-9-]{36}")){
+        if(!action.matches("acquire|renew|release|status|retire|park|unpark")||action.matches("acquire|renew|release|park")&&!holder.matches("[a-f0-9-]{36}")){
           exchange.sendResponseHeaders(400,-1);return;
         }
         int status=200;String state;int held,running;long idleFor;
@@ -83,8 +86,8 @@ final class InsightWorkerLease {
             case "release"->{holders.remove(holder);released.add(holder);if(released.size()>1024)released.remove(released.iterator().next());lastActivity=t;deadline=t+idle;}
             case "retire"->{if(holders.isEmpty()&&scripts==0)retiring=q.has("reason")&&q.get("reason").getAsString().matches("[a-z_]{1,40}")?q.get("reason").getAsString():"retired";else status=423;}
             // Parking closes the project: refused while a helper script runs or waits, and none is admitted afterwards.
-            case "park"->{if(scripts==0)parked=true;else status=423;}
-            case "unpark"->parked=false;
+            case "park"->{if(scripts==0&&holders.containsKey(holder))parkedBy=holder;else status=423;}
+            case "unpark"->parkedBy=null;
             default->{}
           }
           state=retiring!=null?"retiring":holders.isEmpty()?"idle":"held";held=holders.size();running=scripts;idleFor=holders.isEmpty()?Math.max(0,(t-lastActivity)/1_000_000L):0;

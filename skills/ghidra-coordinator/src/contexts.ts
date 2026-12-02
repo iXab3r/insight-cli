@@ -41,7 +41,7 @@ import {initialProgress} from './initial-progress.js';
 import {managedGhidraDebugger,prepareGhidraDebugger} from './ghidra-debugger-runtime.js';
 import type {SelectedTool} from './tool-runtime/installer.js';
 import {timed} from './internal-timing.js';
-import {holdWorkerLease,dropWorkerLease,inWorkerLeaseScope,workerLeaseHeld,releaseWorkerLease} from './worker-lease.js';
+import {holdWorkerLease,dropWorkerLease,inWorkerLeaseScope,workerLeaseHeld,workerLeaseHolder,releaseWorkerLease} from './worker-lease.js';
 
 export type ToolMode = 'headless' | 'gui';
 interface ProcessBinding {
@@ -196,7 +196,7 @@ export class GhidraContexts {
     if(!inWorkerLeaseScope()||workerLeaseHeld(binding.root))return 'held';
     const holder=randomUUID(),result=await this.lease(binding,'acquire',holder);
     if(result.state!=='held')return result.state==='gone'?'gone':'retiring';
-    holdWorkerLease(binding.root,{
+    holdWorkerLease(binding.root,{holder,
       renew:async()=>{if(alive(binding.pid))await this.lease(binding,'renew',holder);},
       release:async()=>{if(alive(binding.pid))await this.lease(binding,'release',holder);},
     });
@@ -304,8 +304,8 @@ export class GhidraContexts {
     const http=new HttpBridge(binding.endpoint,this.c.fetch,this.c.signal,token,undefined,ghidraBudget(this.c.profile.values,'save'));
     if(binding.leasePort){
       // The worker serves only callers whose helper sources are the ones its classes were compiled from.
-      const helpers=await helperSourcesKey().catch(()=>undefined);
-      if(helpers)http.owned={port:binding.leasePort,helpers};
+      // Unreadable helper sources are an installation fault, never a reason to bypass the worker's admission.
+      http.owned={port:binding.leasePort,helpers:await helperSourcesKey()};
     }
     return http;
   }
@@ -1742,16 +1742,20 @@ public class ${name} extends GhidraScript {
     const {binding}=record;if(binding.kind!=='context'||binding.mode!=='headless'||!binding.leasePort)return false;
     if(await this.ranAgentCode(binding))return false;
     // A helper script abandoned by a timed-out command may still run on the program: such a worker is stopped instead.
-    // The worker refuses while one runs or waits and admits none until it is reopened; a worker without this is stopped.
-    try{if(!['held','idle'].includes((await this.lease(binding,'park')).state))return false;}catch{return false;}
-    try{await record.http.call('/close_project');}catch{return false;}
+    // The worker refuses while a helper script runs or waits and admits none until this command reopens the project
+    // or its hold ends; a worker without this (or a command without a hold) is stopped instead.
+    const holder=workerLeaseHolder(binding.root);if(!holder)return false;
+    try{if((await this.lease(binding,'park',holder)).state!=='held')return false;}catch{return false;}
+    // A worker that is not parked after all admits helper scripts again (it is stopped by the caller in any case).
+    const abandon=async()=>{await this.lease(binding,'unpark').catch(()=>{});return false;};
+    try{await record.http.call('/close_project');}catch{return abandon();}
     const locks=[join(binding.root,'view.lock'),join(binding.root,'view.lock~')];
     for(const deadline=Date.now()+this.parkWaitMs;Date.now()<deadline;await delay(100)){
       if(!(await Promise.all(locks.map(exists))).some(Boolean)){
         await durable(join(binding.root,'parked.json'),{schema:1,pid:binding.pid,tokenSecret:binding.tokenSecret,at:new Date().toISOString()});return true;
       }
     }
-    return false;
+    return abandon();
   }
   /** This worker process executed agent-supplied script code. */
   private async ranAgentCode(binding:ProcessBinding){

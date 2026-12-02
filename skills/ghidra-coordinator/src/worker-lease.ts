@@ -5,7 +5,7 @@ import {AsyncLocalStorage} from 'node:async_hooks';
  * renews it every minute while it runs and releases it when it ends; the worker's idle time starts at that
  * release. A held worker never retires. Lease failures never change a command's outcome.
  */
-interface Held {renew:()=>Promise<unknown>;release:()=>Promise<unknown>;timer:NodeJS.Timeout}
+interface Held {renew:()=>Promise<unknown>;release:()=>Promise<unknown>;timer:NodeJS.Timeout;holder?:string}
 const scope=new AsyncLocalStorage<Map<string,Held>>();
 /** Must stay well below the worker's hold expiry (three minutes). */
 export const leaseHeartbeatMs=60000;
@@ -20,8 +20,10 @@ export async function withWorkerLeases<T>(action:()=>Promise<T>):Promise<T>{
 }
 export function inWorkerLeaseScope(){return scope.getStore()!==undefined;}
 export function workerLeaseHeld(key:string){return scope.getStore()?.has(key)===true;}
+/** The worker-side identity of this command's hold, when it has one. */
+export function workerLeaseHolder(key:string){return scope.getStore()?.get(key)?.holder;}
 /** Keep a worker held for the rest of the current command. Outside a command nothing is retained. */
-export function holdWorkerLease(key:string,lease:{renew:()=>Promise<unknown>;release:()=>Promise<unknown>}){
+export function holdWorkerLease(key:string,lease:{renew:()=>Promise<unknown>;release:()=>Promise<unknown>;holder?:string}){
   const held=scope.getStore();if(!held)return;
   const previous=held.get(key);
   if(previous){clearInterval(previous.timer);void previous.release().catch(()=>{});}
