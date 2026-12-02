@@ -51,9 +51,11 @@ precedes any further step. By default the context then stays open: check-in keep
 the context continues in it at the published version, so an agent can merge repeatedly during one
 long session without reopening. Backups that Update left and its journals prove disposable are
 removed. `ghidra merge --close` (or a kept checkout that cannot be proved unchanged) releases and
-drops the project instead; continued work then receives a fresh checkout. The worker restarts after
-each merge and reopens the same project; worker/owner restart before publication reopens the same
-project without packed-snapshot import.
+drops the project instead; continued work then receives a fresh checkout. During Update/check-in the
+warm worker only closes its project and reopens it afterwards at the new base, so the next command
+needs no new JVM (if the project cannot be proved released or reopened, the worker restarts as
+before); worker/owner restart before publication reopens the same project without packed-snapshot
+import.
 
 Ordinary saves retain the native DB and lightweight saved-view receipts. Full packed exports are
 for initial import and explicit consumers such as export, cross-program comparison and VT.

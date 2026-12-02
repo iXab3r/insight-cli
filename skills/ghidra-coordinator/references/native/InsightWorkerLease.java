@@ -30,6 +30,8 @@ final class InsightWorkerLease {
   private static final long HOLD_MS=180_000,TICK_MS=1_000,SUSPEND_GAP_MS=10_000;
   private static final Object LOCK=new Object();
   private static final Map<String,Long> holders=new HashMap<>();
+  /** Holders released explicitly (bounded): their late heartbeat never re-holds the worker. */
+  private static final java.util.LinkedHashSet<String> released=new java.util.LinkedHashSet<>();
   private static long deadline,lastActivity;
   private static String retiring;
   private InsightWorkerLease(){}
@@ -67,9 +69,9 @@ final class InsightWorkerLease {
           if(retiring!=null&&!action.equals("status"))status=409;
           else switch(action){
             case "acquire"->{holders.put(holder,t+nanos(HOLD_MS));lastActivity=t;deadline=Math.max(deadline,t+idle);}
-            // Only a registered hold is extended: a heartbeat that arrives after its release never re-holds.
-            case "renew"->{if(holders.containsKey(holder)){holders.put(holder,t+nanos(HOLD_MS));lastActivity=t;deadline=Math.max(deadline,t+idle);}}
-            case "release"->{holders.remove(holder);lastActivity=t;deadline=t+idle;}
+            // A heartbeat restores a hold that merely expired (missed renewals), never one released explicitly.
+            case "renew"->{if(!released.contains(holder)){holders.put(holder,t+nanos(HOLD_MS));lastActivity=t;deadline=Math.max(deadline,t+idle);}}
+            case "release"->{holders.remove(holder);released.add(holder);if(released.size()>1024)released.remove(released.iterator().next());lastActivity=t;deadline=t+idle;}
             case "retire"->{if(holders.isEmpty())retiring=q.has("reason")&&q.get("reason").getAsString().matches("[a-z_]{1,40}")?q.get("reason").getAsString():"retired";else status=423;}
             default->{}
           }

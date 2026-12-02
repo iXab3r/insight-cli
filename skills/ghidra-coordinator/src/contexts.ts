@@ -40,7 +40,7 @@ import {initialProgress} from './initial-progress.js';
 import {managedGhidraDebugger,prepareGhidraDebugger} from './ghidra-debugger-runtime.js';
 import type {SelectedTool} from './tool-runtime/installer.js';
 import {timed} from './internal-timing.js';
-import {holdWorkerLease,dropWorkerLease,inWorkerLeaseScope,workerLeaseHeld} from './worker-lease.js';
+import {holdWorkerLease,dropWorkerLease,inWorkerLeaseScope,workerLeaseHeld,releaseWorkerLease} from './worker-lease.js';
 
 export type ToolMode = 'headless' | 'gui';
 interface ProcessBinding {
@@ -675,7 +675,9 @@ export class GhidraContexts {
   }
   async updateNative(scope:Scope,request:string){
     await this.open(scope,request);let context=this.workspace.context(scope);
-    const record=await this.selected(scope);await this.capture(record);await this.stopRecord(record,true,true,'view_replaced');
+    const record=await this.selected(scope);await this.capture(record);
+    // Park the warm worker instead of stopping its JVM; without a proved project release, stop it as before.
+    if(!await this.park(record))await this.stopRecord(record,true,true,'view_replaced');
     const checkout=context.nativeCheckout!;
     const value=await this.nativeOperation(checkout,'update',{request});
     return this.applyNativeUpdate(scope,request,value,checkout.baseVersion);
@@ -861,8 +863,8 @@ export class GhidraContexts {
         catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')continue;throw error;}
         if(object(value).context===context.id)fail('blocked','A project of this context still exists under another name; restore its directory.');
       }
-    // This owner's own idle native services are not foreign helpers.
-    await this.stopServices();
+    // This owner's own idle native services are not foreign helpers; busy ones refuse.
+    this.requireIdleServices();
     const process=await runtimeProcesses(dirname(this.workspace.directory));
     if(this.capacity.slots.has(context.id)||process.some(p=>p.kind!=='server')||(await migrationProcessBlockers(this.c.appArguments.AppDataDirectory)).length)
       fail('busy','Stop or reconcile every Ghidra worker and native helper before giving up a missing checkout.');
@@ -971,6 +973,8 @@ export class GhidraContexts {
         ended=true;if(await this.settleRetired(binding))stopped=true;
       }
     }
+    // A worker left parked (its owner ended mid-merge) holds no project: stop it and relaunch below.
+    if(binding&&!unfinished&&!stopped&&live()&&await this.parkedMarker(binding)){await this.stopParked(binding);stopped=true;}
     if(binding&&!unfinished&&!stopped&&live()&&((binding.viewEpoch??0)!==(context.viewEpoch??0)||
         binding.baseRevision!==context.baseRevision&&context.baseRevision!==undefined)) {
       await this.stopRecord(await this.verified(binding,target),true,false,'view_replaced');stopped=true;
@@ -1474,6 +1478,8 @@ public class ${name} extends GhidraScript {
     const context=this.workspace.context(scope);
     const {binding,unfinished}=await this.lastWorker(context.id,{...context,...scope});
     if(!binding)return true;
+    // A parked worker holds no project; recovery may stop it (only when no command holds it).
+    if(alive(binding.pid)&&await this.parkedMarker(binding)){try{await this.stopParked(binding);}catch{return false;}}
     await this.workerReceipt(binding,context.id,{...context,...scope});const root=await realpath(binding.root);
     if(!ownedDirectory(root,this.directory(),[binding.kind,binding.context??binding.target,basename(root)])||binding.context!==context.id||binding.target!==scope.target||
       stable(JSON.parse(await readFile(join(root,'process.json'),'utf8')))!==stable(binding))fail('binding','Closed context receipt changed.');
@@ -1658,16 +1664,89 @@ public class ${name} extends GhidraScript {
    * and the maintenance admission then refuses as before.
    */
   async quiesce(){
-    await this.stopServices();
-    if(!this.capacity.inventory)this.capacity.inventory=this.inventory().catch(error=>{this.capacity.inventory=undefined;throw error;});
+    // Like disposal, maintenance may follow a command whose signal Factory already cancelled.
+    const worker=this.fork({...this.c,signal:new AbortController().signal});
+    worker.requireIdleServices();
+    if(!this.capacity.inventory)this.capacity.inventory=worker.inventory().catch(error=>{this.capacity.inventory=undefined;throw error;});
     await this.capacity.inventory;
     for(const record of [...this.running.values()]){
       const {binding}=record;
-      if(binding.kind==='context'&&binding.mode==='headless'&&binding.leasePort&&!await this.workerGone(binding))await this.retireWorker(binding,'maintenance');
+      if(binding.kind==='context'&&binding.mode==='headless'&&binding.leasePort&&!await worker.workerGone(binding))await worker.retireWorker(binding,'maintenance');
+    }
+  }
+  /**
+   * Parking keeps a worker's JVM (and its warm Ghidra) while native Update/check-in own the project: the worker
+   * closes its project and the release of Ghidra's project lock is proved on disk before anything else opens it.
+   * The bridge reports success even when closing fails, so its answer alone is never the proof.
+   */
+  /** How long a parked project may take to release Ghidra's lock files. */
+  private parkWaitMs=10000;
+  private async park(record:Running):Promise<boolean>{return timed('worker.park','close_project',()=>this.parkWorker(record));}
+  private async parkWorker(record:Running):Promise<boolean>{
+    const {binding}=record;if(binding.kind!=='context'||binding.mode!=='headless'||!binding.leasePort)return false;
+    try{await record.http.call('/close_project');}catch{return false;}
+    const locks=[join(binding.root,'view.lock'),join(binding.root,'view.lock~')];
+    for(const deadline=Date.now()+this.parkWaitMs;Date.now()<deadline;await delay(100)){
+      if(!(await Promise.all(locks.map(exists))).some(Boolean)){
+        await durable(join(binding.root,'parked.json'),{schema:1,pid:binding.pid,tokenSecret:binding.tokenSecret,at:new Date().toISOString()});return true;
+      }
+    }
+    return false;
+  }
+  private async parkedMarker(binding:ProcessBinding){
+    try{const value=object(JSON.parse(await readFile(join(binding.root,'parked.json'),'utf8')));return value.pid===binding.pid&&value.tokenSecret===binding.tokenSecret;}
+    catch{return false;}
+  }
+  /** Stop a parked worker (it holds no project and no unsaved work). */
+  private async stopParked(binding:ProcessBinding){
+    const record=this.running.get(binding.root);
+    if(alive(binding.pid)){
+      if(record?.child&&record.child.pid===binding.pid)await this.stopRecord(record,false,true,'view_replaced');
+      else if((await releaseWorkerLease(binding.root),!await this.retireWorker(binding,'maintenance'))&&alive(binding.pid))fail('busy','A parked context worker is still held by a command; retry after it ends.');
+    }else await this.stopRecord({binding,http:new HttpBridge(binding.endpoint)},false,true,'view_replaced');
+    await rm(join(binding.root,'parked.json'),{force:true});
+  }
+  /**
+   * After a merge or refresh: reopen the parked worker's project at its new base, or stop it when the context
+   * cannot continue in it (unresolved outcome, disposed checkout, failed reopen). Either way no parked worker
+   * outlives the command that parked it.
+   */
+  async resumeParked(scope:Scope){return timed('worker.resume','open_project',()=>this.resumeWorker(scope));}
+  private async resumeWorker(scope:Scope){
+    const context=this.workspace.context(scope);let binding:ProcessBinding;
+    try{binding=JSON.parse(await readFile(join(this.directory(),'context',context.id,'current.json'),'utf8')) as ProcessBinding;}catch{return;}
+    if(binding.context!==context.id||!await this.parkedMarker(binding))return;
+    const checkout=context.nativeCheckout;
+    const resumable=alive(binding.pid)&&checkout?.state==='active'&&checkout.root===binding.root&&!this.workspace.unresolved(scope).length&&!context.debugger?.connected;
+    if(!resumable){await this.stopParked(binding);return;}
+    const target=this.workspace.target(scope.target),token=await this.c.secrets.require(binding.tokenSecret);
+    const record:Running=this.running.get(binding.root)??{binding,http:new HttpBridge(binding.endpoint,this.c.fetch,this.c.signal,token,undefined,ghidraBudget(this.c.profile.values,'save'))};
+    try{
+      const project=object(await record.http.call('/open_project',{path:join(binding.root,'view.gpr')}));
+      if(project.success===false)fail('launch','Native working project could not be reopened.');
+      const opened=object(await record.http.call('/open_program',{path:binding.program}));
+      if(opened.path!==binding.program||opened.read_only===true)fail('binding','Native checkout did not reopen its saved writable program.');
+      binding.baseRevision=context.baseRevision;binding.viewEpoch=context.viewEpoch??0;
+      await durable(join(binding.root,'process.json'),binding);await durable(join(this.directory(),'context',context.id,'current.json'),binding);
+      await rm(join(binding.root,'parked.json'),{force:true});
+      const live=await this.verified(binding,target);
+      await recordLifecycle(this.workspace,context.id,{at:new Date().toISOString(),event:'restore',reason:'saved_snapshot',pid:binding.pid});
+      // A continued checkout records Ghidra's open-time rewrite exactly as a relaunch would.
+      const continued=await this.continuedObservation(checkout);
+      if(continued){
+        const pristine=await this.pristineNative(this.workspace.context(scope),checkout,undefined,continued);
+        if(pristine)await this.recordOpened(scope,checkout,live,pristine);
+        await rm(join(checkout.root,'continued.json'),{force:true});
+      }
+    }catch{
+      // Reopen failed: the next command relaunches the worker on its saved project.
+      if(await this.parkedMarker(binding)||alive(binding.pid))await this.stopParked(binding).catch(()=>{});
     }
   }
   /** This owner's native services; servers without them (tests, external adapters) have nothing to stop. */
   private async stopServices(){await (this.server() as Partial<GhidraServer>).stopServices?.();}
+  /** Stop idle services; a service running another command's request refuses exclusive work instead of being killed. */
+  private requireIdleServices(){if((this.server() as Partial<GhidraServer>).stopIdleServices?.()===false)fail('busy','A native service is still running another command; retry when it ends.');}
   private async detachable(record:Running){
     const {binding}=record;
     if(!binding.leasePort||binding.kind!=='context'||binding.mode!=='headless'||!binding.context||!alive(binding.pid))return false;

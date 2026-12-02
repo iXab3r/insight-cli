@@ -107,8 +107,10 @@ export class GhidraServer {
     },requestFile,timeoutMilliseconds,this.c.signal);
     return value===undefined?this.run(label,main,[requestFile],credentials,undefined,[0],timeoutMilliseconds):interpret(object(value));
   }
-  /** Stop this owner's idle native services (maintenance admission, disposal). */
+  /** Owner disposal: close the services for good (in-flight requests end with their termination outcome). */
   async stopServices(){const services=this.state.services;this.state.services=undefined;await services?.stop();}
+  /** Maintenance: stop idle services now; false while a service is still running a request. */
+  stopIdleServices(){return this.state.services?.stopIdle()??true;}
 
   async credentials(binding: ServerBinding, role: 'reader' | 'publisher'): Promise<Record<string,string>> {
     const url = new URL(binding.origin);

@@ -22,6 +22,8 @@ public final class InsightNativeCheckout {
     static final TaskMonitor MONITOR=TaskMonitor.DUMMY;
     static final Object CONSUMER=new Object();
     static boolean permitMerge=true;
+    /** Set when a request leaves this JVM in a doubtful state (an Error or a failed cleanup): a service then exits. */
+    static volatile boolean poisoned;
     static class Projects extends DefaultProjectManager {Projects(){super();}}
     static final class HeadChanged extends RuntimeException {HeadChanged(){super("Shared head changed before native check-in");}}
     static class Factory extends ghidra.program.database.GhidraProgramMultiUserMergeManagerFactory {
@@ -424,8 +426,10 @@ public final class InsightNativeCheckout {
             if(project!=null){project.close();project=null;}repository.disconnect();server.disconnect();server=null;
             return out;
         }catch(Throwable failure){failure.printStackTrace(System.err);
-            try{if(project!=null)project.close();}catch(Throwable ignored){/* The original failure decides the outcome. */}
-            try{if(server!=null)server.disconnect();}catch(Throwable ignored){/* The original failure decides the outcome. */}
+            if(failure instanceof Error)poisoned=true;
+            try{if(project!=null)project.close();}catch(Throwable cleanup){poisoned=true;}
+            try{if(server!=null)server.disconnect();}catch(Throwable cleanup){poisoned=true;}
+            if(java.awt.Window.getWindows().length>0)poisoned=true;
             return unknown(failure);}
     }
 }

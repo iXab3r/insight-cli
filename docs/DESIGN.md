@@ -565,10 +565,21 @@ reads run in long-lived trusted service JVMs of the CLI owner (`InsightNativeSer
 per role), never in a context worker and never with agent code: a publisher service holds only
 publisher credentials and a reader service only reader credentials. Ghidra initializes once per
 service; each request keeps the one-shot helper's request file, journal, server connection and
-result shape. A timeout, cancellation or service exit kills that service, so an in-flight request
-has exactly the outcome a killed one-shot helper had; a request never written to a service is
-sent elsewhere. Services stop with their owner and before exclusive maintenance; a service that
-cannot start leaves one-shot helpers in charge. For the owned local server, the actual reader and publisher
+result shape. Services are pooled per credential key (server, repository, account, runtime), so a
+request never reaches a service of another key. A timeout, cancellation, protocol violation or
+service exit terminates that service with escalation before its in-flight request is reported,
+and an unproved termination is reported as such, as for a one-shot helper. A queued request that
+waits too long or is cancelled was never sent: it runs as a one-shot helper or ends as cancelled.
+A request that leaves the JVM in doubt (an `Error`, a failed cleanup) ends that service. Idle
+services stop before exclusive maintenance, storage migration and profile changes; a busy one
+refuses them. Three consecutive start failures leave one-shot helpers in charge for five minutes.
+
+Native Update and check-in need the checkout project closed. Instead of stopping the worker's JVM,
+the coordinator parks it: the worker closes its project, and only a proved release of Ghidra's
+project lock on disk (the bridge reports success even when closing fails) records `parked.json`.
+After the merge or refresh the worker reopens the project at its new base and continues; an
+unresolved outcome, a disposed checkout or a failed reopen stops it instead, as before. A worker
+left parked by an ended owner holds no project: its next open, or recovery, stops it. For the owned local server, the actual reader and publisher
 role check runs once per authenticated server process and is recorded in `server/authority.json`;
 a restarted server is checked again, and every native operation still verifies its own role. Investigator CLI operations expose inspection
 and proposal submission only. Ghidra Server ACLs must restrict readers; advisory locks do not

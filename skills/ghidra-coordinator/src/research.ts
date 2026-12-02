@@ -34,6 +34,8 @@ export interface ResearchBackend {
   continueNative?(scope:Scope,observation:Record<string,unknown>):Promise<boolean>;
   /** Stop idle services and idle leased workers before exclusive maintenance. */
   quiesce?():Promise<void>;
+  /** Reopen (or stop) a worker parked by this command's native Update/check-in. */
+  resumeParked?(scope:Scope):Promise<void>;
   dropNative?(scope:Scope,request?:string):Promise<void>;
   finishEmptyNative?(scope:Scope,request?:string):Promise<void>;
   recoverEmptyNative?(scope:Scope,request:string):Promise<{state:'verified';revision:number}|{state:'unknown'}>;
@@ -434,6 +436,11 @@ export class Research {
     };
     return this.ordered(selected,()=>resolution?this.sharedOrder(selected.target,action):action());
   }
+  /** A worker parked by native Update/check-in is reopened or stopped before the command ends, whatever its outcome. */
+  private async resuming<T>(selected:Scope,action:()=>Promise<T>):Promise<T>{
+    try{return await action();}
+    finally{const backend=await this.backend().catch(()=>undefined);await backend?.resumeParked?.(selected).catch(()=>{});}
+  }
   private async sharedOrder<T>(target:string,action:()=>Promise<T>):Promise<T> {
     // The wait is attributed separately: a target lane held by another context's merge is not this command's work.
     const key='shared:'+target,previous=this.tasks.get(key),task=timed('facade.queue','shared',async()=>{await previous?.catch(()=>{});}).then(action);
@@ -623,7 +630,7 @@ export class Research {
    */
   async merge(selected:Scope,callerId?:string,close=false) {
     const reserved=this.workspace.reserveRequest(selected,'ghidra.merge',{},callerId);
-    return this.ordered(selected,()=>this.sharedOrder(selected.target,async()=>{
+    return this.ordered(selected,()=>this.resuming(selected,()=>this.sharedOrder(selected.target,async()=>{
       let request=this.workspace.request(reserved.request.id),backend:ResearchBackend|undefined;
       if(reserved.replay&&['running','unknown'].includes(request.state)){backend=await this.backend();await this.reconcile(selected,backend);request=this.workspace.request(request.id);}
       if(reserved.replay&&request.state!=='accepted'){
@@ -677,11 +684,11 @@ export class Research {
         }
         throw error;
       }
-    }));
+    })));
   }
   async refresh(selected:Scope,callerId?:string) {
     const reserved=this.workspace.reserveRequest(selected,'ghidra.refresh',{},callerId);
-    return this.ordered(selected,()=>this.sharedOrder(selected.target,async()=>{
+    return this.ordered(selected,()=>this.resuming(selected,()=>this.sharedOrder(selected.target,async()=>{
       const request=this.workspace.request(reserved.request.id);
       if(reserved.replay&&request.state!=='accepted'){
         if(request.state==='applied')return request.result;
@@ -703,7 +710,7 @@ export class Research {
           preservedLocalChanges:count(context),nativeMergeInvocations:update.nativeMergeInvocations,conflicts:[]};
         this.workspace.completeSavedRequest(selected,request.id,context.generation,{},result);return result;
       }catch(error){if(!['applied','failed'].includes(this.workspace.request(request.id).state))this.workspace.recordRequest(request.id,'unknown',{...selected,state:'unknown',engine:'ghidra-native'});throw error;}
-    }));
+    })));
   }
   async mutate(selected:Scope,operation:string,parameters:Record<string,unknown>,
     verify:(backend:ResearchBackend,result:Record<string,unknown>)=>Promise<unknown>,callerId?:string,

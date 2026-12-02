@@ -14,6 +14,7 @@ import java.util.*;
 /** Independent read authority, immutable exact-version native database; never checks out. */
 public final class InsightNativeRead {
     static final Gson GSON=new GsonBuilder().serializeNulls().create();
+    static volatile boolean poisoned;
     /** One-shot helper: one request file, one JSON result line, then exit. */
     public static void main(String[] args){
         var output=System.out;System.setOut(System.err);Map<String,Object> result;
@@ -64,7 +65,8 @@ public final class InsightNativeRead {
             if(after==null||!after.getFileID().equals(item.getFileID())||after.getVersion()<version)throw new SecurityException("Native item changed while reading its exact version");
             repository.disconnect();server.disconnect();server=null;return result;
         }catch(Throwable failure){failure.printStackTrace(System.err);
-            try{if(server!=null)server.disconnect();}catch(Throwable ignored){/* The original failure decides the outcome. */}
+            if(failure instanceof Error)poisoned=true;
+            try{if(server!=null)server.disconnect();}catch(Throwable cleanup){poisoned=true;}
             return unknown(failure);}
     }
 }

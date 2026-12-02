@@ -28,6 +28,11 @@ export function holdWorkerLease(key:string,lease:{renew:()=>Promise<unknown>;rel
   const timer=setInterval(()=>{void lease.renew().catch(()=>{});},leaseHeartbeatMs);timer.unref();
   held.set(key,{...lease,timer});
 }
+/** Release this command's hold now (for example before asking the worker to stop). */
+export async function releaseWorkerLease(key:string){
+  const held=scope.getStore(),lease=held?.get(key);if(!lease)return;
+  clearInterval(lease.timer);held!.delete(key);await lease.release().catch(()=>{});
+}
 /** A stopped worker needs no further renewal or release in this command. */
 export function dropWorkerLease(key:string){
   const held=scope.getStore(),lease=held?.get(key);if(!lease)return;

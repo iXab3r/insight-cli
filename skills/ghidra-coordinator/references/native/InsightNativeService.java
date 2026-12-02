@@ -25,11 +25,15 @@ public final class InsightNativeService {
         output.println("{\"state\":\"ready\",\"role\":\""+role+"\",\"pid\":"+ProcessHandle.current().pid()+"}");
         try(var input=new BufferedReader(new InputStreamReader(System.in,StandardCharsets.UTF_8))){
             for(String line;(line=input.readLine())!=null;){
-                String id;Path request;
+                String id=null;Path request;
                 try{JsonObject q=JsonParser.parseString(line).getAsJsonObject();id=q.get("id").getAsString();request=Path.of(q.get("request").getAsString());}
-                catch(RuntimeException malformed){output.println("{\"error\":\"malformed\"}");continue;}
+                catch(RuntimeException malformed){
+                    // Answer with the id when one was readable, so the caller reports this request instead of waiting.
+                    output.println(id==null?"{\"error\":\"malformed\"}":InsightNativeCheckout.GSON.toJson(Map.of("id",id,"result",Map.of("state","unknown","diagnostic","Malformed","reason","Malformed native service request","code","unknown"))));continue;}
                 Map<String,Object> result=role.equals("publisher")?InsightNativeCheckout.handle(request):InsightNativeRead.handle(request);
                 output.println(InsightNativeCheckout.GSON.toJson(Map.of("id",id,"result",result)));
+                // A doubtful JVM state never serves another request: the next one starts a fresh service.
+                if(InsightNativeCheckout.poisoned||InsightNativeRead.poisoned)break;
             }
         }catch(Throwable failure){failure.printStackTrace(System.err);}
         System.exit(0);

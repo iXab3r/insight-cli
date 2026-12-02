@@ -188,3 +188,20 @@ test('a self-stopped worker whose PID now belongs to another process is gone, no
   const started=Date.now();assert.equal((await backend.lease(binding,'acquire',randomUUID())).state,'gone');assert.ok(Date.now()-started<5000,'No wait for an unrelated process');
   assert.equal(await backend.settleRetired(binding),'idle_timeout');assert.ok(f.deleted.includes(binding.tokenSecret));
 });
+
+test('a worker is parked only after its project lock is proved released on disk',async t=>{
+  const f=await recoveryFixture(t),backend=f.backend() as unknown as {park:(record:unknown)=>Promise<boolean>;parkedMarker:(binding:unknown)=>Promise<boolean>;parkWaitMs:number};
+  backend.parkWaitMs=300;
+  const root=join(f.workspace.directory,'park-root');await mkdir(root,{recursive:true});
+  const binding={kind:'context',mode:'headless',leasePort:1,root,pid:process.pid,tokenSecret:'context-'+randomUUID()};
+  const locks=async()=>{await writeFile(join(root,'view.lock'),'');await writeFile(join(root,'view.lock~'),'');};
+  const {rm:remove}=await import('node:fs/promises');let calls=0;
+  await locks();
+  assert.equal(await backend.park({binding,http:{call:async(path:string)=>{calls++;assert.equal(path,'/close_project');await remove(join(root,'view.lock'));await remove(join(root,'view.lock~'));return {success:true};}}}),true);
+  assert.equal(await backend.parkedMarker(binding),true);assert.equal(await backend.parkedMarker({...binding,pid:process.pid+1}),false);
+  // The bridge reports success even when closing failed: a remaining lock is never a parked worker.
+  await remove(join(root,'parked.json'));await locks();
+  assert.equal(await backend.park({binding,http:{call:async()=>({success:true})}}),false);assert.equal(await backend.parkedMarker(binding),false);
+  // Workers without cool-down (GUI, older builds) are never parked.
+  assert.equal(await backend.park({binding:{...binding,leasePort:undefined},http:{call:async()=>{calls++;return {};}}}),false);assert.equal(calls,1);
+});

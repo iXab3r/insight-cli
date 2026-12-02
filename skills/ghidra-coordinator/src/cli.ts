@@ -156,6 +156,8 @@ class Owner {
     const directory=app.AppDataDirectory,profile=this.profiles.get(directory);
     if(this.storage?.busy(directory))fail('busy','Storage migration is in progress.');
     if(this.runtimeChanging.has(directory))fail('busy','Runtime preparation is in progress; finish it before changing or deleting the profile.');
+    // Idle services and idle warm workers of this owner hold no work; held ones keep the refusals below.
+    if(profile&&!profile.tasks.size)await (await profile.backend)?.quiesce?.();
     if(toolProfileBusy(directory))fail('busy','A tool operation is active.');
     if((await listProcesses(directory)).some(r=>!['exited','failed'].includes(r.state)))fail('busy','The profile has active or unverified tool processes.');
     const materials=await readdir(join(directory,'materials')).catch(error=>{if(error.code==='ENOENT')return [];throw error;});
@@ -163,6 +165,8 @@ class Owner {
       fail('blocked','Profile has retained research data; preserve its workspace and materials before deleting or reconfiguring it.');
     if(profile) {await (await profile.backend)?.dispose();profile.workspace.close();this.profiles.delete(directory);}
   }
+  /** Idle services and idle warm workers of an otherwise idle profile owner hold no work and may stop. */
+  async quiesceProfile(c:CommandContext){const profile=this.profiles.get(c.appArguments.AppDataDirectory);if(profile&&!profile.tasks.size)await (await profile.backend)?.quiesce?.();}
   async releaseStorage(c:CommandContext){
     const directory=c.appArguments.AppDataDirectory,profile=this.profiles.get(directory);
     if(!profile)return;
@@ -265,7 +269,7 @@ function scopedFailures(entry:CommandDefinition,owner:Owner,parents:string[]=[])
 
 export function createDefinition(options: Options = {}): CliDefinition {
   const owner=new Owner(options);
-  const storage=new AnalysisStorage(options.runtime?.profileStore,c=>owner.releaseStorage(c));owner.storage=storage;
+  const storage=new AnalysisStorage(options.runtime?.profileStore,c=>owner.releaseStorage(c),undefined,c=>owner.quiesceProfile(c));owner.storage=storage;
   const definition:CliDefinition={
     name:'insight-cli',applicationId:'insight-cli',version:packageVersion,description:'Isolated research contexts and coordinated Ghidra analysis',
     resources:[owner],permissions:{categories:[{name:'Destructive',description:'Explicit deletion or replacement of retained research data',enabledByDefault:false}]},...(options.runtime?{runtime:options.runtime}:{}),
