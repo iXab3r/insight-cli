@@ -77,6 +77,8 @@ async function directoryIdentity(path:string){
   try{const value=await lstat(path,{bigint:true});return value.isDirectory()&&!value.isSymbolicLink()&&value.ino!==0n?value.dev+':'+value.ino:undefined;}
   catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return undefined;throw error;}
 }
+/** Failures of a private save whose effect in the worker is not proved either way. */
+const unprovedSaves=new WeakSet<object>();
 export class GhidraContexts {
   readonly nativeEngine='native-checkout-v1' as const;
   constructor(private readonly workspace: Workspace, private readonly inputs: NativeInputs,
@@ -397,8 +399,11 @@ export class GhidraContexts {
     const context=record.binding.kind==='context'?this.workspace.contextById(record.binding.context!):undefined;
     // Never write a detached worker's project: its engine alone can capture that state.
     if(context&&(!context.nativeCheckout||context.nativeCheckout.root!==record.binding.root))fail('migration','This worker belongs to legacy detached work. Save and close it with the release that started it, then run ghidra migrate.');
-    const result=object(await record.http.call('/save_program',{program:record.binding.program}));
-    if(result.success!==true)fail('save','Private program save was not acknowledged.');
+    // A save that was not acknowledged, for whatever reason, may still have happened in the worker.
+    try{
+      const result=object(await record.http.call('/save_program',{program:record.binding.program}));
+      if(result.success!==true)fail('save','Private program save was not acknowledged.');
+    }catch(error){if(error&&typeof error==='object')unprovedSaves.add(error);throw error;}
     if(context?.nativeCheckout){
       // One inline pass fingerprints the saved bytes and inspects their debugger metadata.
       // A native receipt names mutable project bytes. Retain this small metadata witness while
@@ -722,7 +727,8 @@ export class GhidraContexts {
    * cancellation) may have had an effect in the worker and keeps its own outcome.
    */
   private unsent(phase:'update'|'checkin',error:unknown):never{
-    // A reply that was lost or unusable says nothing about what the worker did.
+    // A save that was not acknowledged, or a reply that was lost or unusable, says nothing about what the worker did.
+    if(error&&typeof error==='object'&&unprovedSaves.has(error))throw error;
     if(error instanceof CliError&&['coordinator.timeout','coordinator.transport','coordinator.cancelled','coordinator.malformed','coordinator.limit','coordinator.notSent'].includes(error.code))throw error;
     const system=(error as NodeJS.ErrnoException)?.code,result=error instanceof CliError?object(error.result??{}):{};
     const cause=error instanceof CliError?{code:error.code,message:error.message}:
@@ -1755,7 +1761,8 @@ public class ${name} extends GhidraScript {
     try{await mkdir(directory,{recursive:true});before=await directoryIdentity(directory);}catch(error){return this.unsent(phase,error);}
     try{return await action();}
     catch(error){
-      if(!(error instanceof CliError))throw error;
+      // Already settled before dispatch, with its own cause.
+      if(!(error instanceof CliError)||error.code==='coordinator.notSent')throw error;
       const memory=object(error.result??{}).memory==='exhausted';
       const ended=memory||error.code==='coordinator.malformed'||error.code.startsWith('tool.')&&error.code!=='tool.termination.unverified';
       if(error.code==='tool.notSent'||ended&&before!==undefined&&await this.journalAbsent(directory,before,request,phase))

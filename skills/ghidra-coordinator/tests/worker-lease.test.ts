@@ -351,4 +351,18 @@ test('a park that does not complete stops the worker as parked, and an unstoppab
   await assert.rejects(backend.updateNative(f.scope,'q_'+randomUUID()),(error:unknown)=>(error as {code:string;result:{cause:{code:string}}}).code==='coordinator.notSent'&&(error as {result:{cause:{code:string}}}).result.cause.code==='coordinator.busy');
   backend.capture=async()=>{throw new CliError('Ghidra bridge returned an empty body.',{code:'coordinator.malformed'});};
   await assert.rejects(backend.updateNative(f.scope,'q_'+randomUUID()),(error:unknown)=>(error as {code:string}).code==='coordinator.malformed');
+  // Through the real save: a reply that does not acknowledge the save, whatever its shape, keeps its own outcome.
+  const real=Object.getPrototypeOf(backend) as Record<string,(...args:unknown[])=>Promise<unknown>>;
+  backend.capture=real.capture!;
+  for(const reply of ['not json',{success:false},{}]){
+    backend.selected=async()=>({binding,http:{call:async(path:unknown)=>{assert.equal(path,'/save_program');return reply;}}});
+    await assert.rejects(backend.updateNative(f.scope,'q_'+randomUUID()),(error:unknown)=>['coordinator.invalid','coordinator.save'].includes((error as {code:string}).code));
+  }
+  // Through the real journal wrapper: a refusal settled before dispatch keeps its own cause and is not wrapped again.
+  backend.selected=async()=>({binding,http:{}});backend.capture=async()=>({});backend.notSent=real.notSent!;calls.length=0;
+  backend.nativeOwner=async()=>{throw new CliError('The native helper ran out of memory.',{code:'tool.exit.code',result:{memory:'exhausted',memoryCause:'synthetic cause'}});};
+  await assert.rejects(backend.updateNative(f.scope,'q_'+randomUUID()),(error:unknown)=>{
+    const e=error as {code:string;result:{phase:string;cause:{code:string};memoryCause:string}};
+    return e.code==='coordinator.notSent'&&e.result.phase==='update'&&e.result.cause.code==='tool.exit.code'&&e.result.memoryCause==='synthetic cause';});
+  assert.equal(calls.includes('update'),false);
 });
