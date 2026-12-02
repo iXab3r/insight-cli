@@ -606,8 +606,15 @@ the coordinator parks it: it records `parked.json`, the worker closes its projec
 proved release of Ghidra's project lock on disk (the bridge reports success even when closing
 fails) lets the native operation use the checkout and records the project as closed in the marker.
 Until then the marker says only that a close may be under way: such a worker is stopped and never
-reopened, because that close may still complete, and it stays marked until it is stopped. Any
-failure while the worker is parked or stopped reports the Update as not sent.
+reopened, because that close may still complete, and it stays marked until it is stopped. A failure
+before the native Update is dispatched (opening the context, parking or stopping its worker, an
+unreachable server, the journal directory) reports the Update as not sent with its cause, memory
+diagnosis and next step. A request whose own reply was lost keeps its outcome instead, and so does
+the private save: a lost save reply is an unresolved effect on the context itself.
+Known limits of parking, each needing a lost process receipt or a damaged marker: a launch refused
+because this owner still runs a worker in the root releases that context's capacity slot; first-time
+capacity inventory verifies a live marked worker of an ended owner as an ordinary one and can fail
+an unrelated launch until that worker exits.
 Only a worker that never ran agent-supplied code (inline or selected Ghidra scripts) is parked:
 such code could leave threads or domain objects that survive a project close, so that worker is
 stopped as before. Resume and its fallback stop run even when the command was cancelled.

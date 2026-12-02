@@ -4,6 +4,7 @@ import {createServer,type IncomingMessage,type ServerResponse} from 'node:http';
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
+import {CliError} from '@eyeauras/cli-factory';
 import {withWorkerLeases,holdWorkerLease,dropWorkerLease,inWorkerLeaseScope,workerLeaseHeld} from '../src/worker-lease.js';
 import {recoveryFixture} from './scoped-recovery-fixture.js';
 
@@ -317,7 +318,7 @@ test('a park that does not complete stops the worker as parked, and an unstoppab
     stopParked:async()=>{calls.push('stopParked');if(!stoppable)throw Object.assign(new Error('A parked context worker is still held by a command; retry after it ends.'),{code:'coordinator.busy'});},
     stopRecord:async()=>{calls.push('stopRecord');},
     notSent:async(_phase:unknown,_checkout:unknown,_request:unknown,action:()=>Promise<unknown>)=>action(),
-    nativeOperation:async()=>{calls.push('update');return {};},applyNativeUpdate:async()=>'applied',
+    nativeOwner:async()=>({root:'root',owner:{},binding:{}}),nativeOperation:async()=>{calls.push('update');return {};},applyNativeUpdate:async()=>'applied',
   });
   assert.equal(await backend.updateNative(f.scope,'q_'+randomUUID()),'applied');assert.deepEqual(calls,['stopParked','update']);
   calls.length=0;marked=false;assert.equal(await backend.updateNative(f.scope,'q_'+randomUUID()),'applied');assert.deepEqual(calls,['stopRecord','update']);
@@ -329,4 +330,20 @@ test('a park that does not complete stops the worker as parked, and an unstoppab
   await assert.rejects(backend.updateNative(f.scope,'q_'+randomUUID()),(error:unknown)=>{
     const e=error as {code:string;result:{phase:string}};return e.code==='coordinator.notSent'&&e.result.phase==='update';});
   assert.deepEqual(calls,['stopParked']);
+  // An unreachable server is found before dispatch: nothing is sent, and the refusal keeps its cause, memory diagnosis and next step.
+  calls.length=0;marked=false;
+  backend.nativeOwner=async()=>{throw new CliError('The shared server is not reachable.',{code:'coordinator.blocked',next:[['insight-cli','ghidra','server','status']],result:{memory:'exhausted',memoryCause:'synthetic cause'}});};
+  await assert.rejects(backend.updateNative(f.scope,'q_'+randomUUID()),(error:unknown)=>{
+    const e=error as CliError&{result:{phase:string;cause:{code:string};memory:string;memoryCause:string}};
+    return e.code==='coordinator.notSent'&&e.result.cause.code==='coordinator.blocked'&&e.result.memory==='exhausted'&&e.result.memoryCause==='synthetic cause'&&JSON.stringify(e.next).includes('"server","status"');});
+  assert.deepEqual(calls,['stopRecord']);
+  // A private save whose reply was lost is an unresolved effect on the context: it keeps its own outcome.
+  backend.capture=async()=>{throw new CliError('Ghidra request /save_program exceeded 120 seconds; its outcome may require reconciliation.',{code:'coordinator.timeout'});};
+  await assert.rejects(backend.updateNative(f.scope,'q_'+randomUUID()),(error:unknown)=>(error as {code:string}).code==='coordinator.timeout');
+  // A lost reply while the context is opened keeps its own outcome as well; a plain local failure is not sent.
+  backend.open=async()=>{throw new CliError('Ghidra request /open_program was cancelled; its outcome may require reconciliation.',{code:'coordinator.cancelled'});};
+  await assert.rejects(backend.updateNative(f.scope,'q_'+randomUUID()),(error:unknown)=>(error as {code:string}).code==='coordinator.cancelled');
+  backend.open=async()=>{throw Object.assign(new Error('ENOENT: private path'),{code:'ENOENT'});};
+  await assert.rejects(backend.updateNative(f.scope,'q_'+randomUUID()),(error:unknown)=>{
+    const e=error as {code:string;message:string;result:{cause:{code:string;message:string}}};return e.code==='coordinator.notSent'&&e.result.cause.code==='coordinator.binding'&&/ENOENT/.test(e.result.cause.message)&&!/private path/.test(e.message);});
 });
