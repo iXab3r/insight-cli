@@ -96,16 +96,12 @@ serving. A helper that answered keeps its own outcome (refusal, migration, bindi
 a helper whose termination could not be proved keeps the outcome unknown. These proofs assume the
 profile's single owner process; process records of any other owner must show their exit.
 
-An outcome already recorded as unknown, for example after the owner itself was stopped, is
-reconciled by `insight-cli ghidra open --target <target> --session <session>` for the owning
-context. A refresh or merge whose Update left no journal is settled as not sent when no writer
-remains and the checkout still holds exactly the bytes recorded before Update, at the recorded
-base and checkout: Update changes only that local checkout, so an Update that ran would have moved
-them, even if a machine crash lost its journal. A recorded unknown check-in is never settled from
-an absent journal: on Windows a crash can lose a written journal's directory entry, and nothing
-afterwards distinguishes a call that never left from one that reached the server without creating
-a version. It stays unknown until server history and independent readback establish its result.
-Only the live command, which itself observed its helper end, can report a check-in as not sent.
+Only the live command, which itself observed its helper end, reports a step as not sent. An outcome
+already recorded as unknown (for example after the owner process itself stopped) is never settled
+from an absent journal: on Windows a machine crash can lose a written journal's directory entry,
+and an Update that ran can leave the checkout unchanged (no incoming change, or a conflict). It
+stays unknown until its own journal, or for a check-in server history and independent readback,
+establish the result; `insight-cli ghidra open --target <target> --session <session>` reconciles it.
 
 Every refusal caused by an unresolved outcome (`coordinator.blocked`) names the reconciling
 command in its message and in `next.reconcile`, lists the owning context's unresolved requests
@@ -117,9 +113,8 @@ A context-local outcome leaves the target free: research continues in a new sess
 (`next.continueElsewhere`, `insight-cli ghidra open --target <target> --session new`). An
 unresolved publication or shared model holds the whole target (`targetHeld: true`, no
 `continueElsewhere`): a new session of it waits as well, other targets are unaffected. When the
-reconciling open cannot prove an outcome yet, it says so and when to run it again; when it settles
-outcomes, including another session's publication, its result lists them in `reconciled`
-(request ID, operation, final state and reason), also on replay of the same open ID. A request
+reconciling open cannot prove an outcome yet, it says so and when to run it again; replay an
+original request ID or inspect `sessions status` to see how a reconciled request ended. A request
 settled as not sent is terminal: run the operation again with a new request ID. A merge or refresh
 recorded as unknown keeps its error code and adds the same guidance to its message and result.
 Commands in guidance name the profile (`--profile <name>`); machine-readable follow-ups (`next`)

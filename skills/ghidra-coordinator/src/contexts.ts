@@ -677,9 +677,7 @@ export class GhidraContexts {
   }
   async updateNative(scope:Scope,request:string){
     await this.open(scope,request);let context=this.workspace.context(scope);
-    const record=await this.selected(scope),captured=await this.capture(record);
-    // The exact bytes handed to Update are recorded first: recovery of an Update that never ran compares against them.
-    context=this.workspace.saveContext(scope,context.generation,{workingSnapshot:captured});
+    const record=await this.selected(scope);await this.capture(record);
     // Park the warm worker instead of stopping its JVM; without a proved project release, stop it as before.
     if(!await this.park(record))await this.stopRecord(record,true,true,'view_replaced');
     const checkout=context.nativeCheckout!;
@@ -714,17 +712,7 @@ export class GhidraContexts {
     let journal:Record<string,unknown>;
     try{journal=object(JSON.parse(await readFile(join(checkout.root,'operations',request+'-update.json'),'utf8')));}
     catch(error){
-      if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;
-      // Update changes only this local checkout, so the readback is the proof: an Update that ran and merged moved the
-      // base or the bytes, even if a machine crash lost its journal. The checkout must hold exactly the bytes recorded
-      // before Update, at the recorded base and checkout; with no live writer the request then provably changed nothing.
-      if(!await this.journalAbsent(checkout,request,'update'))return {state:'unknown' as const};
-      const recorded=context.workingSnapshot?object(JSON.parse(await readFile(await this.workspace.artifacts.verify(context.workingSnapshot),'utf8'))):{};
-      const observed=await this.nativeOperation(checkout,'status');
-      if(observed.state!=='ready'||observed.checkedOut!==true||observed.recoverable!==false||observed.checkinActive!==false||observed.fileId!==checkout.fileId||
-        observed.checkoutId!==checkout.checkoutId||observed.baseVersion!==checkout.baseVersion||typeof recorded.fingerprint!=='string'||
-        object(observed.saved??{}).fingerprint!==recorded.fingerprint||!await this.journalAbsent(checkout,request,'update'))return {state:'unknown' as const};
-      return {state:'unsent' as const};
+      if((error as NodeJS.ErrnoException).code==='ENOENT')return {state:'unknown' as const};throw error;
     }
     const q=object(journal.request),value=journal.result===undefined?undefined:object(journal.result),{owner}=await this.nativeOwner(checkout);
     if(q.request!==request||q.root!==checkout.root||q.fileId!==checkout.fileId||q.checkoutId!==checkout.checkoutId||stable(q.owner)!==stable(owner)||!value)return {state:'unknown' as const};

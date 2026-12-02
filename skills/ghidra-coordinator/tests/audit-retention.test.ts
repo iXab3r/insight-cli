@@ -42,7 +42,10 @@ test('writer admission follows the order of live waiters and ignores abandoned m
  // A marker past its own deadline is abandoned even when its PID is alive (for example, reused).
  const dead=marker(Date.now()-50,Date.now()+10000,2147483646,'1'),abandoned=marker(Date.now()-5000,Date.now()-2000,process.pid,'2');
  await rm(join(directory,older));await write(join(directory,dead),'');await write(join(directory,abandoned),'');
- started=performance.now();store.append(randomUUID(),'targets list','command.started');assert.ok(performance.now()-started<350);
+ // A long admission window makes "blocked" unmistakable: honouring either marker would wait a minute, so the bound
+ // below is far above any scheduling delay of a loaded machine and the check never depends on its speed.
+ const patient=new AuditStore(directory,undefined,{admissionMs:60000});
+ started=performance.now();patient.append(randomUUID(),'targets list','command.started');assert.ok(performance.now()-started<30000,'A dead or abandoned marker blocked admission');
  assert.deepEqual(await list(directory),['activity.sqlite']);assert.equal(store.list().count,3);
 });
 test('v1 history is upgraded transactionally and compacted without changing store identity',async t=>{

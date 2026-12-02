@@ -29,7 +29,7 @@ export interface ResearchBackend {
   /** Ends exactly that checkout on its server, or with check only proves that it could. Repeating it is safe. */
   abandonMissing?(scope:Scope,check:boolean):Promise<void>;
   updateNative?(scope:Scope,request:string):Promise<{state:'ready'|'empty';revision:number;snapshot:Artifact;sharedSnapshot:Artifact;receivedChanges:number;nativeMergeInvocations:number}|{state:'conflict';revision:number;conflict:string}>;
-  recoverUpdate?(scope:Scope,request:string):Promise<{state:'ready'|'empty';revision:number;snapshot:Artifact;sharedSnapshot:Artifact;receivedChanges:number;nativeMergeInvocations:number}|{state:'conflict';revision:number;conflict:string}|{state:'unsent'}|{state:'unknown'}>;
+  recoverUpdate?(scope:Scope,request:string):Promise<{state:'ready'|'empty';revision:number;snapshot:Artifact;sharedSnapshot:Artifact;receivedChanges:number;nativeMergeInvocations:number}|{state:'conflict';revision:number;conflict:string}|{state:'unknown'}>;
   publishNative?(publication:Publication):Promise<{state:'published';revision:number;snapshot?:Artifact;observation?:Record<string,unknown>}|{state:'conflict';applied:0;conflict?:string}>;
   /** Keep a verified publication's checkout as the context's working copy at the published version; false keeps disposal. */
   continueNative?(scope:Scope,observation:Record<string,unknown>):Promise<boolean>;
@@ -178,7 +178,7 @@ export class Research {
     const reserved=this.workspace.reserveOpen(target,session,settings,callerId,mode);
     // Older reconciliation accidentally persisted internal context fields in ready results.
     // Project the public envelope without rewriting an immutable historical request record.
-    const opened=(value:unknown)=>{const result=object(value);return Object.fromEntries(['session','target','state','baseRevision','sharedRevision','pendingChanges','reconciled'].filter(key=>Object.hasOwn(result,key)).map(key=>[key,result[key]]));};
+    const opened=(value:unknown)=>{const result=object(value);return Object.fromEntries(['session','target','state','baseRevision','sharedRevision','pendingChanges'].filter(key=>Object.hasOwn(result,key)).map(key=>[key,result[key]]));};
     const retained=(state:string)=>({session:reserved.context.session,target,state,...(callerId?{requestId:callerId}:{})});
     const next=[['sessions','status',reserved.context.session,'--target',target],['ghidra','open','--session',reserved.context.session,'--target',target]];
     const openingFailure=(error:unknown,state:string,reconciling=false)=>{
@@ -192,26 +192,29 @@ export class Research {
     };
     return this.ordered(reserved.context,async()=>{
       if(this.workspace.request(reserved.request.id).state==='applied')return opened(this.workspace.request(reserved.request.id).result);
-      let backend:ResearchBackend,pending:{id:string}[]=[],reconciling=false;
+      let backend:ResearchBackend,reconciling=false;
       try{
         backend=await this.backend();
         // Reconciliation acts only on a retained publication or this context's own unresolved requests. Without
         // either it has nothing to do, so the open does not wait behind another context's merge in the target lane.
         const selected={session:reserved.context.session,target};
-        // Requests this reconciliation may settle: this context's own and the merge of a publication holding the target.
         const held=this.workspace.activePublication(target);
-        pending=[...this.workspace.unresolved(selected).filter(other=>other.id!==reserved.request.id),...(held?[{id:held.request}]:[])].filter((other,index,all)=>all.findIndex(item=>item.id===other.id)===index);
         if(held||this.workspace.unresolved(selected).length){reconciling=true;await this.sharedOrder(target,()=>this.reconcile(selected,backend,true));}
       }
       catch(error){
         const request=this.workspace.request(reserved.request.id);
-        if(request.state==='accepted')this.workspace.recordRequest(request.id,'failed',retained('blocked'));
+        // A setup failure (before any reconciliation) is a plain failure of this request: its replay reports it as such.
+        if(request.state==='accepted')this.workspace.recordRequest(request.id,'failed',{...retained('blocked'),
+          ...(!reconciling&&error instanceof CliError?{setupFailure:{code:error.code,message:error.message}}:{})});
         // Recovery guidance applies only when an unresolved outcome prompted reconciliation, not to a setup failure.
         throw openingFailure(error,this.workspace.request(request.id).state,reconciling);
       }
       const request=this.workspace.request(reserved.request.id);
       if(request.state==='applied')return opened(request.result);
       if(reserved.replay&&request.state!=='accepted'){
+        const setup=object(object(request.result??{}).setupFailure??{});
+        if(request.state==='failed'&&typeof setup.code==='string')
+          throw new CliError(`This open failed before any work: ${String(setup.message)} Open again with a new request ID.`,{code:setup.code,result:retained('failed'),next});
         const guidance=unresolvedGuidance(this.workspace,reserved.context);
         throw new CliError('This open retains an unproved outcome; inspect the retained context before continuing.',{code:'coordinator.unknown',result:retained(request.state),next:guidance.targetHeld?ownerNext(guidance):next});
       }
@@ -230,11 +233,8 @@ export class Research {
         await backend.open(reserved.context,request.id);
         if(mode)await backend.mode(reserved.context,mode);
         const context=this.workspace.context(reserved.context);
-        // Outcomes this open settled are named, so an agent learns how its interrupted request ended.
-        const reconciled=pending.map(other=>this.workspace.request(other.id)).filter(other=>!['running','unknown'].includes(other.state))
-          .map(other=>({id:other.id,...(other.callerId?{requestId:other.callerId}:{}),operation:other.operation,state:other.state,...(object(other.result??{}).reason?{reason:object(other.result).reason}:{})}));
         const result={session:context.session,target:context.target,state:'ready',baseRevision:revision(context.baseRevision),
-          sharedRevision:revision(this.workspace.model(target).sharedRevision),pendingChanges:count(context),...(reconciled.length?{reconciled}:{})};
+          sharedRevision:revision(this.workspace.model(target).sharedRevision),pendingChanges:count(context)};
         this.workspace.completeSavedRequest(context,request.id,context.generation,{},result);return result;
       } catch(error) {
         const migration=error instanceof CliError&&error.code==='coordinator.migration';
@@ -504,9 +504,8 @@ export class Research {
           if(empty?.state==='verified'){
             const current=this.workspace.context(selected);this.workspace.completeSavedRequest(selected,request.id,current.generation,{}, {...selected,state:'empty',applied:0,pendingChanges:0,sharedRevision:revision(empty.revision),engine:'ghidra-native'});continue;
           }
-          let unsent=false;
-          if(backend.nativeEngine){const update=await backend.recoverUpdate?.(selected,request.id);if(!update||update.state==='unknown')continue;unsent=update.state==='unsent';}
-          this.workspace.recordRequest(request.id,'failed',{...selected,state:'not_published',applied:0,...(unsent?{reason:'not_sent',engine:'ghidra-native'}:{})});
+          if(backend.nativeEngine){const update=await backend.recoverUpdate?.(selected,request.id);if(!update||update.state==='unknown')continue;}
+          this.workspace.recordRequest(request.id,'failed',{...selected,state:'not_published',applied:0});
         }
         continue;
       }
@@ -515,8 +514,7 @@ export class Research {
         if(backend.nativeEngine){
           const update=await backend.recoverUpdate?.(selected,request.id);if(!update||update.state==='unknown')continue;
           const context=this.workspace.context(selected);
-          if(update.state==='unsent')this.workspace.recordRequest(request.id,'failed',{...selected,state:'not_updated',receivedChanges:0,reason:'not_sent',engine:'ghidra-native'});
-          else if(update.state==='conflict')this.workspace.recordRequest(request.id,'failed',{...selected,state:'conflict',receivedChanges:0,preservedLocalChanges:count(context),conflicts:[{engine:'ghidra',message:update.conflict}]});
+          if(update.state==='conflict')this.workspace.recordRequest(request.id,'failed',{...selected,state:'conflict',receivedChanges:0,preservedLocalChanges:count(context),conflicts:[{engine:'ghidra',message:update.conflict}]});
           else this.workspace.completeSavedRequest(selected,request.id,context.generation,{}, {...selected,state:'updated',engine:'ghidra-native',sharedRevision:revision(update.revision),receivedChanges:update.receivedChanges,preservedLocalChanges:count(context),nativeMergeInvocations:update.nativeMergeInvocations,conflicts:[]});
         }else this.workspace.recordRequest(request.id,'failed',{...selected,state:'not_updated',receivedChanges:0});
         continue;

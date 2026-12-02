@@ -1,14 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile,writeFile,mkdtemp,mkdir,rm} from 'node:fs/promises';
+import {writeFile,mkdtemp,mkdir,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {CliError} from '@eyeauras/cli-factory';
 import {Research} from '../src/research.js';
-import {fail} from '../src/model.js';
+import {fail,digest} from '../src/model.js';
 import {GhidraServer} from '../src/server.js';
-import {digest} from '../src/model.js';
 import {processIdentity} from '../src/tool-runtime/identity.js';
 import {recoveryFixture} from './scoped-recovery-fixture.js';
 
@@ -41,63 +40,16 @@ test('a recorded unknown check-in stays frozen even without a journal: a crash m
   }
 });
 
-const freezes:Record<string,(f:Awaited<ReturnType<typeof unsentFixture>>)=>Promise<void>|void>={
-  'a writer process may still be alive':f=>{f.state.writersSettled=false;},
-  // The intent precedes checkin(): the call may have reached the server.
-  'the journal holds the check-in intent':async f=>{await writeFile(f.path,JSON.stringify(f.intent));},
-  'the server history carries its marker':f=>{f.state.history.versions=[{version:1,comment:'initial'},{version:2,comment:'insight native '+f.q.id}];},
-  'a server check-in is active':f=>{f.state.history.checkinActive=true;},
-  'the server no longer lists the checkout':f=>{f.state.history.checkouts=[];},
-  'the server history lacks the base version':f=>{f.state.history.versions=[{version:2,comment:'another writer'}];},
-  'the local check-in is active':f=>{f.state.status={...f.state.status,checkinActive:true};},
-  'local buffers are recoverable':f=>{f.state.status={...f.state.status,recoverable:true};},
-  'the local base moved':f=>{f.state.status={...f.state.status,baseVersion:2};},
-  'the local bytes differ':f=>{f.state.status={...f.state.status,saved:{...f.saved,fingerprint:'e'.repeat(64)}};},
-  'the local checkout changed':f=>{f.state.status={...f.state.status,checkoutId:4};},
-  'the journal holds another request':async f=>{await writeFile(f.path,JSON.stringify({...f.intent,request:{...f.intent.request,fingerprint:'e'.repeat(64)}}));},
-  'a worker of the context is live':async f=>{await writeFile(join(f.checkout.root,'process.json'),JSON.stringify(f.processBinding(process.pid)));},
-};
-for(const [name,change] of Object.entries(freezes))test(`an unsent check-in stays frozen when ${name}`,async t=>{
-  const f=await unsentFixture(t,'absent');await change(f);
-  try{await reconcile(f);}catch(e){assert.match(String(e),/unverified/);}
-  assert.equal(f.workspace.request(f.q.id).state,'unknown');assert.equal(f.workspace.publication(f.q.id).state,'unknown');
-  assert.equal(f.workspace.model(f.scope.target).state,'unknown');assert.ok(f.calls.every(q=>q.operation!=='checkin'));
-});
-
-for(const drift of ['history','journal','writer'])test(`an unsent check-in stays frozen if the ${drift} changes during readback`,async t=>{
-  const f=await unsentFixture(t,'absent'),status=f.server.nativeCheckout.bind(f.server);
-  f.server.nativeCheckout=async(b,q)=>{
-    const value=await status(b,q);
-    if(drift==='history')f.state.history={...f.state.history,versions:[...(f.state.history.versions as object[]),{version:2,comment:'insight native '+f.q.id}]};
-    if(drift==='journal')await writeFile(f.path,JSON.stringify(f.intent));
-    if(drift==='writer')f.state.writersSettled=false;
-    return value;
-  };
-  await reconcile(f);
-  assert.equal(f.workspace.request(f.q.id).state,'unknown');assert.equal(f.workspace.publication(f.q.id).state,'unknown');
-});
-
-test('an Update whose helper left no journal is settled as not sent for merge and refresh, only without a live writer',async t=>{
+test('a recorded unknown Update stays unknown without a journal; its context-local outcome leaves a new session free',async t=>{
   const f=await recoveryFixture(t),w=f.workspace;
+  // An Update that ran can leave the bytes and base unchanged (no incoming change, conflict), so nothing proves it never ran.
   const merge=w.reserveRequest(f.scope,'ghidra.merge',{},'lost-update').request;w.startRequest(merge.id,{kind:'native-merge'});w.recordRequest(merge.id,'unknown',{state:'unknown'});
   const refresh=w.reserveRequest(f.scope,'ghidra.refresh',{},'lost-refresh').request;w.startRequest(refresh.id,{kind:'native-update'});w.recordRequest(refresh.id,'unknown',{state:'unknown'});
-  const before=w.context(f.scope),backend=f.backend(),research=new Research(w,async()=>backend);
-  f.state.writersSettled=false;await research.reconcileRequests(f.scope,backend);
-  assert.equal(w.request(merge.id).state,'unknown');assert.equal(w.request(refresh.id).state,'unknown');
-  f.state.writersSettled=true;await research.reconcileRequests(f.scope,backend);
-  assert.deepEqual([w.request(merge.id).state,(w.request(merge.id).result as any).state,(w.request(merge.id).result as any).reason],['failed','not_published','not_sent']);
-  assert.deepEqual([w.request(refresh.id).state,(w.request(refresh.id).result as any).state,(w.request(refresh.id).result as any).reason],['failed','not_updated','not_sent']);
-  assert.deepEqual(w.context(f.scope),before);assert.ok(f.calls.every(q=>q.operation==='status'),'Readback only');
-});
-
-test('an Update without a journal stays unknown when the checkout no longer holds the recorded bytes and base',async t=>{
-  for(const change of [{saved:{fingerprint:'e'.repeat(64)}},{baseVersion:2},{checkoutId:4},{recoverable:true}] as Record<string,unknown>[]){
-    const f=await recoveryFixture(t),w=f.workspace;
-    const merge=w.reserveRequest(f.scope,'ghidra.merge',{},'drifted-update').request;w.startRequest(merge.id,{kind:'native-merge'});w.recordRequest(merge.id,'unknown',{state:'unknown'});
-    f.state.status={...f.state.status,...change};const backend=f.backend();
-    await new Research(w,async()=>backend).reconcileRequests(f.scope,backend);
-    assert.equal(w.request(merge.id).state,'unknown',JSON.stringify(change));
-  }
+  const before=w.context(f.scope),backend=f.backend();await new Research(w,async()=>backend).reconcileRequests(f.scope,backend);
+  assert.equal(w.request(merge.id).state,'unknown');assert.equal(w.request(refresh.id).state,'unknown');assert.deepEqual(w.context(f.scope),before);
+  assert.equal(f.calls.length,0,'No native operation');
+  const guidance=(await import('../src/unresolved-guidance.js')).unresolvedGuidance(w,f.scope);
+  assert.equal(guidance.targetHeld,false);assert.equal(guidance.next.continueElsewhere,`insight-cli --profile default ghidra open --target ${f.scope.target} --session new`);
 });
 
 test('a failed live check-in is "not sent" only when its journal is absent, no writer remains and termination was proved',async t=>{
@@ -173,22 +125,6 @@ test('native journal writers are settled only when every helper and untracked se
 });
 
 
-test('Update records the exact bytes it hands over, so an Update that never ran is recognised against them',async t=>{
-  const f=await recoveryFixture(t),w=f.workspace;
-  const merge=w.reserveRequest(f.scope,'ghidra.merge',{},'fresh-bytes').request;w.startRequest(merge.id,{kind:'native-merge'});
-  // Ghidra rewrote the saved buffers on open: the capture before Update differs from the recorded working snapshot.
-  const captured=await f.localReceipt('f'.repeat(64));f.state.status={...f.state.status,saved:{...f.saved,fingerprint:'f'.repeat(64)}};
-  const backend=f.backend() as any;
-  Object.assign(backend,{open:async()=>w.context(f.scope),selected:async()=>({binding:{}}),capture:async()=>captured,park:async()=>true});
-  f.server.nativeCheckout=async()=>{throw new CliError('Tool execution did not complete successfully: exit_code.',{code:'tool.exit.code',result:{memory:'exhausted'}});};
-  await assert.rejects(backend.updateNative(f.scope,merge.id),(e:any)=>e.code==='coordinator.notSent');
-  assert.equal(w.context(f.scope).workingSnapshot!.id,captured.id);
-  // Had the owner stopped instead, recovery compares the checkout with those bytes.
-  w.recordRequest(merge.id,'unknown',{state:'unknown'});
-  const status=f.state.status;f.server.nativeCheckout=async(_b:unknown,q:Record<string,unknown>)=>{f.calls.push(q);return status;};
-  await new Research(w,async()=>f.backend()).reconcileRequests(f.scope,f.backend());
-  assert.equal(w.request(merge.id).state,'failed');assert.equal((w.request(merge.id).result as any).reason,'not_sent');
-});
 
 test('a JVM that cannot commit its heap is reported with the concrete cause from its stdout banner',async t=>{
   const root=await mkdtemp(join(tmpdir(),'insight-oom-banner-'));t.after(()=>rm(root,{recursive:true,force:true}));
@@ -234,40 +170,33 @@ test('a new session of a target held by an unresolved publication is told so, wi
     assert.match(e.message,/holds this target, so a new session of it waits as well/);return true;});
 });
 
-test('the reconciling open names what it could not prove and, once proved, what it settled',async t=>{
+test('the reconciling open says it could not prove the outcome yet, when to try again and how to continue',async t=>{
   const f=await recoveryFixture(t),w=f.workspace;
   const refresh=w.reserveRequest(f.scope,'ghidra.refresh',{},'stuck-refresh').request;w.startRequest(refresh.id,{kind:'native-update'});w.recordRequest(refresh.id,'unknown',{state:'unknown'});
   const backend=f.backend(),research=new Research(w,async()=>backend);
   Object.assign(backend,{open:async()=>w.context(f.scope)});
-  f.state.writersSettled=false;
   await assert.rejects(research.open(f.scope.target,f.scope.session,{autoAnalyze:false}),(e:any)=>{
     assert.equal(e.code,'coordinator.blocked');assert.equal(e.result.unresolvedRequests[0].requestId,'stuck-refresh');
     assert.match(e.message,/could not prove its outcome yet; inspect `insight-cli --profile default sessions status .*` and run `insight-cli --profile default ghidra open .*` again/);
     assert.match(e.message,/Continue meanwhile with `insight-cli --profile default ghidra open --target .* --session new`/);return true;});
-  f.state.writersSettled=true;
-  const opened:any=await research.open(f.scope.target,f.scope.session,{autoAnalyze:false},'open-after-memory');
-  assert.equal(opened.state,'ready');
-  assert.deepEqual(opened.reconciled,[{id:refresh.id,requestId:'stuck-refresh',operation:'ghidra.refresh',state:'failed',reason:'not_sent'}]);
-  // A lost response is retrieved by replaying the same open ID, settlement included.
-  assert.deepEqual(((await research.open(f.scope.target,f.scope.session,{autoAnalyze:false},'open-after-memory')) as any).reconciled,opened.reconciled);
 });
 
-test('a new-session open names a publication it settled for another session, and guidance carries only public identities',async t=>{
-  const f=await unsentFixture(t,'intent'),w=f.workspace;
-  const guidance=(await import('../src/unresolved-guidance.js')).unresolvedGuidance(w,f.scope);
+test('guidance carries only public identities of the owning context',async t=>{
+  const f=await unsentFixture(t,'intent');
+  const guidance=(await import('../src/unresolved-guidance.js')).unresolvedGuidance(f.workspace,f.workspace.context(f.scope));
   assert.deepEqual(guidance.owner,{session:f.scope.session,target:f.scope.target},'No private context fields');
-  // The holding publication is proved published by its marker and exact readback.
-  f.state.verify={state:'verified',version:2};f.state.shared.fingerprint=f.saved.fingerprint;
-  const backend=f.backend();Object.assign(backend,{dropNative:async()=>{},open:async(scope:any)=>w.context(scope)});
-  const opened:any=await new Research(w,async()=>backend).open(f.scope.target,'new',{autoAnalyze:false});
-  assert.equal(opened.state,'ready');
-  assert.deepEqual(opened.reconciled,[{id:f.q.id,requestId:'lost-checkin',operation:'ghidra.merge',state:'applied'}]);
 });
 
 test('a setup failure of the open is not presented as an unproved outcome',async t=>{
   const f=await recoveryFixture(t);
   await assert.rejects(new Research(f.workspace,async()=>{throw new CliError('Ghidra runtime is not configured.',{code:'coordinator.configuration'});}).open(f.scope.target,f.scope.session,{autoAnalyze:false}),
     (e:any)=>e.code==='coordinator.configuration'&&!/could not prove/.test(e.message)&&e.result.guidance===undefined);
+  // Its replay reports that failure, not an unproved outcome.
+  const failing=new Research(f.workspace,async()=>{throw new CliError('Ghidra runtime is not configured.',{code:'coordinator.configuration'});});
+  await assert.rejects(failing.open(f.scope.target,f.scope.session,{autoAnalyze:false},'setup-open'),(e:any)=>e.code==='coordinator.configuration');
+  const backend=f.backend();Object.assign(backend,{open:async()=>f.workspace.context(f.scope)});
+  await assert.rejects(new Research(f.workspace,async()=>backend).open(f.scope.target,f.scope.session,{autoAnalyze:false},'setup-open'),
+    (e:any)=>e.code==='coordinator.configuration'&&/failed before any work: Ghidra runtime is not configured\. Open again with a new request ID/.test(e.message));
 });
 
 test('guidance never points into the refusal it explains: held targets, busy servers and abandon',async t=>{
