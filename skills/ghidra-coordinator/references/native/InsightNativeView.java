@@ -15,15 +15,23 @@ public class InsightNativeView extends GhidraScript {
         if(q.has("expected")&&!fingerprint.equals(q.get("expected").getAsString()))throw new IllegalStateException("Saved native view changed");
         Object value;
         switch(q.get("operation").getAsString()) {
-            case "fingerprint":
-                var c=((ProgramDB)currentProgram).getChanges();
-                value=Map.of("fingerprint",fingerprint,"version",currentProgram.getDomainFile().getVersion(),"fileId",currentProgram.getDomainFile().getFileID(),
-                    "dataTypeChanges",c.getDataTypeChanges(),"dataTypeAdditions",c.getDataTypeAdditions(),"symbolChanges",c.getSymbolChanges(),"symbolAdditions",c.getSymbolAdditions());break;
+            case "fingerprint":value=saved(fingerprint);break;
+            // One pass for a save receipt: identity plus the inspected metadata of the same exact bytes.
+            case "capture":{
+                Map<String,Object> receipt=new LinkedHashMap<>(saved(fingerprint));
+                receipt.put("inspected",InsightSnapshotInspect.inspect((ProgramDB)currentProgram,q.getAsJsonObject("parameters")));
+                value=receipt;break;
+            }
             case "fields":value=InsightSnapshotFields.inspect((ProgramDB)currentProgram,q.getAsJsonArray("selectors"));break;
             case "inspect":value=InsightSnapshotInspect.inspect((ProgramDB)currentProgram,q.getAsJsonObject("parameters"));break;
             default:throw new IllegalArgumentException();
         }
         if(!fingerprint.equals(InsightNativeFingerprint.of(currentProgram)))throw new IllegalStateException("Native view changed while inspecting");
         println("INSIGHT_NATIVE:"+new GsonBuilder().serializeNulls().create().toJson(Map.of("value",value)));
+    }
+    private Map<String,Object> saved(String fingerprint){
+        var c=((ProgramDB)currentProgram).getChanges();
+        return Map.of("fingerprint",fingerprint,"version",currentProgram.getDomainFile().getVersion(),"fileId",currentProgram.getDomainFile().getFileID(),
+            "dataTypeChanges",c.getDataTypeChanges(),"dataTypeAdditions",c.getDataTypeAdditions(),"symbolChanges",c.getSymbolChanges(),"symbolAdditions",c.getSymbolAdditions());
     }
 }

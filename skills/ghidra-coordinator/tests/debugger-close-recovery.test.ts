@@ -33,6 +33,8 @@ async function debuggerFixture(t:test.TestContext,options:{edited?:boolean;metad
     nativeView:async(_record:unknown,q:Record<string,unknown>)=>{
       if(q.expected!==undefined){inspections.push(String(q.expected));assert.equal(q.expected,currentFingerprint,'Exact native byte guard rejected a superseded receipt');}
       if(q.operation==='fingerprint')return {...f.saved,fingerprint:currentFingerprint};
+      const metadata=()=>fault.metadata?{count:0}:{fingerprint:currentMetadata,count:Number(options.metadataChanged===true)};
+      if(q.operation==='capture'){assert.equal((q.parameters as any).kind,'debugger_bookmarks');return {...f.saved,fingerprint:currentFingerprint,inspected:metadata()};}
       assert.equal(q.operation,'inspect');assert.equal((q.parameters as any).kind,'debugger_bookmarks');
       return fault.metadata?{count:0}:{fingerprint:currentMetadata,count:Number(options.metadataChanged===true)};
     },

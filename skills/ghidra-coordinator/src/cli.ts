@@ -57,6 +57,7 @@ import {codeReferenceCommands} from './code-references.js';
 import {stringAnchorCommands} from './string-anchors.js';
 import {contextDiagnosticCommands} from './context-diagnostics.js';
 import {traceCommand} from './internal-timing.js';
+import {withWorkerLeases} from './worker-lease.js';
 import {ActivityAudit} from './audit-commands.js';
 import {timedBackend} from './timed-backend.js';
 import {readInitialProgress} from './initial-progress.js';
@@ -213,6 +214,7 @@ const fields=[
   ['initialImportSeconds','--initial-import-seconds <seconds>','Initial import/analysis budget (default 3600, range 1–86400 seconds)'],
   ['saveSeconds','--save-seconds <seconds>','Native save/export budget (default 120, range 1–3600 seconds)'],
   ['maxContexts','--max-contexts <count>','Concurrent contexts (default 4, maximum 16)'],
+  ['contextIdleMinutes','--context-idle-minutes <minutes>','Idle minutes after the last command before a context worker stops itself (default 15, range 1–1440)'],
   ['debuggerPython','--debugger-python <path>','Optional Python executable for a configured debugger offer'],
   ['windbgDir','--windbg-dir <path>','Optional Windows debugger runtime directory'],
   ['archiveUrl','--archive-url <url>','Explicit archive service base URL (disabled by default)'],
@@ -252,7 +254,9 @@ function scopedFailures(entry:CommandDefinition,owner:Owner,parents:string[]=[])
       throw new CliError(error.message,{code:error.code,exitCode:error.exitCode,next:error.next,result:{...result,...selected}});
     }
     };
-    return path[1]==='open'||input.options.session&&input.options.target?traceCommand(join(analysisDirectory(c),'workspace'),name,execute,{session:input.options.session,target:input.options.target}):execute();
+    // Context workers used by this command keep their idle lease until it ends.
+    const leased=()=>withWorkerLeases(execute);
+    return path[1]==='open'||input.options.session&&input.options.target?traceCommand(join(analysisDirectory(c),'workspace'),name,leased,{session:input.options.session,target:input.options.target}):leased();
   }}:{})};
 }
 
@@ -263,7 +267,7 @@ export function createDefinition(options: Options = {}): CliDefinition {
     name:'insight-cli',applicationId:'insight-cli',version:packageVersion,description:'Isolated research contexts and coordinated Ghidra analysis',
     resources:[owner],permissions:{categories:[{name:'Destructive',description:'Explicit deletion or replacement of retained research data',enabledByDefault:false}]},...(options.runtime?{runtime:options.runtime}:{}),
     profile:{fields:fields.map(([name,flags,description])=>({name:name!,flags:flags!,description:description!,
-      ...(['maxContexts','initialImportSeconds','saveSeconds'].includes(name!)?{normalize:(value:unknown)=>number(value,name==='maxContexts'?16:name==='saveSeconds'?3600:86400,1)}:{})}))},
+      ...(['maxContexts','initialImportSeconds','saveSeconds','contextIdleMinutes'].includes(name!)?{normalize:(value:unknown)=>number(value,name==='maxContexts'?16:name==='saveSeconds'?3600:name==='contextIdleMinutes'?1440:86400,1)}:{})}))},
     auth:{
       loginOptions:[{flags:'--role <role>',description:'External reader, publisher or archive role',defaultValue:'reader'},
         {flags:'--password-stdin',description:'Read the password from stdin'}],

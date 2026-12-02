@@ -78,7 +78,12 @@ function/instruction/reference/defined-data observations. It does not run analys
 ReadOnly `ghidra diagnostics lifecycle` reads retained start/restore/stop observations without
 starting or probing Ghidra. ReadOnly `ghidra diagnostics timings` summarizes the retained spans of
 recent command attempts of one context per phase (target-lane wait, each native helper JVM, worker
-launch/stop, launch-lock wait and process identity probes) without starting Ghidra. Unknown historical causes stay unknown; owner disposal does not
+launch/stop, launch-lock wait and process identity probes) without starting Ghidra. Headless context workers carry an authenticated loopback idle lease: each command renews it at
+first use, every minute while running and at its end; once unrenewed for `contextIdleMinutes`
+(default 15) the worker refuses further renewal and exits by itself, writing `idle-exit.json`.
+Factory owner disposal detaches such opened workers instead of stopping them; the next owner adopts
+them through its inventory. Starting, GUI and lease-less workers still stop with the owner.
+Unknown historical causes stay unknown; owner disposal does not
 establish a Factory idle timeout. Factory retains IPC/lifecycle ownership and the idle policy.
 Internal correlated spans retain validated session/target IDs and allowlisted failure categories,
 including HTTP phase/status and network cause codes without raw exception text or request data.

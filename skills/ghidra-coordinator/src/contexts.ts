@@ -40,12 +40,15 @@ import {initialProgress} from './initial-progress.js';
 import {managedGhidraDebugger,prepareGhidraDebugger} from './ghidra-debugger-runtime.js';
 import type {SelectedTool} from './tool-runtime/installer.js';
 import {timed} from './internal-timing.js';
+import {holdWorkerLease,dropWorkerLease} from './worker-lease.js';
 
 export type ToolMode = 'headless' | 'gui';
 interface ProcessBinding {
   toolProcessId?:string; pid: number; endpoint: string; root: string; target: string; context?: string; session?:string;
   mode: ToolMode; debuggerPython?:string; debuggerRuntime?:SelectedTool; program: string; tokenSecret: string; runtimeFingerprint: string;
   kind: 'context' | 'shared' | 'bootstrap' | 'candidate'; baseRevision?:number;viewEpoch?:number;
+  /** Loopback idle-lease endpoint of a headless context worker that cools down by itself. */
+  leasePort?:number;idleMs?:number;
 }
 interface Running {binding: ProcessBinding; http: HttpBridge; child?: ChildProcess}
 const alive = (pid: number) => {
@@ -134,11 +137,48 @@ export class GhidraContexts {
     mode: ToolMode, context?: string, credentials: Record<string,string> = {}): Promise<Running> {
     return timed('worker.launch',kind+'.'+mode,()=>this.launchWorker(root,target,kind,program,mode,context,credentials));
   }
+  /** The worker's own retirement receipt, when it stopped after its idle time. */
+  private async idleExit(binding:ProcessBinding):Promise<string|undefined>{
+    try{const receipt=object(JSON.parse(await readFile(join(binding.root,'idle-exit.json'),'utf8')));
+      if(receipt.pid===binding.pid&&typeof receipt.at==='string'&&Number.isFinite(Date.parse(receipt.at)))return receipt.at;}
+    catch{/* Absent or unreadable: the stop reason stays unknown. */}
+  }
+  private idleMs(){
+    const configured=this.c.profile.values.contextIdleMinutes,minutes=configured===undefined?15:Number(configured);
+    if(!Number.isSafeInteger(minutes)||minutes<1||minutes>1440)fail('configuration','contextIdleMinutes must be an integer from 1 to 1440.');
+    return minutes*60000;
+  }
+  /**
+   * Renew a worker's idle lease. `retiring` means the worker has started to stop by itself and accepts no
+   * further work; `absent` is a worker launched without cool-down (GUI or an older build).
+   */
+  private async renewLease(binding:ProcessBinding):Promise<'held'|'retiring'|'absent'>{
+    if(!binding.leasePort)return 'absent';
+    const token=await this.c.secrets.require(binding.tokenSecret);
+    let response:Response;
+    try{response=await (this.c.fetch??globalThis.fetch)('http://127.0.0.1:'+binding.leasePort+'/insight/lease',{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(5000)});}
+    catch{
+      // A closed lease listener with a live PID is a worker in retirement; it never received this command.
+      if(!alive(binding.pid))return 'retiring';
+      for(let i=0;i<40&&alive(binding.pid);i++)await delay(250);
+      if(!alive(binding.pid))return 'retiring';
+      fail('busy','Context worker lease is unreachable while its process is alive; it is retained.');
+    }
+    if(response.status===409){await response.body?.cancel();return 'retiring';}
+    const value=object(await response.json().catch(()=>undefined));
+    if(response.status!==200||value.state!=='held'||value.pid!==binding.pid)fail('binding','Context worker lease belongs to a different process.');
+    return 'held';
+  }
+  private holdLease(binding:ProcessBinding){
+    if(binding.leasePort)holdWorkerLease(binding.root,async()=>{if(alive(binding.pid))await this.renewLease(binding);});
+  }
   private async launchWorker(root: string, target: ResearchTarget, kind: ProcessBinding['kind'], program: string,
     mode: ToolMode, context: string|undefined, credentials: Record<string,string>): Promise<Running> {
     if((await nativeInputs(this.c.profile.values,this.workspace.directory,this.c)).fingerprint!==this.inputs.fingerprint)
       fail('binding','Native runtime inputs changed; stop the owner before using a different build.');
     const endpointPort=await port(),tokenSecret='context-'+randomUUID(),token=randomBytes(32).toString('hex');
+    // Headless context workers outlive their Factory owner and cool down after the configured idle time.
+    const lease=kind==='context'&&mode==='headless'?{leasePort:await port(),idleMs:this.idleMs()}:undefined;
     const classes=await nativeHelpers(this.workspace.directory,this.inputs,this.c);
     let debuggerEnvironment:Record<string,string>={},debuggerPython:string|undefined,debuggerRuntime:SelectedTool|undefined;
     if(mode==='gui'){
@@ -168,10 +208,10 @@ export class GhidraContexts {
         env:{PATH:this.c.environment.PATH??process.env.PATH,HOME:root,TMPDIR:root,XDG_RUNTIME_DIR:root,
           ...(process.platform==='win32'?{SystemRoot:process.env.SystemRoot,WINDIR:process.env.WINDIR,ComSpec:process.env.ComSpec,TEMP:root,TMP:root,USERPROFILE:root,LOCALAPPDATA:root,APPDATA:root}:{}),
           INSIGHT_TOOL_APPDATA:this.c.appArguments.AppDataDirectory,GHIDRA_MCP_AUTH_TOKEN:token,GHIDRA_MCP_FILE_ROOT:root,GHIDRA_MCP_SHARED_PROJECT_DIR:root,
-          GHIDRA_MCP_ALLOW_SCRIPTS:'1',...debuggerEnvironment,...credentials}},{signal:this.c.signal,onSpawn}),async spawned=>{
+          GHIDRA_MCP_ALLOW_SCRIPTS:'1',...(lease?{INSIGHT_WORKER_LEASE_PORT:String(lease.leasePort),INSIGHT_WORKER_IDLE_MS:String(lease.idleMs)}:{}),...debuggerEnvironment,...credentials}},{signal:this.c.signal,onSpawn}),async spawned=>{
         if(!spawned.pid)fail('launch','Owned context did not obtain a PID.');
         binding={toolProcessId:spawned.toolProcessId,pid:spawned.pid,endpoint:`http://127.0.0.1:${endpointPort}`,root,...(debuggerPython?{debuggerPython}:{}),...(debuggerRuntime?{debuggerRuntime}:{}),target:target.id,
-          ...(context?{context,session:this.workspace.contextById(context).session}:{}),kind,mode,program,tokenSecret,runtimeFingerprint:this.inputs.fingerprint};
+          ...(context?{context,session:this.workspace.contextById(context).session}:{}),kind,mode,program,tokenSecret,runtimeFingerprint:this.inputs.fingerprint,...(lease??{})};
         await durable(join(root,'process.json'),binding);
       },async spawned=>{
         if(binding)await this.stopRecord({binding,child:spawned,http:new HttpBridge(binding.endpoint,this.c.fetch,this.c.signal,token)},false,true,'startup_failed');
@@ -188,6 +228,7 @@ export class GhidraContexts {
           const info=await record.http.instance();
           if(info.pid!==binding.pid||info.tcp_port!==endpointPort)fail('binding','Context endpoint belongs to a different native process.');
           if(context)await recordLifecycle(this.workspace,context,{at:new Date().toISOString(),event:'start',reason:'native_launch',pid:binding.pid});
+          this.holdLease(binding);
           return record;
         } catch {await delay(100);}
       }
@@ -224,7 +265,7 @@ export class GhidraContexts {
     return timed('worker.stop',reason,()=>this.stopWorker(record,ready,releaseCapacity,reason));
   }
   private async stopWorker(record: Running, ready: boolean, releaseCapacity: boolean, reason:StopReason) {
-    const {binding,child}=record;
+    const {binding,child}=record;dropWorkerLease(binding.root);
     const childFinished=child&&child.pid===binding.pid&&(child.exitCode!==null||child.signalCode!==null);
     if(!childFinished&&alive(binding.pid)) {
       if(ready)await this.verified(binding,this.workspace.target(binding.target),false);
@@ -283,12 +324,11 @@ export class GhidraContexts {
     const result=object(await record.http.call('/save_program',{program:record.binding.program}));
     if(result.success!==true)fail('save','Private program save was not acknowledged.');
     if(context?.nativeCheckout){
-      const saved=object(await this.nativeView(record,{operation:'fingerprint'}));
+      // One inline pass fingerprints the saved bytes and inspects their debugger metadata.
       // A native receipt names mutable project bytes. Retain this small metadata witness while
       // those exact bytes are present; an older receipt cannot be inspected after the next save.
-      const debuggerMetadata=debuggerMetadataFingerprint(await this.nativeView(record,
-        {operation:'inspect',expected:saved.fingerprint,parameters:{kind:'debugger_bookmarks'}}));
-      return this.nativeReceipt(context.nativeCheckout,{...saved,debuggerMetadata});
+      const {inspected,...saved}=object(await this.nativeView(record,{operation:'capture',parameters:{kind:'debugger_bookmarks'}}));
+      return this.nativeReceipt(context.nativeCheckout,{...saved,debuggerMetadata:debuggerMetadataFingerprint(inspected)});
     }
     const output=join(record.binding.root,'exports');await mkdir(output,{recursive:true,mode:0o700});
     const name='saved-'+randomUUID()+'.gzf';
@@ -435,6 +475,10 @@ export class GhidraContexts {
   private async privateCopy(context: GhidraContext, snapshot: Artifact): Promise<Running&{generation?:number}> {
     if(!this.capacity.inventory)this.capacity.inventory=this.inventory();
     await timed('context.inventory','owned',async()=>{await this.capacity.inventory;});
+    // Workers that stopped by themselves after their idle time no longer hold capacity.
+    for(const [root,record] of [...this.running])if(record.binding.kind==='context'&&record.binding.context&&!alive(record.binding.pid)){
+      this.running.delete(root);this.capacity.slots.delete(record.binding.context);
+    }
     const configured=this.c.profile.values.maxContexts,max=configured===undefined?4:Number(configured);
     if(!Number.isSafeInteger(max)||max<1||max>16)fail('configuration','maxContexts must be an integer from 1 to 16.');
     if(!this.capacity.slots.has(context.id)&&this.capacity.slots.size>=max)
@@ -804,18 +848,26 @@ export class GhidraContexts {
     }
     if(context.workingSnapshot&&!context.nativeCheckout)fail('migration','This context contains legacy detached work; run ghidra migrate --target '+scope.target+' --dry-run, then ghidra migrate --target '+scope.target+'. Its data is retained.');
     if(binding&&unfinished&&!stopped&&alive(binding.pid)&&!await this.retiredWorker(binding))fail('busy','A worker of this context has not finished starting; it is retained.');
+    // Renew before any use. A worker already cooling down accepts no work: wait for its exit, then reopen its saved project.
+    if(binding&&!unfinished&&!stopped&&alive(binding.pid)&&binding.context===context.id&&await this.renewLease(binding)==='retiring'){
+      for(let i=0;i<120&&alive(binding.pid);i++)await delay(250);
+      if(alive(binding.pid))fail('busy','A context worker that is stopping after its idle time has not exited yet; retry the command.');
+    }
     if(binding&&!unfinished&&!stopped&&alive(binding.pid)&&((binding.viewEpoch??0)!==(context.viewEpoch??0)||
         binding.baseRevision!==context.baseRevision&&context.baseRevision!==undefined)) {
       await this.stopRecord(await this.verified(binding,target),true,false,'view_replaced');stopped=true;
     }
     if(binding&&!unfinished&&!stopped&&alive(binding.pid)) {
       if(binding.context!==context.id)fail('binding','Native process belongs to a different working context.');
-      try{await this.verified(binding,target);return context;}
+      try{await this.verified(binding,target);this.holdLease(binding);return context;}
       catch(error){if(!await this.retireUnresponsive(scope,binding,error))throw error;stopped=true;}
     }
     if(binding?.mode==='gui')await this.debuggerReleased(binding);
     if(!context.nativeCheckout)await this.model(target);
-    if(binding&&!stopped&&!alive(binding.pid))await recordLifecycle(this.workspace,context.id,{at:new Date().toISOString(),event:'stop',reason:'unknown',pid:binding.pid});
+    if(binding&&!stopped&&!alive(binding.pid)){
+      const idle=await this.idleExit(binding);
+      await recordLifecycle(this.workspace,context.id,{at:idle??new Date().toISOString(),event:'stop',reason:idle?'idle_timeout':'unknown',pid:binding.pid});
+    }
     if(binding&&(stopped||unfinished||!alive(binding.pid))){
       if(binding.context!==context.id||binding.target!==scope.target)fail('binding','Retired native credential belongs to another context.');
       await releaseStoppedContextCredential(this.directory(),binding,this.c.secrets,alive,()=>this.retiredWorker(binding));
@@ -1458,11 +1510,21 @@ public class ${name} extends GhidraScript {
     try {await cleanup.inventory();}catch {failures++;}
     for(const record of [...this.running.values()]) {
       try {
+        // An opened headless context worker with an idle lease outlives its owner and stops by itself after
+        // its idle time; the next owner adopts it through inventory. Starting or lease-less stages still stop.
+        if(await this.detachable(record)){this.running.delete(record.binding.root);continue;}
         // Original child handles also permit cleanup of a failed, unready owned stage.
         await cleanup.stopRecord(record,!record.child,true,'owner_dispose');
       } catch {failures++;}
     }
     if(failures)fail('busy','Some owned native stages could not be stopped; their receipts and saved work are retained.');
+  }
+  private async detachable(record:Running){
+    const {binding}=record;
+    if(!binding.leasePort||binding.kind!=='context'||binding.mode!=='headless'||!binding.context||!alive(binding.pid))return false;
+    try{const current=object(JSON.parse(await readFile(join(this.directory(),'context',binding.context,'current.json'),'utf8')));
+      return current.pid===binding.pid&&current.root===binding.root&&current.tokenSecret===binding.tokenSecret;}
+    catch{return false;}
   }
   private async inventory() {
     const directory=join(this.directory(),'context');

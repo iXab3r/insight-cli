@@ -215,10 +215,17 @@ attempts of the selected context per phase: `facade.queue` (context and target-l
 their parents; `unattributedMs` is root time not covered by a direct child. It neither starts nor
 probes Ghidra.
 
+An opened headless context worker stays warm across commands and outlives the CLI owner process.
+It stops by itself after `contextIdleMinutes` (profile setting, default 15, range 1–1440) without a
+command, counted from the end of the last command that used it; a long-running command keeps it
+alive. Acknowledged work is already saved, so the next command reopens the context transparently
+(`idle_timeout` in lifecycle). Use `ghidra close` to stop a worker immediately. GUI workers and
+workers started by older builds do not cool down and still stop with their owner.
+
 `diagnostics lifecycle` reads retained start/restore/stop events and the current process receipt
 without starting or probing Ghidra. At most the latest 128 observations are retained. A stopped
-receipt can identify `explicit_close`, `view_replaced`, `mode_changed`, `startup_failed` or
-`owner_dispose`; historical receipts without reasons remain `unknown`. Owner disposal does not
+receipt can identify `explicit_close`, `view_replaced`, `mode_changed`, `startup_failed`,
+`owner_dispose` or `idle_timeout`; historical receipts without reasons remain `unknown`. Owner disposal does not
 establish whether Factory exited due to idle, explicit stop, a signal or another cause. A current
 receipt without a matching stop receipt reports `unobserved`, not a claim that the PID is live.
 
