@@ -373,4 +373,12 @@ test('a park that does not complete stops the worker as parked, and an unstoppab
     const e=error as {code:string;result:{phase:string;cause:{code:string};memoryCause:string}};
     return e.code==='coordinator.notSent'&&e.result.phase==='update'&&e.result.cause.code==='tool.exit.code'&&e.result.memoryCause==='synthetic cause';});
   assert.equal(calls.includes('update'),false);
+  // Through the real stop of a marked worker: a refused retirement left the worker as it was (not sent), while a
+  // worker that accepted it and is not proved gone may still be saving on its way out (its own outcome).
+  backend.park=async()=>false;marked=true;backend.stopParked=real.stopParked!;backend.retireWorker=real.retireWorker!;
+  backend.nativeOwner=async()=>({root:'root',owner:{},binding:{}});
+  backend.lease=async()=>({state:'locked',holders:1});
+  await assert.rejects(backend.updateNative(f.scope,'q_'+randomUUID()),(error:unknown)=>(error as {code:string;result:{cause:{code:string}}}).code==='coordinator.notSent'&&(error as {result:{cause:{code:string}}}).result.cause.code==='coordinator.busy');
+  backend.lease=async()=>({state:'idle'});backend.awaitExit=async()=>false;
+  await assert.rejects(backend.updateNative(f.scope,'q_'+randomUUID()),(error:unknown)=>(error as {code:string;message:string}).code==='coordinator.busy'&&/has not exited yet/.test((error as Error).message));
 });

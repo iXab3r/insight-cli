@@ -79,6 +79,8 @@ async function directoryIdentity(path:string){
 }
 /** Failures of a private save whose effect in the worker is not proved either way. */
 const unprovedSaves=new WeakSet<object>();
+/** Failures to prove the end of a worker that was already asked to end. */
+const unprovedStops=new WeakSet<object>();
 export class GhidraContexts {
   readonly nativeEngine='native-checkout-v1' as const;
   constructor(private readonly workspace: Workspace, private readonly inputs: NativeInputs,
@@ -226,7 +228,10 @@ export class GhidraContexts {
   private async retireWorker(binding:ProcessBinding,reason:'capacity_evicted'|'runtime_changed'|'maintenance'):Promise<boolean>{
     const result=await this.lease(binding,'retire',undefined,reason);
     if(result.state==='locked'||result.state==='absent')return false;
-    if(!await this.awaitExit(binding))fail('busy','A context worker asked to stop has not exited yet; it is retained.');
+    if(!await this.awaitExit(binding)){
+      try{fail('busy','A context worker asked to stop has not exited yet; it is retained.');}
+      catch(error){unprovedStops.add(error as object);throw error;}
+    }
     await this.settleRetired(binding,reason);return true;
   }
   private async launchWorker(root: string, target: ResearchTarget, kind: ProcessBinding['kind'], program: string,
@@ -350,10 +355,14 @@ export class GhidraContexts {
         const token=await this.c.secrets.require(binding.tokenSecret),http=new HttpBridge(binding.endpoint,this.c.fetch,new AbortController().signal,token,60000);
         await this.debuggerHelperRecord({...record,http},'Stop','INSIGHT_DEBUGGER_STOPPED');
       }
-      if(binding.toolProcessId)await terminateProcess(this.c.appArguments.AppDataDirectory,binding.toolProcessId,false,r=>verifyGhidraProcess(r,this.c));
-      else process.kill(binding.pid,'SIGTERM');
-      for(let i=0;i<100&&alive(binding.pid);i++)await delay(50);
-      if(alive(binding.pid))fail('busy','Owned context did not stop; its stage is retained.');
+      // Once it is asked to end, the worker may save changed programs while it shuts down: a stop that is not
+      // proved afterwards says nothing about the saved program.
+      try{
+        if(binding.toolProcessId)await terminateProcess(this.c.appArguments.AppDataDirectory,binding.toolProcessId,false,r=>verifyGhidraProcess(r,this.c));
+        else process.kill(binding.pid,'SIGTERM');
+        for(let i=0;i<100&&alive(binding.pid);i++)await delay(50);
+        if(alive(binding.pid))fail('busy','Owned context did not stop; its stage is retained.');
+      }catch(error){if(error&&typeof error==='object')unprovedStops.add(error);throw error;}
     }
     // Only a worker that is gone needs no release: a failed stop keeps the command's hold, which then ends with it.
     dropWorkerLease(binding.root);
@@ -729,10 +738,13 @@ export class GhidraContexts {
    * While the context is opened and saved (`worker`), the worker may reopen or save the program, so only a refusal
    * that names itself as one settles the request: a busy, blocked or full worker pool. Every other failure there
    * (a lost, failed or unusable reply, a binding that no longer matches) may follow an effect in the worker and
-   * keeps its own outcome. Parking, stopping and the owner and server check write nothing in the program.
+   * keeps its own outcome. Parking, a stop that was refused and the owner and server check write nothing in the
+   * program; a worker that was asked to end and is not proved gone may still save, so that failure keeps its outcome.
    */
   private unsent(phase:'update'|'checkin',error:unknown,worker=false):never{
     if(error instanceof CliError&&error.code==='coordinator.notSent')throw error;
+    // A worker that was asked to end and is not proved gone may still be saving.
+    if(error&&typeof error==='object'&&unprovedStops.has(error))throw error;
     if(worker){
       const refused=error instanceof CliError&&!unprovedSaves.has(error)&&(['coordinator.busy','coordinator.blocked','coordinator.capacity'].includes(error.code)||
         error.code==='coordinator.limit'&&!oversizedReplies.has(error));

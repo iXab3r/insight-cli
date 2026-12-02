@@ -612,8 +612,9 @@ diagnosis and next step, under one rule. While the context is opened and saved, 
 reopen or save the program, so only a refusal that names itself settles the request: a busy,
 blocked or full worker pool. Any other failure there (a lost, failed, unusable or mismatching
 reply, an unacknowledged save) may follow an effect in the worker and keeps its own outcome.
-Parking, stopping, the proof of owner and server and the journal directory write nothing in the
-program, so any failure there is not sent. The same proof precedes a check-in, which is then
+Parking, a stop that was refused, the proof of owner and server and the journal directory write
+nothing in the program, so a failure there is not sent. A worker that was asked to end and is not
+proved gone may still save changed programs on its way out, so that failure keeps its own outcome. The same proof precedes a check-in, which is then
 reported as a check-in that was not sent.
 Known limits of parking, each needing a lost process receipt or a damaged marker: a launch refused
 because this owner still runs a worker in the root releases that context's capacity slot; first-time
