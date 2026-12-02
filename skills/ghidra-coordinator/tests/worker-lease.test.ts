@@ -192,7 +192,7 @@ test('a self-stopped worker whose PID now belongs to another process is gone, no
 test('a worker is parked only after its project lock is proved released on disk',async t=>{
   const f=await recoveryFixture(t),backend=f.backend() as unknown as {park:(record:unknown)=>Promise<boolean>;parkedMarker:(binding:unknown)=>Promise<boolean>;parkWaitMs:number;lease:(...args:unknown[])=>Promise<unknown>};
   backend.parkWaitMs=300;let scripts=0;const actions:string[]=[];
-  const lease=async(_binding:unknown,action:unknown,holder:unknown)=>{actions.push(String(action));if(action==='park')assert.equal(holder,'holder-of-this-command');return {state:action==='park'&&scripts?'locked':'held'};};backend.lease=lease;
+  const lease=async(_binding:unknown,action:unknown,holder:unknown)=>{actions.push(String(action));if(action==='park_held')assert.equal(holder,'holder-of-this-command');return {state:action==='park_held'&&scripts?'locked':'held'};};backend.lease=lease;
   const root=join(f.workspace.directory,'park-root');await mkdir(root,{recursive:true});
   const binding={kind:'context',mode:'headless',leasePort:1,root,pid:process.pid,tokenSecret:'context-'+randomUUID()};
   // Parking belongs to the command's own hold: the worker forgets it when that hold ends.
@@ -206,8 +206,8 @@ test('a worker is parked only after its project lock is proved released on disk'
   // The bridge reports success even when closing failed: a remaining lock is never a parked worker.
   await remove(join(root,'parked.json'));await locks();
   actions.length=0;assert.equal(await park({binding,http:{call:async()=>({success:true})}}),false);assert.equal(await backend.parkedMarker(binding),false);
-  assert.deepEqual(actions,['park','unpark'],'A worker that is not parked after all admits helper scripts again');
-  actions.length=0;assert.equal(await park({binding,http:{call:async()=>{throw Error('close interrupted');}}}),false);assert.deepEqual(actions,['park','unpark']);
+  assert.deepEqual(actions,['park_held','unpark'],'A worker that is not parked after all admits helper scripts again');
+  actions.length=0;assert.equal(await park({binding,http:{call:async()=>{throw Error('close interrupted');}}}),false);assert.deepEqual(actions,['park_held','unpark']);
   // A helper script that a timed-out command abandoned may still use the program: the project is not closed under it.
   scripts=1;
   assert.equal(await park({binding,http:{call:async()=>{calls++;return {};}}}),false);

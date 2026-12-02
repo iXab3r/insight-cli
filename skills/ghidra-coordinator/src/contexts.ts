@@ -167,7 +167,7 @@ export class GhidraContexts {
    * refuses new holders; `locked`: a retirement request was refused because a command holds it; `gone`: the
    * recorded worker no longer exists (including PID reuse); `absent`: a worker without cool-down (GUI or older).
    */
-  private async lease(binding:ProcessBinding,action:'acquire'|'renew'|'release'|'status'|'retire'|'park'|'unpark',holder?:string,reason?:StopReason)
+  private async lease(binding:ProcessBinding,action:'acquire'|'renew'|'release'|'status'|'retire'|'park_held'|'unpark',holder?:string,reason?:StopReason)
     :Promise<{state:'held'|'idle'|'retiring'|'locked'|'gone'|'absent';holders?:number;idleForMs?:number;scripts?:number}>{
     if(!binding.leasePort)return {state:'absent'};
     if(await this.idleExit(binding)&&await this.workerGone(binding))return {state:'gone'};
@@ -304,8 +304,9 @@ export class GhidraContexts {
     const http=new HttpBridge(binding.endpoint,this.c.fetch,this.c.signal,token,undefined,ghidraBudget(this.c.profile.values,'save'));
     if(binding.leasePort){
       // The worker serves only callers whose helper sources are the ones its classes were compiled from.
-      // Unreadable helper sources are an installation fault, never a reason to bypass the worker's admission.
-      http.owned={port:binding.leasePort,helpers:await helperSourcesKey()};
+      // The worker decides admission first and then compares sources. Unreadable sources name no worker's classes:
+      // the worker still admits or refuses, and only then leaves the script to the inline provider.
+      http.owned={port:binding.leasePort,helpers:await helperSourcesKey().catch(()=>'')};
     }
     return http;
   }
@@ -1743,9 +1744,9 @@ public class ${name} extends GhidraScript {
     if(await this.ranAgentCode(binding))return false;
     // A helper script abandoned by a timed-out command may still run on the program: such a worker is stopped instead.
     // The worker refuses while a helper script runs or waits and admits none until this command reopens the project
-    // or its hold ends; a worker without this (or a command without a hold) is stopped instead.
+    // or its hold ends; a worker without this request (an earlier build) or a command without a hold is stopped instead.
     const holder=workerLeaseHolder(binding.root);if(!holder)return false;
-    try{if((await this.lease(binding,'park',holder)).state!=='held')return false;}catch{return false;}
+    try{if((await this.lease(binding,'park_held',holder)).state!=='held')return false;}catch{return false;}
     // A worker that is not parked after all admits helper scripts again (it is stopped by the caller in any case).
     const abandon=async()=>{await this.lease(binding,'unpark').catch(()=>{});return false;};
     try{await record.http.call('/close_project');}catch{return abandon();}

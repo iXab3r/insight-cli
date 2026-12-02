@@ -72,7 +72,7 @@ final class InsightWorkerLease {
         try{q=JsonParser.parseString(new String(exchange.getRequestBody().readNBytes(4096),StandardCharsets.UTF_8)).getAsJsonObject();}
         catch(RuntimeException malformed){exchange.sendResponseHeaders(400,-1);return;}
         String action=q.has("action")?q.get("action").getAsString():"",holder=q.has("holder")?q.get("holder").getAsString():"";
-        if(!action.matches("acquire|renew|release|status|retire|park|unpark")||action.matches("acquire|renew|release|park")&&!holder.matches("[a-f0-9-]{36}")){
+        if(!action.matches("acquire|renew|release|status|retire|park_held|unpark")||action.matches("acquire|renew|release|park_held")&&!holder.matches("[a-f0-9-]{36}")){
           exchange.sendResponseHeaders(400,-1);return;
         }
         int status=200;String state;int held,running;long idleFor;
@@ -83,10 +83,10 @@ final class InsightWorkerLease {
             case "acquire"->{holders.put(holder,t+nanos(HOLD_MS));lastActivity=t;deadline=Math.max(deadline,t+idle);}
             // A heartbeat restores a hold that merely expired (missed renewals), never one released explicitly.
             case "renew"->{if(!released.contains(holder)){holders.put(holder,t+nanos(HOLD_MS));lastActivity=t;deadline=Math.max(deadline,t+idle);}}
-            case "release"->{holders.remove(holder);released.add(holder);if(released.size()>1024)released.remove(released.iterator().next());lastActivity=t;deadline=t+idle;}
+            case "release"->{if(holder.equals(parkedBy))parkedBy=null;holders.remove(holder);released.add(holder);if(released.size()>1024)released.remove(released.iterator().next());lastActivity=t;deadline=t+idle;}
             case "retire"->{if(holders.isEmpty()&&scripts==0)retiring=q.has("reason")&&q.get("reason").getAsString().matches("[a-z_]{1,40}")?q.get("reason").getAsString():"retired";else status=423;}
             // Parking closes the project: refused while a helper script runs or waits, and none is admitted afterwards.
-            case "park"->{if(scripts==0&&holders.containsKey(holder))parkedBy=holder;else status=423;}
+            case "park_held"->{if(scripts==0&&holders.containsKey(holder))parkedBy=holder;else status=423;}
             case "unpark"->parkedBy=null;
             default->{}
           }
@@ -113,6 +113,8 @@ final class InsightWorkerLease {
             long t=now(),gap=t-previous-nanos(TICK_MS);previous=t;
             if(gap>nanos(SUSPEND_GAP_MS)){deadline+=gap;holders.replaceAll((id,expiry)->expiry+gap);}
             holders.values().removeIf(expiry->t-expiry>0);
+            // A park ends with its holder, here and not at the next request: a late heartbeat cannot revive it.
+            if(parkedBy!=null&&!holders.containsKey(parkedBy))parkedBy=null;
             if(retiring==null&&holders.isEmpty()&&scripts==0&&t-deadline>=0)retiring="idle_timeout";
             if(retiring!=null){reason=retiring;break;}
           }
