@@ -379,6 +379,9 @@ test('a park that does not complete stops the worker as parked, and an unstoppab
   backend.nativeOwner=async()=>({root:'root',owner:{},binding:{}});
   backend.lease=async()=>({state:'locked',holders:1});
   await assert.rejects(backend.updateNative(f.scope,'q_'+randomUUID()),(error:unknown)=>(error as {code:string;result:{cause:{code:string}}}).code==='coordinator.notSent'&&(error as {result:{cause:{code:string}}}).result.cause.code==='coordinator.busy');
+  // A retirement request without a usable answer may have been accepted before the answer was lost.
+  backend.lease=async()=>{throw new CliError('Context worker lease is unreachable while its process is alive; it is retained.',{code:'coordinator.busy'});};
+  await assert.rejects(backend.updateNative(f.scope,'q_'+randomUUID()),(error:unknown)=>(error as {code:string;message:string}).code==='coordinator.busy'&&/unreachable/.test((error as Error).message));
   backend.lease=async()=>({state:'idle'});backend.awaitExit=async()=>false;
   await assert.rejects(backend.updateNative(f.scope,'q_'+randomUUID()),(error:unknown)=>(error as {code:string;message:string}).code==='coordinator.busy'&&/has not exited yet/.test((error as Error).message));
 });

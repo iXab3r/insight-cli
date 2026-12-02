@@ -616,7 +616,9 @@ Parking, a stop that was refused, the proof of owner and server and the journal 
 nothing in the program, so a failure there is not sent. A worker that was asked to end and is not
 proved gone may still save changed programs on its way out, so that failure keeps its own outcome. The same proof precedes a check-in, which is then
 reported as a check-in that was not sent.
-Known limits of parking, each needing a lost process receipt or a damaged marker: a launch refused
+Known limits of parking, each needing a lost process receipt, a damaged marker or a full disk: a
+failure to record the stop intent before any signal is sent keeps the request's own outcome although
+the worker was not asked to end; a launch refused
 because this owner still runs a worker in the root releases that context's capacity slot; first-time
 capacity inventory verifies a live marked worker of an ended owner as an ordinary one and can fail
 an unrelated launch until that worker exits.

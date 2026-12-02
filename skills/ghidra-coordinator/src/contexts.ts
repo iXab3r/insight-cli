@@ -226,7 +226,8 @@ export class GhidraContexts {
   }
   /** Ask an unheld leased worker to stop now and settle it; false when a command holds it. */
   private async retireWorker(binding:ProcessBinding,reason:'capacity_evicted'|'runtime_changed'|'maintenance'):Promise<boolean>{
-    const result=await this.lease(binding,'retire',undefined,reason);
+    // The worker accepts a retirement before it answers: a request without a usable answer may have been accepted.
+    const result=await this.lease(binding,'retire',undefined,reason).catch(error=>{if(error&&typeof error==='object')unprovedStops.add(error);throw error;});
     if(result.state==='locked'||result.state==='absent')return false;
     if(!await this.awaitExit(binding)){
       try{fail('busy','A context worker asked to stop has not exited yet; it is retained.');}
