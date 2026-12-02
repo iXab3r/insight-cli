@@ -81,13 +81,16 @@ A cancellation (or an unusable native service) can stop a merge or refresh befor
 Update or check-in ever left the CLI. That is provable, so it is not an unknown outcome: the request
 ends as failed with `reason: not_sent`, a prepared publication intent is withdrawn (stored as a
 refused publication), the lane stays open and local work remains pending. The original
-`--request-id` then keeps reporting that terminal refusal (`coordinator.conflict`); run the merge or
-refresh again with a new request ID. A cancellation after a native step was sent keeps the
+`--request-id` then keeps reporting that terminal refusal (`coordinator.conflict`) with its `phase`,
+`cause` and memory diagnosis (a suggested next command is given only in the first response); run the
+merge or refresh again with a new request ID. The same applies when the context could not be
+prepared or its server could not be reached before the step was dispatched. A request whose own
+reply was lost (for example the private save before an Update) keeps its own unresolved outcome. A cancellation after a native step was sent keeps the
 unknown-outcome rules below.
 
 A native helper can also end before its step reached the server, most often because the machine
 ran out of memory (many concurrent sessions or JVMs). The helper writes its operation journal
-before every server call, so a helper that ended without an answer (exit, timeout, cancellation or
+before its Update or check-in call (it may already have read from the server), so a helper that ended without an answer (exit, timeout, cancellation or
 memory exhaustion) is reported as not sent (with `memory: exhausted`, `reason: out_of_memory`, the
 concrete JVM cause such as a too-small paging file in `memoryCause` and the message, and the
 original error as `cause`) when that journal is absent from the journal directory the coordinator

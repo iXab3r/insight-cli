@@ -121,7 +121,13 @@ function pageResult(value: unknown, key: string, limit: number, offset: number) 
 /** A native step the coordinator proves was never sent (only Update/check-in report this). */
 const notSent=(error:unknown)=>error instanceof CliError&&error.code==='coordinator.notSent';
 /** A not-sent request keeps its memory diagnosis in its saved result, not only in the first response. */
-const memoryOf=(error:unknown)=>{const result=object(error instanceof CliError?error.result??{}:{});return result.memory==='exhausted'?{memory:'exhausted',memoryCause:result.memoryCause}:{};};
+export const memoryOf=(error:unknown)=>{
+  // A recorded not-sent refusal keeps what its replay needs: the phase, the cause and the memory diagnosis.
+  const result=object(error instanceof CliError?error.result??{}:{}),cause=result.cause&&typeof result.cause==='object'&&!Array.isArray(result.cause)?object(result.cause):{};
+  return {...(result.phase==='update'||result.phase==='checkin'?{phase:result.phase}:{}),
+    ...(typeof cause.code==='string'&&typeof cause.message==='string'?{cause:{code:cause.code,message:cause.message.slice(0,1000)}}:{}),
+    ...(result.memory==='exhausted'?{memory:'exhausted',memoryCause:result.memoryCause}:{})};
+};
 /** One ordered working context per tuple, shared by every transport through the Factory owner. */
 export class Research {
   constructor(readonly workspace: Workspace, private readonly backend: ()=>Promise<ResearchBackend>,

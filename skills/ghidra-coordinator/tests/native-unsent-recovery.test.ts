@@ -167,6 +167,13 @@ test('a live "not sent" names its memory cause and says the context stays usable
     e.result.memoryCause==='The paging file is too small'&&/stays usable.*paging file is too small/.test(e.message));
 });
 
+test('a recorded not-sent refusal keeps its phase, cause and memory diagnosis for replay',async()=>{
+  const {memoryOf}=await import('../src/research.js');
+  const refusal=new CliError('Native update was not sent.',{code:'coordinator.notSent',result:{phase:'update',cause:{code:'coordinator.blocked',message:'The shared server is not reachable.',private:'dropped'},memory:'exhausted',memoryCause:'The paging file is too small',other:'dropped'}});
+  assert.deepEqual(memoryOf(refusal),{phase:'update',cause:{code:'coordinator.blocked',message:'The shared server is not reachable.'},memory:'exhausted',memoryCause:'The paging file is too small'});
+  assert.deepEqual(memoryOf(new CliError('Not sent.',{code:'coordinator.notSent',result:{phase:'other',cause:'text'}})),{});assert.deepEqual(memoryOf(new Error('plain')),{});
+});
+
 test('a new session of a target held by an unresolved publication is told so, without a dead-end suggestion',async t=>{
   const f=await unsentFixture(t,'intent'),w=f.workspace,backend=f.backend();
   await assert.rejects(new Research(w,async()=>backend).open(f.scope.target,'new',{autoAnalyze:false}),(e:any)=>{

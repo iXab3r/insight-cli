@@ -488,7 +488,8 @@ export class GhidraContexts {
     return {root,owner,binding};
   }
   private async nativeOperation(checkout:NativeCheckout,operation:string,parameters:Record<string,unknown>={}){
-    const {root,owner,binding}=await this.nativeOwner(checkout);
+    // The owner and server binding are proved here, before dispatch: an unreachable server sends no Update or check-in.
+    const {root,owner,binding}=await this.nativeOwner(checkout).catch(error=>operation==='update'||operation==='checkin'?this.unsent(operation,error):Promise.reject(error));
     return this.server().nativeCheckout(binding,{root,owner,operation,fileId:checkout.fileId,checkoutId:checkout.checkoutId,...parameters});
   }
   private async shared(target: ResearchTarget, binding: ServerBinding): Promise<Running> {
@@ -697,14 +698,13 @@ export class GhidraContexts {
     return this.workspace.saveContext(scope,context.generation,{state:'stopped',nativeCheckout:checkout,baseRevision:checkout.baseVersion,baseSnapshot:shared.snapshot,workingSnapshot:snapshot});
   }
   async updateNative(scope:Scope,request:string){
-    // No Update has been sent until the native call below. A failure before it leaves the request not sent, never an
-    // unknown outcome without a journal; only a private save keeps its own outcome, because a lost save reply is an
-    // unresolved effect on the context itself.
-    let context:GhidraContext,record:Running;
-    try{await this.open(scope,request);context=this.workspace.context(scope);record=await this.selected(scope);}
-    catch(error){return this.unsent('update',error);}
-    await this.capture(record);
+    // No Update has been sent until the native call below. A definite failure before it leaves the request not sent,
+    // never an unknown outcome without a journal. A request whose own reply was lost (for example the private save)
+    // keeps its outcome: that is an unresolved effect on the context itself.
+    let context:GhidraContext;
     try{
+      await this.open(scope,request);context=this.workspace.context(scope);
+      const record=await this.selected(scope);await this.capture(record);
       // Park the warm worker instead of stopping its JVM; without a proved project release, stop it as before.
       // After the marker the project may be closed, so the worker cannot prove its open project any more: it is
       // stopped the way a parked worker is.
@@ -713,8 +713,6 @@ export class GhidraContexts {
       }
     }catch(error){return this.unsent('update',error);}
     const checkout=context.nativeCheckout!;
-    // The owner and server binding are proved before dispatch; an unreachable server sends nothing.
-    try{await this.nativeOwner(checkout);}catch(error){return this.unsent('update',error);}
     const value=await this.notSent('update',checkout,request,()=>this.nativeOperation(checkout,'update',{request}));
     return this.applyNativeUpdate(scope,request,value,checkout.baseVersion);
   }
@@ -724,11 +722,12 @@ export class GhidraContexts {
    * cancellation) may have had an effect in the worker and keeps its own outcome.
    */
   private unsent(phase:'update'|'checkin',error:unknown):never{
-    if(error instanceof CliError&&['coordinator.timeout','coordinator.transport','coordinator.cancelled','coordinator.notSent'].includes(error.code))throw error;
+    // A reply that was lost or unusable says nothing about what the worker did.
+    if(error instanceof CliError&&['coordinator.timeout','coordinator.transport','coordinator.cancelled','coordinator.malformed','coordinator.limit','coordinator.notSent'].includes(error.code))throw error;
     const system=(error as NodeJS.ErrnoException)?.code,result=error instanceof CliError?object(error.result??{}):{};
     const cause=error instanceof CliError?{code:error.code,message:error.message}:
-      {code:'coordinator.binding',message:'Context files could not be used'+(typeof system==='string'&&/^E[A-Z0-9]{2,24}$/.test(system)?' ('+system+')':'')+'.'};
-    throw new CliError('Native '+phase+' was not sent: its context could not be prepared. '+cause.message+' No Update or check-in was sent; run the operation again with a new request ID.',
+      {code:'coordinator.launch',message:'Its preparation failed'+(typeof system==='string'&&/^E[A-Z0-9]{2,24}$/.test(system)?' ('+system+')':'')+'.'};
+    throw new CliError('Native '+phase+' was not sent. '+cause.message+(phase==='update'?' No Update or check-in was sent':' The check-in was not sent')+'; run the operation again with a new request ID.',
       {code:'coordinator.notSent',...(error instanceof CliError&&error.next?{next:error.next}:{}),
         result:{phase,cause,...(result.memory==='exhausted'?{memory:'exhausted',reason:'out_of_memory',memoryCause:result.memoryCause}:{})}});
   }

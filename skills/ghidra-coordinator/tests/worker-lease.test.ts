@@ -318,7 +318,7 @@ test('a park that does not complete stops the worker as parked, and an unstoppab
     stopParked:async()=>{calls.push('stopParked');if(!stoppable)throw Object.assign(new Error('A parked context worker is still held by a command; retry after it ends.'),{code:'coordinator.busy'});},
     stopRecord:async()=>{calls.push('stopRecord');},
     notSent:async(_phase:unknown,_checkout:unknown,_request:unknown,action:()=>Promise<unknown>)=>action(),
-    nativeOwner:async()=>({root:'root',owner:{},binding:{}}),nativeOperation:async()=>{calls.push('update');return {};},applyNativeUpdate:async()=>'applied',
+    nativeOwner:async()=>({root:'root',owner:{},binding:{}}),server:()=>({nativeCheckout:async()=>{calls.push('update');return {};}}),applyNativeUpdate:async()=>'applied',
   });
   assert.equal(await backend.updateNative(f.scope,'q_'+randomUUID()),'applied');assert.deepEqual(calls,['stopParked','update']);
   calls.length=0;marked=false;assert.equal(await backend.updateNative(f.scope,'q_'+randomUUID()),'applied');assert.deepEqual(calls,['stopRecord','update']);
@@ -345,5 +345,10 @@ test('a park that does not complete stops the worker as parked, and an unstoppab
   await assert.rejects(backend.updateNative(f.scope,'q_'+randomUUID()),(error:unknown)=>(error as {code:string}).code==='coordinator.cancelled');
   backend.open=async()=>{throw Object.assign(new Error('ENOENT: private path'),{code:'ENOENT'});};
   await assert.rejects(backend.updateNative(f.scope,'q_'+randomUUID()),(error:unknown)=>{
-    const e=error as {code:string;message:string;result:{cause:{code:string;message:string}}};return e.code==='coordinator.notSent'&&e.result.cause.code==='coordinator.binding'&&/ENOENT/.test(e.result.cause.message)&&!/private path/.test(e.message);});
+    const e=error as {code:string;message:string;result:{cause:{code:string;message:string}}};return e.code==='coordinator.notSent'&&e.result.cause.code==='coordinator.launch'&&/ENOENT/.test(e.result.cause.message)&&!/private path/.test(e.message);});
+  // A save that was confirmed followed by a definite refusal of its inspection is not sent; an unusable reply is not definite.
+  backend.open=async()=>context;backend.capture=async()=>{throw new CliError('The context worker refused the helper script before running it; run the command again.',{code:'coordinator.busy'});};
+  await assert.rejects(backend.updateNative(f.scope,'q_'+randomUUID()),(error:unknown)=>(error as {code:string;result:{cause:{code:string}}}).code==='coordinator.notSent'&&(error as {result:{cause:{code:string}}}).result.cause.code==='coordinator.busy');
+  backend.capture=async()=>{throw new CliError('Ghidra bridge returned an empty body.',{code:'coordinator.malformed'});};
+  await assert.rejects(backend.updateNative(f.scope,'q_'+randomUUID()),(error:unknown)=>(error as {code:string}).code==='coordinator.malformed');
 });

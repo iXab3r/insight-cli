@@ -609,8 +609,9 @@ Until then the marker says only that a close may be under way: such a worker is 
 reopened, because that close may still complete, and it stays marked until it is stopped. A failure
 before the native Update is dispatched (opening the context, parking or stopping its worker, an
 unreachable server, the journal directory) reports the Update as not sent with its cause, memory
-diagnosis and next step. A request whose own reply was lost keeps its outcome instead, and so does
-the private save: a lost save reply is an unresolved effect on the context itself.
+diagnosis and next step. A request whose own reply was lost or unusable keeps its outcome instead (for
+example the private save): that is an unresolved effect on the context itself. The same proof of
+owner and server precedes a check-in, which is then reported as a check-in that was not sent.
 Known limits of parking, each needing a lost process receipt or a damaged marker: a launch refused
 because this owner still runs a worker in the root releases that context's capacity slot; first-time
 capacity inventory verifies a live marked worker of an ended owner as an ordinary one and can fail
