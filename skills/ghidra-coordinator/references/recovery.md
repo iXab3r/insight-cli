@@ -75,6 +75,16 @@ edits stay private. A revision change or live checkout blocks adoption. Only an 
 absent path permits a separately journaled preparation under the current verified runtime,
 using the original lock and conditional creation. An unknown publication still freezes recovery.
 
+## Merge or refresh that was never sent
+
+A cancellation (or an unusable native service) can stop a merge or refresh before its native
+Update or check-in ever left the CLI. That is provable, so it is not an unknown outcome: the request
+ends as failed with `reason: not_sent`, a prepared publication intent is withdrawn (stored as a
+refused publication), the lane stays open and local work remains pending. The original
+`--request-id` then keeps reporting that terminal refusal (`coordinator.conflict`); run the merge or
+refresh again with a new request ID. A cancellation after a native step was sent keeps the
+unknown-outcome rules below.
+
 ## Interrupted save or close
 
 After restoring profile storage, inspect the selected session and target with

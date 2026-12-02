@@ -14,6 +14,8 @@ interface Pending {id:string;resolve:(value:Record<string,unknown>)=>void;reject
 const maximumPerKey=2,lineLimit=1024*1024,stderrLimit=65536,failureLimit=3,disabledMs=300000;
 /** A request that was never written to a service; it may run elsewhere without any outcome ambiguity. */
 class NotSent extends Error {}
+/** A start that failed; its process (possibly with an unproved exit) stays tracked until its exit is proved. */
+class StartFailed extends Error {service?:Service;}
 const failure=(message:string,code:string,result?:unknown)=>new CliError(message,{code,...(result?{result}:{})});
 
 /**
@@ -35,7 +37,8 @@ class Service {
       {cwd:launch.root,env:launch.environment,windowsHide:true,stdio:['pipe','pipe','pipe']});
     const secrets=Object.entries(launch.environment).filter(([name,value])=>/TOKEN|PASSWORD|SECRET|KEY/i.test(name)&&value&&value.length>=4).map(([,value])=>value!);
     const service=new Service(role,key,child,launch,secrets);
-    try{await service.ready(readyMs);return service;}catch(error){await service.terminate();throw error;}
+    try{await service.ready(readyMs);return service;}
+    catch(error){await service.terminate();throw Object.assign(new StartFailed(error instanceof Error?error.message:'Native service start failed.'),{service,cause:error});}
   }
   private redact(text:string){for(const secret of this.secrets)text=text.split(secret).join('[redacted]');return text;}
   private ready(readyMs:number){
@@ -76,6 +79,8 @@ class Service {
       if(text)await writeFile(join(dirname(waiter.requestFile),'service-stderr.log'),text.slice(-stderrLimit),{mode:0o600});
     }catch{/* Diagnostics never change an outcome. */}
   }
+  /** The process has exited by now (a termination once reported unverified may have completed since). */
+  exitedNow(){return this.child.exitCode!==null||this.child.signalCode!==null;}
   /** Terminate with escalation; the result says whether the exit was proved. */
   terminate():Promise<'exited'|'unverified'>{
     this.dead=true;
@@ -173,7 +178,8 @@ export class NativeServices {
         const service=await start;this.failures=0;
         if(this.closed){void service.terminate();return;}
         current.push(service);return service;
-      }catch{
+      }catch(error){
+        if(error instanceof StartFailed&&error.service)this.retired.add(error.service);
         // Repeated start failures leave one-shot helpers in charge for a while, never for the owner's lifetime.
         if(++this.failures>=failureLimit){this.disabledUntil=Date.now()+disabledMs;this.failures=0;}
         return;
@@ -193,7 +199,7 @@ export class NativeServices {
       // Concurrent picks may have moved it meanwhile; never remove by a missing index.
       const index=pool.indexOf(service);if(index>=0)pool.splice(index,1);this.retired.add(service);
     }
-    for(const service of [...this.retired])if(service.busy===0&&await service.terminate()==='exited')this.retired.delete(service);
+    for(const service of [...this.retired])if(service.busy===0&&(await service.terminate()==='exited'||service.exitedNow()))this.retired.delete(service);
     // Recount after the awaits: anything busy, starting, or with an unproved exit keeps the profile busy.
     return [...this.starting.values()].every(list=>list.length===0)&&[...this.pools.values()].every(pool=>pool.length===0)&&this.retired.size===0;
   }

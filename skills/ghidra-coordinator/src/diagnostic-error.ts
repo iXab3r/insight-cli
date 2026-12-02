@@ -17,7 +17,7 @@ const errorCodes=new Set([
  'coordinator.limit','coordinator.schema','coordinator.binding','coordinator.unknown','coordinator.blocked',
  'coordinator.busy','coordinator.conflict','coordinator.launch','coordinator.capacity','coordinator.invalid',
  'coordinator.migration','coordinator.configuration','coordinator.notFound','permission.denied','usage',
- 'tool.timeout','tool.cancelled','tool.output.limit','tool.exit.code','tool.launch',
+ 'tool.timeout','tool.cancelled','tool.output.limit','tool.exit.code','tool.launch','tool.notSent','coordinator.notSent','tool.termination.unverified',
 ]);
 function field(value:unknown,key:string):unknown {
  try{return value&&typeof value==='object'?(value as Record<string,unknown>)[key]:undefined;}catch{return undefined;}

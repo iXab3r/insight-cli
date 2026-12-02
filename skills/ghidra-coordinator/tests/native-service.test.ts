@@ -134,12 +134,13 @@ test('start failures leave one-shot helpers in charge only after repeated failur
 
 test('maintenance and new requests racing never drop a running service from tracking',async t=>{
   const f=await fixture(t);
-  await f.services.call('publisher','k',f.launch(),await f.request({result:{}}),5000,signal);
-  const busy=f.services.call('publisher','k',f.launch(),await f.request({name:'long',delay:60000,result:{}}),120000,signal);busy.catch(()=>{});
-  await f.until('long');
-  const [idle]=await Promise.all([f.services.stopIdle(),f.services.call('publisher','k',f.launch(),await f.request({result:{}}),5000,signal)]);
-  assert.equal(idle,false,'A busy service keeps the profile busy');
-  await f.services.stop();
+  // Two idle services (the old code dropped the busy one when a racing request took the second).
+  await Promise.all([1,2].map(async n=>f.services.call('publisher','k',f.launch(),await f.request({name:'warm'+n,delay:500,result:{}}),10000,signal)));
+  const racing=f.services.call('publisher','k',f.launch(),await f.request({name:'racing',delay:3000,result:{}}),20000,signal);racing.catch(()=>{});
+  const idle=await f.services.stopIdle();
+  assert.equal(idle,false,'A racing request keeps the profile busy');
+  await f.services.stop();await racing.catch(()=>{});
   const pids=(await readFile(f.received,'utf8')).split('\n').filter(line=>line.startsWith('pid:')).map(line=>Number(line.slice(4)));
+  assert.ok(pids.length>=2);
   for(const pid of pids)assert.throws(()=>process.kill(pid,0),(error:NodeJS.ErrnoException)=>error.code==='ESRCH','Service '+pid+' outlived its pool');
 });

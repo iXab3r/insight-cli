@@ -99,3 +99,20 @@ test('a check-in that provably never reached a service publishes nothing and lea
   assert.equal(workspace.activePublication(scope.target),undefined,'No retained publication freezes the lane');
   unsent=false;assert.equal((await f.json(app,['ghidra','merge',...selectors]) as {state:string}).state,'merged');
 });
+
+test('a cancelled one-shot helper is "not sent" only when its process provably never started',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'insight-not-spawned-'));t.after(()=>rm(root,{recursive:true,force:true}));
+  const {CliError}=await import('@eyeauras/cli-factory');
+  await mkdir(join(root,'runtime','processes'),{recursive:true});
+  const server=new GhidraServer(root,{} as never,{appArguments:{AppDataDirectory:root}} as never) as unknown as {neverSpawned:(error:unknown)=>Promise<boolean>};
+  const cancelled=(id:string)=>new CliError('Tool execution failed.',{code:'tool.cancelled',result:{process:id}});
+  const record=async(id:string,value:Record<string,unknown>)=>writeFile(join(root,'runtime','processes',id+'.json'),JSON.stringify(value));
+  const [absent,reserved,spawned,started]=[randomUUID(),randomUUID(),randomUUID(),randomUUID()];
+  await record(reserved,{phase:'reserved',state:'failed'});await record(spawned,{phase:'launch_failed',state:'failed'});await record(started,{phase:'direct_child_only',pid:42});
+  assert.equal(await server.neverSpawned(cancelled(absent)),true);
+  assert.equal(await server.neverSpawned(cancelled(reserved)),true);
+  assert.equal(await server.neverSpawned(cancelled(spawned)),false,'A launch that may have spawned keeps its cancellation');
+  assert.equal(await server.neverSpawned(cancelled(started)),false);
+  assert.equal(await server.neverSpawned(Object.assign(new Error('aborted'),{name:'AbortError'})),true);
+  assert.equal(await server.neverSpawned(new CliError('Timed out.',{code:'tool.timeout',result:{process:absent}})),false);
+});

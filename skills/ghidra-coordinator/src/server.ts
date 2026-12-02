@@ -85,10 +85,25 @@ export class GhidraServer {
   private async runHelper(label: string, main: string, args: string[], environment: Record<string,string>, input: string|undefined, acceptedCodes: number[], timeoutMilliseconds: number): Promise<Record<string,unknown>> {
     const root = join(this.root(), 'calls', label + '-' + randomUUID()); await mkdir(root, {recursive:true,mode:0o700});
     const classes = await nativeHelpers(this.directory,this.inputs,this.c);
-    const output=await runTool(this.c,{tool:'ghidra',role:label,installation:this.inputs.fingerprint,executable:this.inputs.java,arguments:['-Djava.awt.headless=true','-Dghidra.home='+this.inputs.ghidraHome,
-      ...nativeJvmDirectories(root),...nativeExtensionArguments(this.inputs),'-cp',classes+delimiter+this.inputs.classpath,main,...args],cwd:root,environment, input,acceptedCodes,timeoutMs:timeoutMilliseconds,maxOutputBytes:1024*1024});
+    if(this.c.signal.aborted)throw new CliError('Native operation was cancelled before it was sent.',{code:'tool.notSent'});
+    let output:Awaited<ReturnType<typeof runTool>>;
+    try{output=await runTool(this.c,{tool:'ghidra',role:label,installation:this.inputs.fingerprint,executable:this.inputs.java,arguments:['-Djava.awt.headless=true','-Dghidra.home='+this.inputs.ghidraHome,
+      ...nativeJvmDirectories(root),...nativeExtensionArguments(this.inputs),'-cp',classes+delimiter+this.inputs.classpath,main,...args],cwd:root,environment, input,acceptedCodes,timeoutMs:timeoutMilliseconds,maxOutputBytes:1024*1024});}
+    catch(error){if(await this.neverSpawned(error))throw new CliError('Native operation was cancelled before it was sent.',{code:'tool.notSent'});throw error;}
     let result;try{result=object(parseDomainJson(output.stdout));}catch{fail('malformed','Native server operation returned malformed content.');}
     return interpret(result);
+  }
+  /**
+   * A cancelled one-shot helper whose process provably never started: no supervisor record at all, or a record
+   * without a PID that never left its pre-spawn phases. Anything else may have run and keeps its cancellation.
+   */
+  private async neverSpawned(error:unknown){
+    if(!(error instanceof CliError))return (error as {name?:string})?.name==='AbortError';
+    if(error.code!=='tool.cancelled')return false;
+    const id=object(error.result??{}).process;if(typeof id!=='string'||!/^[a-f0-9-]{36}$/.test(id))return false;
+    try{const record=object(JSON.parse(await readFile(join(this.c.appArguments.AppDataDirectory,'runtime','processes',id+'.json'),'utf8')));
+      return record.pid===undefined&&['reserved','preflight_failed','spawn_failed'].includes(String(record.phase));}
+    catch(failure){return (failure as NodeJS.ErrnoException).code==='ENOENT';}
   }
   /**
    * Hot native operations run in a long-lived service of the same trusted helper code with the role's own
