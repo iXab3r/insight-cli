@@ -72,6 +72,11 @@ async function port() {
 }
 
 /** Isolated native contexts. This layer has no agent-facing instance/worker selector. */
+/** Device and file identity of a real directory (not a link), or undefined when it cannot be proved. */
+async function directoryIdentity(path:string){
+  try{const value=await lstat(path,{bigint:true});return value.isDirectory()&&!value.isSymbolicLink()&&value.ino!==0n?value.dev+':'+value.ino:undefined;}
+  catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return undefined;throw error;}
+}
 export class GhidraContexts {
   readonly nativeEngine='native-checkout-v1' as const;
   constructor(private readonly workspace: Workspace, private readonly inputs: NativeInputs,
@@ -1703,23 +1708,29 @@ public class ${name} extends GhidraScript {
    * binding, unknown), so a check that held the lane is never turned into a reopened one.
    */
   private async notSent<T>(phase:'update'|'checkin',checkout:NativeCheckout,request:string,action:()=>Promise<T>):Promise<T>{
+    // The journal directory is created and identified before dispatch: absence of the journal is evidence only in that
+    // same directory. A moved or replaced checkout or directory proves nothing.
+    const directory=join(checkout.root,'operations');await mkdir(directory,{recursive:true});const before=await directoryIdentity(directory);
     try{return await action();}
     catch(error){
       if(!(error instanceof CliError))throw error;
       const memory=object(error.result??{}).memory==='exhausted';
       const ended=memory||error.code==='coordinator.malformed'||error.code.startsWith('tool.')&&error.code!=='tool.termination.unverified';
-      if(error.code==='tool.notSent'||ended&&await this.journalAbsent(checkout,request,phase))
+      if(error.code==='tool.notSent'||ended&&before!==undefined&&await this.journalAbsent(directory,before,request,phase))
         fail('notSent','Native '+phase+' was not sent; nothing changed on the server and this context stays usable.'+(memory?' '+error.message:'')+
           ' This request is settled as not sent; run the operation again with a new request ID'+(memory?' once memory is available.':'.'),
           {phase,cause:{code:error.code,message:error.message},...(memory?{memory:'exhausted',reason:'out_of_memory',memoryCause:object(error.result).memoryCause}:{})});
       throw error;
     }
   }
-  /** The operation journal is absent and no writer that could still create it exists (checked in that order). */
-  private async journalAbsent(checkout:NativeCheckout,request:string,phase:'update'|'checkin'){
-    if(!/^q_[a-f0-9-]{36}$/.test(request)||!await this.server().nativeWritersSettled())return false;
-    try{await lstat(join(checkout.root,'operations',request+'-'+phase+'.json'));return false;}
-    catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return true;throw error;}
+  /**
+   * No writer that could still create the journal exists, the journal directory is still the one identified before
+   * dispatch, and the journal is absent from it (checked in that order).
+   */
+  private async journalAbsent(directory:string,before:string,request:string,phase:'update'|'checkin'){
+    if(!/^q_[a-f0-9-]{36}$/.test(request)||!await this.server().nativeWritersSettled()||await directoryIdentity(directory)!==before)return false;
+    try{await lstat(join(directory,request+'-'+phase+'.json'));return false;}
+    catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return await directoryIdentity(directory)===before;throw error;}
   }
   /** How long a parked project may take to release Ghidra's lock files. */
   private parkWaitMs=10000;

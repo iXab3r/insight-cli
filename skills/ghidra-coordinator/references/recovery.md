@@ -90,7 +90,9 @@ ran out of memory (many concurrent sessions or JVMs). The helper writes its oper
 before every server call, so a helper that ended without an answer (exit, timeout, cancellation or
 memory exhaustion) is reported as not sent (with `memory: exhausted`, `reason: out_of_memory`, the
 concrete JVM cause such as a too-small paging file in `memoryCause` and the message, and the
-original error as `cause`) when that journal is absent and no helper or publisher service that could still write it
+original error as `cause`) when that journal is absent from the journal directory the coordinator
+created and identified before dispatch (a moved or replaced checkout or directory proves nothing)
+and no helper or publisher service that could still write it
 remains: each has proved its exit, or is a publisher service the current owner still tracks as
 serving. A helper that answered keeps its own outcome (refusal, migration, binding or unknown), and
 a helper whose termination could not be proved keeps the outcome unknown. These proofs assume the
@@ -103,7 +105,8 @@ and an Update that ran can leave the checkout unchanged (no incoming change, or 
 stays unknown until its own journal, or for a check-in server history and independent readback,
 establish the result; `insight-cli ghidra open --target <target> --session <session>` reconciles it.
 
-Every refusal caused by an unresolved outcome (`coordinator.blocked`) names the reconciling
+Every refusal of a research or lifecycle command caused by an unresolved outcome
+(`coordinator.blocked`) names the reconciling
 command in its message and in `next.reconcile`, lists the owning context's unresolved requests
 (ID, caller request ID, operation, state) and, when another session's publication holds the lane,
 that publication. If a proof is missing, the lane stays frozen as described below; once the cause
@@ -114,8 +117,10 @@ A context-local outcome leaves the target free: research continues in a new sess
 unresolved publication or shared model holds the whole target (`targetHeld: true`, no
 `continueElsewhere`): a new session of it waits as well, other targets are unaffected. When the
 reconciling open cannot prove an outcome yet, it says so and when to run it again; replay an
-original request ID or inspect `sessions status` to see how a reconciled request ended. A request
-settled as not sent is terminal: run the operation again with a new request ID. A merge or refresh
+original request ID to see how a reconciled request ended (`sessions status` lists only requests
+that are still unresolved, so keep that ID). An open that failed while setting up (before any
+reconciliation) is a plain failure; its replay reports that failure without running setup again.
+A request settled as not sent is terminal: run the operation again with a new request ID. A merge or refresh
 recorded as unknown keeps its error code and adds the same guidance to its message and result.
 Commands in guidance name the profile (`--profile <name>`); machine-readable follow-ups (`next`)
 always address the context that owns the outcome, never the refused one. `ghidra abandon` applies

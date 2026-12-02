@@ -77,6 +77,12 @@ test('a failed live check-in is "not sent" only when its journal is absent, no w
   await assert.rejects(notSent('update',f.checkout,f.q.id,()=>Promise.reject(oom)),(e:any)=>e.code==='coordinator.notSent'&&e.result.phase==='update');
   await writeFile(join(f.checkout.root,'operations',f.q.id+'-update.json'),'{}');
   await assert.rejects(notSent('update',f.checkout,f.q.id,()=>Promise.reject(oom)),(e:any)=>e.code==='tool.exit.code');
+  // A journal directory moved aside (with the intent in it) proves nothing: only the directory identified before
+  // dispatch counts.
+  const {rename:move}=await import('node:fs/promises');const operations=join(f.checkout.root,'operations');
+  thrown=oom;f.server.nativeCheckout=async()=>{await writeFile(f.path,JSON.stringify(f.intent));await move(operations,operations+'-moved');throw thrown;};
+  await assert.rejects(backend.publishNative(publication),(e:any)=>e.code==='tool.exit.code','A moved journal directory keeps the outcome unknown');
+  await move(operations+'-moved',operations);await rm(f.path);f.server.nativeCheckout=async()=>{throw thrown;};
   thrown=oom;await writeFile(f.path,JSON.stringify(f.intent));
   await assert.rejects(backend.publishNative(publication),(e:any)=>e.code==='tool.exit.code','A written intent keeps the outcome unknown');
 });
@@ -197,6 +203,12 @@ test('a setup failure of the open is not presented as an unproved outcome',async
   const backend=f.backend();Object.assign(backend,{open:async()=>f.workspace.context(f.scope)});
   await assert.rejects(new Research(f.workspace,async()=>backend).open(f.scope.target,f.scope.session,{autoAnalyze:false},'setup-open'),
     (e:any)=>e.code==='coordinator.configuration'&&/failed before any work: Ghidra runtime is not configured\. Open again with a new request ID/.test(e.message));
+  // A plain setup error (for example a missing runtime path) is recorded the same way and replays before setup runs.
+  const raw=new Research(f.workspace,async()=>{throw Object.assign(new Error('ENOENT: no such file or directory'),{code:'ENOENT'});});
+  await assert.rejects(raw.open(f.scope.target,f.scope.session,{autoAnalyze:false},'raw-setup'),(e:any)=>e.code==='coordinator.launch'&&/could not set up its runtime/.test(e.message));
+  let setups=0;const later=new Research(f.workspace,async()=>{setups++;throw new CliError('Different later failure.',{code:'coordinator.binding'});});
+  await assert.rejects(later.open(f.scope.target,f.scope.session,{autoAnalyze:false},'raw-setup'),(e:any)=>e.code==='coordinator.launch'&&/failed before any work: Ghidra open could not set up its runtime/.test(e.message));
+  assert.equal(setups,0,'The replay runs no new setup');
 });
 
 test('guidance never points into the refusal it explains: held targets, busy servers and abandon',async t=>{

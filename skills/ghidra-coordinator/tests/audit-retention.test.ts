@@ -40,8 +40,9 @@ test('writer admission follows the order of live waiters and ignores abandoned m
  assert.deepEqual((await list(directory)).sort(),['activity.sqlite',older].sort());
  // Markers of dead processes and markers older than any admission wait never block and are removed.
  // A marker past its own deadline is abandoned even when its PID is alive (for example, reused).
- const dead=marker(Date.now()-50,Date.now()+10000,2147483646,'1'),abandoned=marker(Date.now()-5000,Date.now()-2000,process.pid,'2');
+ const dead=marker(Date.now()-50,Date.now()+120000,2147483646,'1'),abandoned=marker(Date.now()-5000,Date.now()-2000,process.pid,'2');
  await rm(join(directory,older));await write(join(directory,dead),'');await write(join(directory,abandoned),'');
+ // The dead marker's own deadline lies beyond the bound, so only a working liveness check admits in time.
  // A long admission window makes "blocked" unmistakable: honouring either marker would wait a minute, so the bound
  // below is far above any scheduling delay of a loaded machine and the check never depends on its speed.
  const patient=new AuditStore(directory,undefined,{admissionMs:60000});

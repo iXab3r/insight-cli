@@ -186,12 +186,18 @@ export class Research {
       const guidance=reconciling?unresolvedGuidance(this.workspace,{session:reserved.context.session,target}):undefined;
       // An outcome owned by another session sends the agent to that owner, never back into this same refusal.
       const owner=guidance?.owner??(detail&&detail.owner&&typeof detail.owner==='object'?detail.owner as Scope:undefined),follow=owner?ownerNext({owner}):next;
-      return new CliError((error instanceof CliError?error.message:'Ghidra open did not complete; the context is retained for reconciliation.')+(guidance?' '+unresolvedAdvice(guidance,true):''),{
-        code:error instanceof CliError?error.code:'coordinator.unknown',result:{...retained(state),...(detail?{detail}:{}),...(guidance?{guidance}:{})},
+      // A plain error outside reconciliation is a setup failure (for example a missing runtime path), not an outcome.
+      const plain=reconciling?'Ghidra open did not complete; the context is retained for reconciliation.':'Ghidra open could not set up its runtime: '+(error instanceof Error?error.message:String(error));
+      return new CliError((error instanceof CliError?error.message:plain)+(guidance?' '+unresolvedAdvice(guidance,true):''),{
+        code:error instanceof CliError?error.code:reconciling?'coordinator.unknown':'coordinator.launch',result:{...retained(state),...(detail?{detail}:{}),...(guidance?{guidance}:{})},
         next:error instanceof CliError&&error.code==='coordinator.migration'?[['ghidra','migrate','--target',target,'--dry-run'],['ghidra','migrate','--target',target],...follow]:follow});
     };
     return this.ordered(reserved.context,async()=>{
       if(this.workspace.request(reserved.request.id).state==='applied')return opened(this.workspace.request(reserved.request.id).result);
+      // A replayed open that failed at setup reports that recorded failure before any new setup runs.
+      const prior=this.workspace.request(reserved.request.id),setup=object(object(prior.result??{}).setupFailure??{});
+      if(reserved.replay&&prior.state==='failed'&&typeof setup.code==='string')
+        throw new CliError(`This open failed before any work: ${String(setup.message)} Open again with a new request ID.`,{code:setup.code,result:retained('failed'),next});
       let backend:ResearchBackend,reconciling=false;
       try{
         backend=await this.backend();
@@ -202,19 +208,15 @@ export class Research {
         if(held||this.workspace.unresolved(selected).length){reconciling=true;await this.sharedOrder(target,()=>this.reconcile(selected,backend,true));}
       }
       catch(error){
-        const request=this.workspace.request(reserved.request.id);
+        const request=this.workspace.request(reserved.request.id),failure=openingFailure(error,'failed',reconciling);
         // A setup failure (before any reconciliation) is a plain failure of this request: its replay reports it as such.
-        if(request.state==='accepted')this.workspace.recordRequest(request.id,'failed',{...retained('blocked'),
-          ...(!reconciling&&error instanceof CliError?{setupFailure:{code:error.code,message:error.message}}:{})});
         // Recovery guidance applies only when an unresolved outcome prompted reconciliation, not to a setup failure.
+        if(request.state==='accepted')this.workspace.recordRequest(request.id,'failed',{...retained('blocked'),...(!reconciling?{setupFailure:{code:failure.code,message:failure.message}}:{})});
         throw openingFailure(error,this.workspace.request(request.id).state,reconciling);
       }
       const request=this.workspace.request(reserved.request.id);
       if(request.state==='applied')return opened(request.result);
       if(reserved.replay&&request.state!=='accepted'){
-        const setup=object(object(request.result??{}).setupFailure??{});
-        if(request.state==='failed'&&typeof setup.code==='string')
-          throw new CliError(`This open failed before any work: ${String(setup.message)} Open again with a new request ID.`,{code:setup.code,result:retained('failed'),next});
         const guidance=unresolvedGuidance(this.workspace,reserved.context);
         throw new CliError('This open retains an unproved outcome; inspect the retained context before continuing.',{code:'coordinator.unknown',result:retained(request.state),next:guidance.targetHeld?ownerNext(guidance):next});
       }
@@ -425,7 +427,7 @@ export class Research {
         if(!previous?.conflict)fail('conflict','Explicit resolution requires an existing field conflict.');
         if(!backend.latest||!backend.fields)fail('configuration','Resolution requires verified shared-state inspection.');
         if(this.workspace.activePublication(selected.target)||this.workspace.model(selected.target).state==='unknown')
-          fail('blocked','Shared publication outcome must be reconciled before resolving a field.');
+          failUnresolved(this.workspace,selected,'Shared publication outcome must be reconciled before resolving a field.');
         const shared=await backend.latest(selected.target);this.workspace.observeShared(selected.target,shared.revision,shared.snapshot);
         const current=(await backend.fields(shared.snapshot,[previous]))[fieldKey(previous)];
         if(!current||!current.exists)fail('conflict','The shared field dependency disappeared; transfer work onto a current context.');

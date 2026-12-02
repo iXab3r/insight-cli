@@ -2,6 +2,7 @@ import {command,Permission,CliError,type CommandContext,type CommandDefinition} 
 import {Research,scope,type ResearchBackend} from './research.js';
 import {Workspace,legacyDiscardOperation,missingDiscardOperation,type NativeCheckout,type Scope,type DebuggerState} from './workspace.js';
 import {id,fail,object,digest} from './model.js';
+import {failUnresolved} from './unresolved-guidance.js';
 import {selectedOptions} from './arguments.js';
 import type {Artifact} from './artifacts.js';
 import {mkdir} from 'node:fs/promises';
@@ -114,8 +115,8 @@ export class Lifecycle {
       if(!['accepted','running'].includes(request.state))fail('unknown','Legacy discard did not complete; repeat it with a new request.',request.result);
       const current=this.workspace.context(selected);
       if(current.nativeCheckout)fail('unsupported','This context uses a native checkout; use ghidra changes discard.');
-      if(this.workspace.activePublication(selected.target))fail('blocked','Publication must be reconciled before discarding detached work.');
-      if(this.workspace.model(selected.target).state!=='ready')fail('blocked','Initial publication of this model must be reconciled before discarding detached work.');
+      if(this.workspace.activePublication(selected.target))failUnresolved(this.workspace,selected,'Publication must be reconciled before discarding detached work.');
+      if(this.workspace.model(selected.target).state!=='ready')failUnresolved(this.workspace,selected,'Initial publication of this model must be reconciled before discarding detached work.');
       if(current.debugger?.connected)fail('busy','Close the live debugger context before discarding it.');
       const backend=await this.backend();
       if(!backend.detachedStopped||!await backend.detachedStopped(selected))fail('busy','The detached worker must be stopped before its work is discarded.');
@@ -139,8 +140,8 @@ export class Lifecycle {
       const current=this.workspace.context(selected),backend=await this.backend();
       let checkout:NativeCheckout;
       try {
-        if(this.workspace.activePublication(selected.target))fail('blocked','Publication must be reconciled before discarding a missing checkout.');
-        if(this.workspace.model(selected.target).state!=='ready')fail('blocked','Initial publication of this model must be reconciled before discarding a missing checkout.');
+        if(this.workspace.activePublication(selected.target))failUnresolved(this.workspace,selected,'Publication must be reconciled before discarding a missing checkout.');
+        if(this.workspace.model(selected.target).state!=='ready')failUnresolved(this.workspace,selected,'Initial publication of this model must be reconciled before discarding a missing checkout.');
         if(current.debugger?.connected)fail('busy','Close the live debugger context before discarding it.');
         if(this.workspace.checkoutReferenced(current))fail('blocked','An unresolved operation in another context references this checkout.');
         if(!backend.missingCheckout||!backend.abandonMissing)fail('unsupported','The selected backend cannot give up a missing native checkout.');
