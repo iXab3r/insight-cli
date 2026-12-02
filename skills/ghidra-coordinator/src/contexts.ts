@@ -232,7 +232,10 @@ export class GhidraContexts {
     if((await nativeInputs(this.c.profile.values,this.workspace.directory,this.c)).fingerprint!==this.inputs.fingerprint)
       fail('binding','Native runtime inputs changed while this owner runs; stop the CLI owner (ipc-server stop) and repeat the command. Workers of the previous runtime stop when their contexts are next used.');
     // A launch follows the proved end of the root's previous worker: its marker, readable or not, names nothing now.
-    await rm(join(root,'parked.json'),{force:true}).catch(()=>{});
+    // A worker this owner still runs here, or a marker that cannot be cleared, would make the new worker ambiguous.
+    const previous=this.running.get(root);
+    if(previous&&alive(previous.binding.pid)&&!(previous.child&&(previous.child.exitCode!==null||previous.child.signalCode!==null)))fail('busy','This checkout still has a running worker; it is retained.');
+    await rm(join(root,'parked.json'),{recursive:true,force:true}).catch(()=>{fail('binding','The parking marker of the previous worker in this checkout cannot be cleared; remove parked.json from the context directory.');});
     const endpointPort=await port(),tokenSecret='context-'+randomUUID(),token=randomBytes(32).toString('hex');
     // Headless context workers outlive their Factory owner and cool down after the configured idle time.
     const lease=kind==='context'&&mode==='headless'?{leasePort:await port(),idleMs:this.idleMs()}:undefined;
@@ -694,20 +697,22 @@ export class GhidraContexts {
     return this.workspace.saveContext(scope,context.generation,{state:'stopped',nativeCheckout:checkout,baseRevision:checkout.baseVersion,baseSnapshot:shared.snapshot,workingSnapshot:snapshot});
   }
   async updateNative(scope:Scope,request:string){
-    await this.open(scope,request);let context=this.workspace.context(scope);
-    const record=await this.selected(scope);await this.capture(record);
-    // Park the warm worker instead of stopping its JVM; without a proved project release, stop it as before.
-    // No Update has been sent yet: whatever fails while the worker is parked or stopped leaves the request not sent,
-    // never an unknown outcome without a journal.
+    // No Update has been sent yet: whatever fails while the context is opened, saved, parked or stopped leaves the
+    // request not sent, never an unknown outcome without a journal.
+    let context:GhidraContext;
     try{
+      await this.open(scope,request);context=this.workspace.context(scope);
+      const record=await this.selected(scope);await this.capture(record);
+      // Park the warm worker instead of stopping its JVM; without a proved project release, stop it as before.
       // After the marker the project may be closed, so the worker cannot prove its open project any more: it is
       // stopped the way a parked worker is.
       if(!await this.park(record).catch(()=>false)){
         if(await this.parkedMarker(record.binding))await this.stopParked(record.binding);else await this.stopRecord(record,true,true,'view_replaced');
       }
     }catch(error){
-      fail('notSent','Native update was not sent: the context worker could not be parked or stopped. No Update or check-in was sent; run the operation again with a new request ID.',
-        {phase:'update',cause:error instanceof CliError?{code:error.code,message:error.message}:{code:'coordinator.busy',message:'The context worker could not be stopped.'}});
+      const cause=error instanceof CliError?{code:error.code,message:error.message}:{code:'coordinator.busy',message:'The context worker could not be prepared.'};
+      fail('notSent','Native update was not sent: its context could not be prepared ('+cause.message+') No Update or check-in was sent; run the operation again with a new request ID.',
+        {phase:'update',cause,...(error instanceof CliError&&error.result&&typeof error.result==='object'?{preparation:error.result}:{})});
     }
     const checkout=context.nativeCheckout!;
     const value=await this.notSent('update',checkout,request,()=>this.nativeOperation(checkout,'update',{request}));
@@ -1522,7 +1527,8 @@ public class ${name} extends GhidraScript {
     if(!binding)return true;
     // A marked worker's work is saved; recovery may stop it (only when no command holds it).
     // A marked worker that cannot be stopped is not closed; `selected` refuses it as a live one as well.
-    if(alive(binding.pid)&&await this.parkedMarker(binding)){try{await this.stopParked(binding);}catch{return false;}}
+    // A PID alive again after this worker's proved end belongs to another process: its leftover marker means nothing.
+    if(!await this.workerEnded(binding)&&await this.parkedMarker(binding)){try{await this.stopParked(binding);}catch{return false;}}
     await this.workerReceipt(binding,context.id,{...context,...scope});const root=await realpath(binding.root);
     if(!ownedDirectory(root,this.directory(),[binding.kind,binding.context??binding.target,basename(root)])||binding.context!==context.id||binding.target!==scope.target||
       stable(JSON.parse(await readFile(join(root,'process.json'),'utf8')))!==stable(binding))fail('binding','Closed context receipt changed.');
@@ -1783,6 +1789,8 @@ public class ${name} extends GhidraScript {
   }
   /** This worker's marker: `closed` once its project lock was proved released, `closing` while a close may be under way. */
   private async parkedState(binding:ProcessBinding):Promise<'closed'|'closing'|undefined>{
+    // Only a leased headless worker is ever parked; a GUI or unleased worker is never stopped for a marker.
+    if(binding.kind!=='context'||binding.mode!=='headless'||!binding.leasePort)return;
     // This never fails and decides one way when in doubt. A worker is unmarked only when the file is absent or
     // names another worker; an unreadable or damaged file may be this worker's own pending close, so the worker
     // counts as closing and is stopped. A new worker's launch clears whatever its predecessor left.
@@ -1791,7 +1799,7 @@ public class ${name} extends GhidraScript {
     catch(error){return (error as NodeJS.ErrnoException).code==='ENOENT'?undefined:'closing';}
     let value:Record<string,unknown>;
     try{value=object(JSON.parse(text));}catch{return 'closing';}
-    if(!Number.isSafeInteger(value.pid)||typeof value.tokenSecret!=='string')return 'closing';
+    if(!Number.isSafeInteger(value.pid)||Number(value.pid)<1||typeof value.tokenSecret!=='string'||!/^context-[a-f0-9-]{36}$/.test(value.tokenSecret))return 'closing';
     if(value.pid!==binding.pid||value.tokenSecret!==binding.tokenSecret)return;
     // Only this explicit record proves the close. Earlier markers (schema 1) were written by some builds before the
     // close was sent, so they prove nothing and their worker is stopped.

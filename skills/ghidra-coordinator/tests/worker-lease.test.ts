@@ -285,12 +285,15 @@ test('a worker whose close was never proved is stopped, not reopened, and stays 
   }
   // A damaged marker may be this worker's own pending close: it counts as closing, never as absent or as another worker's.
   const state=(backend as unknown as {parkedState:(binding:unknown)=>Promise<string|undefined>}).parkedState.bind(backend);
-  for(const damaged of ['{','{}',JSON.stringify({schema:2,closed:true,pid:process.pid}),JSON.stringify({schema:2,closed:true,pid:'x',tokenSecret:binding.tokenSecret})]){
+  for(const damaged of ['{','{}',JSON.stringify({schema:2,closed:true,pid:process.pid}),JSON.stringify({schema:2,closed:true,pid:'x',tokenSecret:binding.tokenSecret}),
+    JSON.stringify({schema:2,closed:true,pid:process.pid,tokenSecret:''}),JSON.stringify({schema:2,closed:true,pid:0,tokenSecret:binding.tokenSecret}),JSON.stringify({schema:2,closed:true,pid:-1,tokenSecret:binding.tokenSecret})]){
     await writeFile(marker,damaged);assert.equal(await state(binding),'closing');
     await assert.rejects(backend.resumeParked(f.scope),(error:unknown)=>(error as {code:string}).code==='coordinator.busy');assert.equal(paths.some(path=>path.startsWith('/open')),false);
   }
   // A well-formed marker of another worker is not this worker's; a proved close is recognised.
-  await writeFile(marker,JSON.stringify({schema:2,closed:true,pid:process.pid,tokenSecret:'context-other'}));assert.equal(await state(binding),undefined);
+  await writeFile(marker,JSON.stringify({schema:2,closed:true,pid:process.pid,tokenSecret:'context-'+randomUUID()}));assert.equal(await state(binding),undefined);
+  // A GUI or unleased worker is never parked, so no marker, readable or not, makes it a worker to stop.
+  await writeFile(marker,'{');for(const never of [{mode:'gui'},{leasePort:undefined},{kind:'shared'}])assert.equal(await state({...binding,...never}),undefined);
   await writeFile(marker,JSON.stringify({schema:2,closed:true,pid:process.pid,tokenSecret:binding.tokenSecret}));assert.equal(await state(binding),'closed');
   // Nothing runs in a marked worker until it is reopened or stopped.
   await assert.rejects((backend as unknown as {selected:(scope:unknown)=>Promise<unknown>}).selected(f.scope),(error:unknown)=>(error as {code:string}).code==='coordinator.busy');
