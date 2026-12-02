@@ -232,6 +232,8 @@ test('a parked worker reopens its project at the new base and serves again',asyn
       path==='/get_program_options'?{options:[{name:'Executable SHA256',value:target.binarySha256}]}:{success:true};
     return Response.json(reply);
   });
+  // A cached record from the (cancelled) command must not be reused for the reopen.
+  (backend as unknown as {running:Map<string,unknown>}).running.set(binding.root,{binding,http:{call:async()=>{throw Error('cancelled command bridge');}}});
   await backend.resumeParked(f.scope);
   assert.deepEqual(paths.filter(p=>p.startsWith('/open')),['/open_project','/open_program']);
   const current=JSON.parse(await readFile(join(w.directory,'ghidra-native','context',context.id,'current.json'),'utf8'));

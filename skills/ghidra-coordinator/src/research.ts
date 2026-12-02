@@ -117,6 +117,8 @@ function pageResult(value: unknown, key: string, limit: number, offset: number) 
   return {result,items:result[key] as unknown[],total:Number(result.total)};
 }
 
+/** A native step the coordinator proves was never sent (only Update/check-in report this). */
+const notSent=(error:unknown)=>error instanceof CliError&&error.code==='coordinator.notSent';
 /** One ordered working context per tuple, shared by every transport through the Factory owner. */
 export class Research {
   constructor(readonly workspace: Workspace, private readonly backend: ()=>Promise<ResearchBackend>,
@@ -676,6 +678,13 @@ export class Research {
         await backend.dropNative(selected);return result;
       }catch(error){
         const state=this.workspace.request(request.id).state;
+        // A native Update or check-in that provably never left this process: nothing was published.
+        if(notSent(error)&&state!=='applied'&&state!=='failed'){
+          const result={...selected,state:'not_published',applied:0,reason:'not_sent',engine:'ghidra-native'};
+          if(publication&&['preparing','commit_intent'].includes(this.workspace.publication(publication.id).state))this.workspace.rejectPublication(publication.id,result);
+          else this.workspace.recordRequest(request.id,'failed',result);
+          throw error;
+        }
         if(state!=='applied'&&state!=='failed'){
           // Proved empty-disposal retention already committed its terminal request atomically above.
           // An uncertain release or any publication still follows the unknown-outcome path below.
@@ -709,7 +718,11 @@ export class Research {
         const result={...selected,state:'updated',engine:'ghidra-native',sharedRevision:revision(update.revision),receivedChanges:update.receivedChanges,
           preservedLocalChanges:count(context),nativeMergeInvocations:update.nativeMergeInvocations,conflicts:[]};
         this.workspace.completeSavedRequest(selected,request.id,context.generation,{},result);return result;
-      }catch(error){if(!['applied','failed'].includes(this.workspace.request(request.id).state))this.workspace.recordRequest(request.id,'unknown',{...selected,state:'unknown',engine:'ghidra-native'});throw error;}
+      }catch(error){
+        if(!['applied','failed'].includes(this.workspace.request(request.id).state))
+          this.workspace.recordRequest(request.id,notSent(error)?'failed':'unknown',notSent(error)?{...selected,state:'not_updated',receivedChanges:0,reason:'not_sent',engine:'ghidra-native'}:{...selected,state:'unknown',engine:'ghidra-native'});
+        throw error;
+      }
     })));
   }
   async mutate(selected:Scope,operation:string,parameters:Record<string,unknown>,

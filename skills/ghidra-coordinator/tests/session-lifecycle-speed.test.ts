@@ -82,3 +82,20 @@ test('closing a context whose worker already stopped does not relaunch it',async
   assert.equal((await f.json(app,['ghidra','close',...selectors,'--request-id','close-stopped']) as {state:string}).state,'closed');
   assert.equal(opens,before,'No relaunch to close a stopped worker');assert.equal(closes,1);
 });
+
+test('a check-in that provably never reached a service publishes nothing and leaves the lane open',async t=>{
+  const {createCliFixture}=await import('@eyeauras/cli-factory/testing'),{createInsightCli}=await import('../src/cli.js'),{CliError}=await import('@eyeauras/cli-factory');
+  const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']}]});
+  let workspace!:Workspace,unsent=true;
+  const app=f.createApplication(runtime=>createInsightCli({runtime,backend:w=>{workspace=w;
+    const backend=new SessionBackend(w),publish=backend.publishNative!.bind(backend);
+    Object.assign(backend,{publishNative:async(publication:never)=>{if(unsent)throw new CliError('Native checkin was not sent; nothing changed on the server.',{code:'coordinator.notSent'});return publish(publication);}});
+    return backend;}}));
+  const input=join(f.root,'unsent.exe');await writeFile(input,'owned unsent fixture');
+  const scope=await f.json(app,['ghidra','open',input,'--session','new']) as {session:string;target:string},selectors=['--session',scope.session,'--target',scope.target];
+  await f.json(app,['ghidra','comments','set',...selectors,'--address','1000','--kind','eol','--text','pending']);
+  assert.notEqual((await f.run(app,['ghidra','merge',...selectors,'--request-id','unsent-merge','--json'])).exitCode,0);
+  assert.equal(workspace.scopedRequest(scope,'unsent-merge')!.state,'failed','Not an unknown outcome');
+  assert.equal(workspace.activePublication(scope.target),undefined,'No retained publication freezes the lane');
+  unsent=false;assert.equal((await f.json(app,['ghidra','merge',...selectors]) as {state:string}).state,'merged');
+});

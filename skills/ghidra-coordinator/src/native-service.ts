@@ -131,8 +131,6 @@ class Service {
   }
   /** Retire after the queued requests finish (credential key replaced). */
   drain(){if(this.busy===0)void this.terminate();else this.draining=true;}
-  /** Stop now when idle and prove the exit; a busy or unproved service reports false and keeps running. */
-  async stopWhenIdle():Promise<boolean>{if(this.busy>0)return false;return await this.terminate()==='exited';}
 }
 
 /**
@@ -143,6 +141,8 @@ export class NativeServices {
   private readonly pools=new Map<string,Service[]>();
   private readonly starting=new Map<string,Promise<Service>[]>();
   private closed=false;private failures=0;private disabledUntil=0;
+  /** Services out of rotation (dead, draining) whose exit is not proved yet; still tracked until it is. */
+  private readonly retired=new Set<Service>();
   constructor(private readonly options:ServiceOptions={}){}
   async call(role:ServiceRole,key:string,launch:()=>Promise<ServiceLaunch>,requestFile:string,timeoutMs:number,signal:AbortSignal):Promise<Record<string,unknown>|undefined>{
     // Services of a previous credential key drain and stop; they never take requests of another key.
@@ -153,7 +153,8 @@ export class NativeServices {
       try{return await timed('native.service',role,()=>service.call(requestFile,timeoutMs,signal,this.options.queueMs??5000));}
       catch(error){
         if(!(error instanceof NotSent))throw error;
-        if(error.message==='cancelled')throw failure('Native operation was cancelled before it was sent.','tool.cancelled');
+        // Distinct from a cancelled dispatched request: this one provably never reached a service.
+        if(error.message==='cancelled')throw failure('Native operation was cancelled before it was sent.','tool.notSent');
         // Both services stayed busy: run it in parallel as a one-shot helper, as before services existed.
         if(error.message==='queue')return;
       }
@@ -161,7 +162,7 @@ export class NativeServices {
   }
   private async pick(role:ServiceRole,key:string,launch:()=>Promise<ServiceLaunch>):Promise<Service|undefined>{
     const name=role+':'+key;let pool=this.pools.get(name);if(!pool){pool=[];this.pools.set(name,pool);}
-    for(let index=pool.length-1;index>=0;index--)if(pool[index]!.dead||pool[index]!.draining)pool.splice(index,1);
+    for(let index=pool.length-1;index>=0;index--)if(pool[index]!.dead||pool[index]!.draining){this.retired.add(pool[index]!);pool.splice(index,1);}
     const idle=pool.find(service=>service.busy===0);if(idle)return idle;
     const starting=this.starting.get(name)??[];this.starting.set(name,starting);
     if(pool.length+starting.length<maximumPerKey){
@@ -188,17 +189,18 @@ export class NativeServices {
    * Busy services are left untouched (no draining), so a refused maintenance attempt costs nothing later.
    */
   async stopIdle():Promise<boolean>{
-    let idle=[...this.starting.values()].every(list=>list.length===0);
-    for(const pool of this.pools.values())for(const service of [...pool]){
-      if(service.dead&&!service.busy){pool.splice(pool.indexOf(service),1);continue;}
-      if(await service.stopWhenIdle())pool.splice(pool.indexOf(service),1);else idle=false;
+    for(const pool of this.pools.values())for(const service of [...pool])if(service.busy===0){
+      // Concurrent picks may have moved it meanwhile; never remove by a missing index.
+      const index=pool.indexOf(service);if(index>=0)pool.splice(index,1);this.retired.add(service);
     }
-    return idle;
+    for(const service of [...this.retired])if(service.busy===0&&await service.terminate()==='exited')this.retired.delete(service);
+    // Recount after the awaits: anything busy, starting, or with an unproved exit keeps the profile busy.
+    return [...this.starting.values()].every(list=>list.length===0)&&[...this.pools.values()].every(pool=>pool.length===0)&&this.retired.size===0;
   }
   /** Close for good: no further requests are accepted and every service terminates. */
   async stop(){
     this.closed=true;
-    const all=[...this.pools.values()].flat();this.pools.clear();
+    const all=[...this.pools.values()].flat().concat([...this.retired]);this.pools.clear();this.retired.clear();
     for(const start of [...this.starting.values()].flat())try{all.push(await start);}catch{/* Never started. */}
     this.starting.clear();
     await Promise.all(all.map(service=>service.terminate()));

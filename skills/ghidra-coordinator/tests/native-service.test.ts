@@ -13,7 +13,7 @@ import {NativeServices,type ServiceLaunch} from '../src/native-service.js';
  */
 const fake=`const fs=require('node:fs');const mode=process.argv[1];
 if(mode==='fail'){console.log(JSON.stringify({state:'failed'}));process.exit(1);}
-console.log(JSON.stringify({state:'ready',pid:process.pid}));let buffer='',chain=Promise.resolve();
+console.log(JSON.stringify({state:'ready',pid:process.pid}));fs.appendFileSync(process.env.RECEIVED,'pid:'+process.pid+'\\n');let buffer='',chain=Promise.resolve();
 process.stdin.on('data',chunk=>{buffer+=chunk;let index;while((index=buffer.indexOf('\\n'))>=0){const line=buffer.slice(0,index);buffer=buffer.slice(index+1);
   const q=JSON.parse(line),r=JSON.parse(fs.readFileSync(q.request,'utf8'));fs.appendFileSync(process.env.RECEIVED,r.name+'\\n');
   chain=chain.then(()=>new Promise(ok=>setTimeout(()=>{
@@ -106,7 +106,7 @@ test('cancellation is "not sent" while queued and a termination after dispatch',
   const slow=[1,2].map(async n=>f.services.call('publisher','k',f.launch(),await f.request({name:'hold'+n,delay:2000,result:{}}),20000,signal));
   await f.until('hold1');await f.until('hold2');
   const waiting=f.services.call('publisher','k',f.launch(),await f.request({name:'queued',result:{}}),20000,queued.signal);
-  queued.abort();await assert.rejects(waiting,(error:{code?:string})=>error.code==='tool.cancelled');
+  queued.abort();await assert.rejects(waiting,(error:{code?:string})=>error.code==='tool.notSent');
   await Promise.all(slow);
   const running=f.services.call('publisher','k',f.launch(),await f.request({name:'running',delay:60000,result:{}}),60000,inflight.signal);
   await f.until('running');inflight.abort();await assert.rejects(running,(error:{code?:string})=>error.code==='tool.cancelled');
@@ -130,4 +130,16 @@ test('start failures leave one-shot helpers in charge only after repeated failur
   const before=f.launches.length;assert.equal(await disabled.call('publisher','k',f.launch(),await f.request({result:{}}),5000,signal),undefined);
   assert.equal(f.launches.length,before,'Disabled for a while after repeated failures');
   await disabled.stop();
+});
+
+test('maintenance and new requests racing never drop a running service from tracking',async t=>{
+  const f=await fixture(t);
+  await f.services.call('publisher','k',f.launch(),await f.request({result:{}}),5000,signal);
+  const busy=f.services.call('publisher','k',f.launch(),await f.request({name:'long',delay:60000,result:{}}),120000,signal);busy.catch(()=>{});
+  await f.until('long');
+  const [idle]=await Promise.all([f.services.stopIdle(),f.services.call('publisher','k',f.launch(),await f.request({result:{}}),5000,signal)]);
+  assert.equal(idle,false,'A busy service keeps the profile busy');
+  await f.services.stop();
+  const pids=(await readFile(f.received,'utf8')).split('\n').filter(line=>line.startsWith('pid:')).map(line=>Number(line.slice(4)));
+  for(const pid of pids)assert.throws(()=>process.kill(pid,0),(error:NodeJS.ErrnoException)=>error.code==='ESRCH','Service '+pid+' outlived its pool');
 });

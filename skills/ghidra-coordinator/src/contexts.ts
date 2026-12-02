@@ -9,7 +9,7 @@ import {launchProcess,terminateProcess,processStatus} from './tool-runtime/super
 import {runTool} from './tool-runtime/run.js';
 import {verifyGhidraProcess} from './ghidra-processes.js';
 import {processIdentity} from './tool-runtime/identity.js';
-import type { CommandContext } from '@eyeauras/cli-factory';
+import { CliError, type CommandContext } from '@eyeauras/cli-factory';
 import {runtimeProcesses} from './runtime-manager.js';
 import { type ChildProcess } from 'node:child_process';
 import { randomUUID, randomBytes } from 'node:crypto';
@@ -679,7 +679,7 @@ export class GhidraContexts {
     // Park the warm worker instead of stopping its JVM; without a proved project release, stop it as before.
     if(!await this.park(record))await this.stopRecord(record,true,true,'view_replaced');
     const checkout=context.nativeCheckout!;
-    const value=await this.nativeOperation(checkout,'update',{request});
+    const value=await this.notSent('update',()=>this.nativeOperation(checkout,'update',{request}));
     return this.applyNativeUpdate(scope,request,value,checkout.baseVersion);
   }
   private async applyNativeUpdate(scope:Scope,request:string,value:Record<string,unknown>,previousBase:number){
@@ -721,7 +721,7 @@ export class GhidraContexts {
     if(!checkout||checkout.state!=='active')fail('binding','Native publication has no active checkout.');
     const saved=object(JSON.parse(await readFile(await this.workspace.artifacts.verify(publication.snapshot),'utf8')));
     if(saved.engine!==this.nativeEngine||saved.source!=='checkout'||object(saved.checkout).root!==checkout.root||saved.fileId!==checkout.fileId)fail('binding','Publication differs from its prepared native project.');
-    const value=await this.nativeOperation(checkout,'checkin',{request:publication.id,fingerprint:text(saved.fingerprint),expectedVersion:publication.expectedRevision});
+    const value=await this.notSent('checkin',()=>this.nativeOperation(checkout,'checkin',{request:publication.id,fingerprint:text(saved.fingerprint),expectedVersion:publication.expectedRevision}));
     if(value.state==='conflict')return {state:'conflict' as const,applied:0 as const,conflict:String(value.conflict)};
     if(value.state!=='checked_in'||value.baseVersion!==publication.expectedRevision+1)fail('unknown','Native check-in outcome requires independent reconciliation; the project is retained.');
     const verified=await this.recover(publication);
@@ -1691,6 +1691,11 @@ public class ${name} extends GhidraScript {
    * closes its project and the release of Ghidra's project lock is proved on disk before anything else opens it.
    * The bridge reports success even when closing fails, so its answer alone is never the proof.
    */
+  /** A native operation that provably never reached a service is reported as not sent for that phase only. */
+  private async notSent<T>(phase:'update'|'checkin',action:()=>Promise<T>):Promise<T>{
+    try{return await action();}
+    catch(error){if(error instanceof CliError&&error.code==='tool.notSent')fail('notSent','Native '+phase+' was not sent; nothing changed on the server.',{phase});throw error;}
+  }
   /** How long a parked project may take to release Ghidra's lock files. */
   private parkWaitMs=10000;
   private async park(record:Running):Promise<boolean>{return timed('worker.park','close_project',()=>this.parkWorker(record));}
@@ -1741,7 +1746,8 @@ public class ${name} extends GhidraScript {
     const resumable=alive(binding.pid)&&checkout?.state==='active'&&checkout.root===binding.root&&!this.workspace.unresolved(scope).length&&!context.debugger?.connected;
     if(!resumable){await this.stopParked(binding);return;}
     const target=this.workspace.target(scope.target),token=await this.c.secrets.require(binding.tokenSecret);
-    const record:Running=this.running.get(binding.root)??{binding,http:new HttpBridge(binding.endpoint,this.c.fetch,this.c.signal,token,undefined,ghidraBudget(this.c.profile.values,'save'))};
+    // Always a fresh bridge on this (uncancelled) fork's signal; a cached record may carry the command's own.
+    const record:Running={...(this.running.get(binding.root)??{}),binding,http:new HttpBridge(binding.endpoint,this.c.fetch,this.c.signal,token,undefined,ghidraBudget(this.c.profile.values,'save'))};
     try{
       const project=object(await record.http.call('/open_project',{path:join(binding.root,'view.gpr')}));
       if(project.success===false)fail('launch','Native working project could not be reopened.');
