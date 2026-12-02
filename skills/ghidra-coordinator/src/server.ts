@@ -46,7 +46,7 @@ export async function retireReusedServer(directory:string,control:string,local:L
 function operationLabel(value:unknown){return typeof value==='string'&&/^[a-z][a-z-]{0,39}$/.test(value)?value:'other';}
 /** Shared interpretation of one native helper result, from a one-shot helper or a service. */
 /** JVM and native allocation failures: launch-time heap reservation, Java heap, native threads and commit limits. */
-const outOfMemoryText=/OutOfMemoryError|Could not reserve enough space|insufficient memory for the Java Runtime|Native memory allocation \(m?malloc\) failed|unable to create (new )?native thread/i;
+const outOfMemoryText=/OutOfMemoryError|Could not reserve enough space|insufficient memory for the Java Runtime|Native memory allocation \((m?malloc|mmap)\) failed|unable to create (new )?native thread/i;
 /** Roles of the processes that can write native checkout journals: the one-shot helper and the publisher service. */
 const nativeWriterRoles=['native-checkout','native-publisher'];
 function interpret(result:Record<string,unknown>){

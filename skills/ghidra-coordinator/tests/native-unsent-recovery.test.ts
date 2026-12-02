@@ -141,6 +141,7 @@ test('helper memory exhaustion is reported as such and keeps its failure code',a
   assert.equal(((await classify(new CliError('Tool execution did not complete successfully: exit_code.',{code:'tool.exit.code',result:{diagnostics,stderr:'java.lang.OutOfMemoryError: unable to create native thread'}}))).result as any).memory,'exhausted');
   const earlier=new CliError('Tool execution did not complete successfully: timeout.',{code:'tool.timeout',result:{diagnostics,stderr:''}});assert.equal(await classify(earlier),earlier);
   const errno=new CliError('Cannot allocate memory',{code:'tool.launch',result:{stderr:'spawn ENOMEM: Cannot allocate memory'}});assert.equal(await classify(errno),errno);
+  assert.equal(((await classify(new CliError('x',{code:'tool.exit.code',result:{stderr:'# Native memory allocation (mmap) failed to map 1048576 bytes'}}))).result as any).memory,'exhausted');
   const other=new CliError('Timed out.',{code:'tool.timeout',result:{stderr:'ordinary failure'}});assert.equal(await classify(other),other);
   const unsent=new CliError('Not sent.',{code:'tool.notSent',result:{stderr:'OutOfMemoryError'}});assert.equal(await classify(unsent),unsent);
 });
