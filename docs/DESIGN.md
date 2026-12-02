@@ -87,7 +87,14 @@ hold whose owner died expires after three minutes. Without holds the worker reti
 `contextIdleMinutes` (default 15) have passed since the last release. Retirement and every lease
 request are serialized in the worker: once retiring it refuses all requests, writes
 `idle-exit.json` and exits, so no command is admitted to a retiring worker. A host suspend shifts
-the deadlines instead of retiring. An explicit `retire` succeeds only without holds; it frees
+the deadlines instead of retiring. A leased worker also runs this package's fixed helper scripts in-process on the same listener
+(`/insight/script`, same bearer token). Their classes are already compiled into the worker's helper
+directory, so a save receipt, a native query or a documentation edit does not compile its source
+again for every call. Only the listed helper names, loaded from that helper directory, run there,
+for an already open program and for a caller whose package has the helper sources the worker was
+started with. Anything else is refused before it runs (409) and the coordinator uses the pinned
+inline provider as before; GUI and unleased workers always use that provider. A lost reply is
+never retried, because the script may have run. An explicit `retire` succeeds only without holds; it frees
 capacity for another context (`capacity_evicted`, the worker idle for longest) and stops workers
 of a previous runtime (`runtime_changed`). The coordinator turns each self-stop into an ordinary
 stop receipt and releases the worker credential. Factory owner disposal detaches opened leased

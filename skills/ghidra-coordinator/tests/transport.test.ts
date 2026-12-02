@@ -74,3 +74,37 @@ test('a real loopback socket reset is identified and does not dispatch a mutatio
   const e=error as any;assert.equal(e.code,'coordinator.transport');assert.equal(e.result.transport.phase,'fetch');assert.equal(e.result.transport.port,port);assert.ok(e.result.transport.causeCodes.some((code:string)=>['UND_ERR_SOCKET','ECONNRESET'].includes(code)));return true;
  });assert.equal(schemaRequests,1);assert.equal(mutations,0);
 });
+test('an owned helper script runs in a leased worker and falls back to the inline provider only before it ran',async()=>{
+ const requests:{url:URL;init?:RequestInit}[]=[];let owned:()=>Response|Promise<Response>=()=>Response.json({success:true,console_output:'INSIGHT_NATIVE:{}'});
+ const fetch=async(input:string|URL|Request,init?:RequestInit)=>{
+  const url=new URL(String(input));requests.push({url,init});
+  if(url.pathname==='/mcp/schema')return Response.json({tools:[{path:'/run_script_inline',method:'POST',params:[{name:'program',source:'body'},{name:'code',source:'body'},{name:'args',source:'body'}]}]});
+  if(url.pathname==='/insight/script')return owned();
+  return Response.json({success:true,console_output:'inline'});
+ };
+ const bridge=new HttpBridge('http://127.0.0.1:19000',fetch as typeof globalThis.fetch,undefined,'private-test-token');
+ const inline=()=>requests.filter(request=>request.url.pathname==='/run_script_inline');
+ // Without an owned listener (GUI or unleased worker) the inline provider compiles the renamed source.
+ assert.deepEqual(await bridge.script('/fixture.exe','InsightNativeView','YXJn'),{success:true,console_output:'inline'});
+ const compiled=JSON.parse(String(inline()[0]!.init?.body));
+ assert.match(compiled.code,/public class InsightNativeView_[a-f0-9]{32} extends GhidraScript/);assert.equal(compiled.args,'YXJn');assert.equal(compiled.program,'/fixture.exe');
+ // A leased worker runs its precompiled class: one authenticated request to its own listener, no compilation.
+ bridge.owned={port:19001,helpers:'a'.repeat(64)};requests.length=0;
+ assert.deepEqual(await bridge.script('/fixture.exe','InsightNativeView','YXJn'),{success:true,console_output:'INSIGHT_NATIVE:{}'});
+ assert.equal(requests.length,1);assert.equal(requests[0]!.url.href,'http://127.0.0.1:19001/insight/script');
+ assert.deepEqual(JSON.parse(String(requests[0]!.init?.body)),{helpers:'a'.repeat(64),script:'InsightNativeView',program:'/fixture.exe',args:'YXJn'});
+ assert.equal((requests[0]!.init?.headers as Record<string,string>).Authorization,'Bearer private-test-token');
+ // A refusal (409, or 404 from a worker without the listener) means nothing ran: the inline provider is used.
+ for(const status of [409,404]){
+  requests.length=0;owned=()=>Response.json({state:'not_executed',reason:'helpers'},{status});
+  assert.deepEqual(await bridge.script('/fixture.exe','InsightNativeView'),{success:true,console_output:'inline'});assert.equal(inline().length,1);
+  assert.equal(Object.hasOwn(JSON.parse(String(inline()[0]!.init?.body)),'args'),false);
+ }
+ // A script that ran and failed, another status or a lost reply is never run a second time.
+ requests.length=0;owned=()=>Response.json({success:false,error:'IllegalStateException: Saved native view changed',console_output:''});
+ await assert.rejects(bridge.script('/fixture.exe','InsightNativeView'),(error:unknown)=>(error as {code:string;message:string}).code==='coordinator.remote'&&/Saved native view changed/.test((error as Error).message));
+ owned=()=>new Response('{}',{status:500});await assert.rejects(bridge.script('/fixture.exe','InsightNativeView'),(error:unknown)=>(error as {code:string}).code==='coordinator.remote');
+ owned=()=>{throw new TypeError('fetch failed');};await assert.rejects(bridge.script('/fixture.exe','InsightNativeView'),(error:unknown)=>(error as {code:string}).code==='coordinator.transport');
+ assert.equal(inline().length,0);
+ await assert.rejects(bridge.script('/fixture.exe','../Other'),(error:unknown)=>(error as {code:string}).code==='coordinator.invalid');
+});

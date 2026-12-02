@@ -106,13 +106,27 @@ export async function nativeInputs(values: Record<string, unknown>,directory?:st
   return {java, ghidraHome, mcpJar, jars, classpath: jars.join(delimiter), ghidraVersion, fingerprint,debuggerWheels,extensionRoots:modules.map(m=>m.root),serverClasspath:baseJars.join(delimiter)};
 }
 
-/** Compile packaged helper sources against the selected installation, never an author checkout. */
-export async function nativeHelpers(directory: string, inputs: NativeInputs,c?:RunContext): Promise<string> {
+async function helperSources(){
   const sources = fileURLToPath(new URL('../../references/native/', import.meta.url));
   const names = [...(await readdir(sources)).filter(name => name.endsWith('.java')), '../InsightRepositoryProbe.java'].sort();
   if (!names.length) fail('configuration', 'Installed package omitted its native helper sources.');
   const hashes = [];
   for (const name of names) hashes.push(await sha(join(sources, name)));
+  return {sources,names,hashes};
+}
+let packagedHelpers:Promise<string>|undefined;
+/**
+ * Identity of this package's helper sources. A worker records the value it was started with and runs its
+ * precompiled helper scripts only for a caller with the same sources.
+ */
+export function helperSourcesKey():Promise<string>{
+  const pending=packagedHelpers??=helperSources().then(({names,hashes})=>createHash('sha256').update(stable([names,hashes])).digest('hex'));
+  pending.catch(()=>{if(packagedHelpers===pending)packagedHelpers=undefined;});
+  return pending;
+}
+/** Compile packaged helper sources against the selected installation, never an author checkout. */
+export async function nativeHelpers(directory: string, inputs: NativeInputs,c?:RunContext): Promise<string> {
+  const {sources,names,hashes}=await helperSources();
   const mergeSources=await nativeMergeSources(inputs.ghidraHome);
   const key = createHash('sha256').update(stable([inputs.fingerprint, names, hashes,mergeSources.map(({name,sha256})=>({name,sha256}))])).digest('hex');
   const parent = join(directory, 'native-helpers'); await mkdir(parent, {recursive: true, mode: 0o700});

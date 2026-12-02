@@ -83,7 +83,10 @@ final class InsightWorkerLease {
         try(var out=exchange.getResponseBody()){out.write(bytes);}
       }finally{exchange.close();}
     });
-    server.setExecutor(Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"insight-worker-lease");t.setDaemon(true);return t;}));
+    // Owned helper scripts run on this listener too; a long script never delays a heartbeat. Lease decisions stay
+    // serialized under LOCK.
+    server.createContext("/insight/script",exchange->InsightOwnedScripts.handle(exchange,expected,()->{synchronized(LOCK){return retiring!=null;}}));
+    server.setExecutor(Executors.newCachedThreadPool(r->{Thread t=new Thread(r,"insight-worker-lease");t.setDaemon(true);return t;}));
     server.start();
     Thread watchdog=new Thread(()->{
       String reason;

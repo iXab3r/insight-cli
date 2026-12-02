@@ -18,7 +18,7 @@ import {constants} from 'node:fs';
 import { join, delimiter, sep, resolve, dirname, basename } from 'node:path';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
-import { nativeHelpers, nativeInputs,nativeJvmDirectories,nativeExtensionArguments, type NativeInputs } from './native-inputs.js';
+import { nativeHelpers, helperSourcesKey, nativeInputs,nativeJvmDirectories,nativeExtensionArguments, type NativeInputs } from './native-inputs.js';
 import { GhidraServer, type ServerBinding } from './server.js';
 import { Workspace, type ResearchTarget, type Scope, type GhidraContext, type ScalarChange, type Publication,type DebuggerState,type NativeCheckout } from './workspace.js';
 import { type Artifact } from './artifacts.js';
@@ -234,7 +234,8 @@ export class GhidraContexts {
     const endpointPort=await port(),tokenSecret='context-'+randomUUID(),token=randomBytes(32).toString('hex');
     // Headless context workers outlive their Factory owner and cool down after the configured idle time.
     const lease=kind==='context'&&mode==='headless'?{leasePort:await port(),idleMs:this.idleMs()}:undefined;
-    const classes=await nativeHelpers(this.workspace.directory,this.inputs,this.c);
+    // The worker later runs its precompiled helper scripts only for a caller whose package has these same sources.
+    const helperSources=await helperSourcesKey(),classes=await nativeHelpers(this.workspace.directory,this.inputs,this.c);
     let debuggerEnvironment:Record<string,string>={},debuggerPython:string|undefined,debuggerRuntime:SelectedTool|undefined;
     if(mode==='gui'){
       if(managedGhidraDebugger())debuggerRuntime=await prepareGhidraDebugger(this.c);
@@ -263,7 +264,7 @@ export class GhidraContexts {
         env:{PATH:this.c.environment.PATH??process.env.PATH,HOME:root,TMPDIR:root,XDG_RUNTIME_DIR:root,
           ...(process.platform==='win32'?{SystemRoot:process.env.SystemRoot,WINDIR:process.env.WINDIR,ComSpec:process.env.ComSpec,TEMP:root,TMP:root,USERPROFILE:root,LOCALAPPDATA:root,APPDATA:root}:{}),
           INSIGHT_TOOL_APPDATA:this.c.appArguments.AppDataDirectory,GHIDRA_MCP_AUTH_TOKEN:token,GHIDRA_MCP_FILE_ROOT:root,GHIDRA_MCP_SHARED_PROJECT_DIR:root,
-          GHIDRA_MCP_ALLOW_SCRIPTS:'1',...(lease?{INSIGHT_WORKER_LEASE_PORT:String(lease.leasePort),INSIGHT_WORKER_IDLE_MS:String(lease.idleMs)}:{}),...debuggerEnvironment,...credentials}},{signal:this.c.signal,onSpawn}),async spawned=>{
+          GHIDRA_MCP_ALLOW_SCRIPTS:'1',...(lease?{INSIGHT_WORKER_LEASE_PORT:String(lease.leasePort),INSIGHT_WORKER_IDLE_MS:String(lease.idleMs),INSIGHT_HELPER_SOURCES:helperSources}:{}),...debuggerEnvironment,...credentials}},{signal:this.c.signal,onSpawn}),async spawned=>{
         if(!spawned.pid)fail('launch','Owned context did not obtain a PID.');
         binding={toolProcessId:spawned.toolProcessId,pid:spawned.pid,endpoint:`http://127.0.0.1:${endpointPort}`,root,...(debuggerPython?{debuggerPython}:{}),...(debuggerRuntime?{debuggerRuntime}:{}),target:target.id,
           ...(context?{context,session:this.workspace.contextById(context).session}:{}),kind,mode,program,tokenSecret,runtimeFingerprint:this.inputs.fingerprint,...(lease??{})};
@@ -274,7 +275,7 @@ export class GhidraContexts {
     }finally{await log.close();}
     child.on('error',()=>{});child.unref();
     if(!child.pid)fail('launch','Owned Ghidra context could not be launched.');
-    const record={binding,http:new HttpBridge(binding.endpoint,this.c.fetch,this.c.signal,token,undefined,ghidraBudget(this.c.profile.values,'save')),child};
+    const record={binding,http:await this.bridge(binding,token),child};
     this.running.set(root,record);
     const deadline=Date.now()+90000;
     try {
@@ -299,6 +300,16 @@ export class GhidraContexts {
       this.running.delete(root);throw error;
     }
   }
+  /** A bridge to a context worker. A leased worker also runs this package's helper scripts in-process. */
+  private async bridge(binding:ProcessBinding,token:string|undefined){
+    const http=new HttpBridge(binding.endpoint,this.c.fetch,this.c.signal,token,undefined,ghidraBudget(this.c.profile.values,'save'));
+    if(binding.leasePort){
+      // The worker serves only callers with the helper sources it was started with; otherwise the inline provider is used.
+      const helpers=await helperSourcesKey().catch(()=>undefined);
+      if(helpers)http.owned={port:binding.leasePort,helpers};
+    }
+    return http;
+  }
   private async verified(binding: ProcessBinding, target: ResearchTarget, verifySource = true): Promise<Running> {
     const root=await realpath(binding.root);
     if(!ownedDirectory(root,this.directory(),[binding.kind,binding.context??binding.target,basename(root)])||binding.target!==target.id||binding.runtimeFingerprint!==this.inputs.fingerprint)
@@ -306,7 +317,7 @@ export class GhidraContexts {
     if(stable(JSON.parse(await readFile(join(root,'process.json'),'utf8')))!==stable(binding))
       fail('binding','Native context receipt changed.');
     const token=await this.c.secrets.require(binding.tokenSecret);
-    const http=new HttpBridge(binding.endpoint,this.c.fetch,this.c.signal,token,undefined,ghidraBudget(this.c.profile.values,'save'));
+    const http=await this.bridge(binding,token);
     const info=await http.instance();
     if(info.pid!==binding.pid||info.tcp_port!==Number(new URL(binding.endpoint).port)||
         !projectPathWithin(info.project_path,binding.root))fail('binding','Live context PID, endpoint or project no longer matches its receipt.');
@@ -399,9 +410,7 @@ export class GhidraContexts {
     const artifact=await this.workspace.captureSnapshot(path);await unlink(path).catch(()=>{});return artifact;
   }
   private async nativeView(record:Running,parameters:Record<string,unknown>){
-    const name='InsightNativeView_'+randomUUID().replaceAll('-',''),source=await readFile(new URL('../../references/native/InsightNativeView.java',import.meta.url),'utf8');
-    const response=object(await record.http.call('/run_script_inline',{program:record.binding.program,
-      code:source.replace('public class InsightNativeView ','public class '+name+' '),args:Buffer.from(JSON.stringify(parameters),'utf8').toString('base64')}));
+    const response=object(await record.http.script(record.binding.program,'InsightNativeView',Buffer.from(JSON.stringify(parameters),'utf8').toString('base64')));
     if(response.success!==true||typeof response.console_output!=='string')fail('partial','Saved native view inspection did not complete.');
     const matches=[...response.console_output.matchAll(/^INSIGHT_NATIVE:(.+)$/gm)];if(matches.length!==1)fail('partial','Native saved-view result is missing.');
     return object(JSON.parse(matches[0]![1]!)).value;
@@ -1075,11 +1084,7 @@ export class GhidraContexts {
       parameters={...parameters,calling_convention:object(validation.signature).calling_convention};
     }
     if(operation==='/apply_function_documentation') {
-      const name='InsightApplyDocumentation_'+randomUUID().replaceAll('-','');
-      const source=await readFile(new URL('../../references/native/InsightApplyDocumentation.java',import.meta.url),'utf8');
-      return record.http.call('/run_script_inline',{program:record.binding.program,
-        code:source.replace('class InsightApplyDocumentation ',`class ${name} `),
-        args:Buffer.from(JSON.stringify(parameters.json_body),'utf8').toString('base64')});
+      return record.http.script(record.binding.program,'InsightApplyDocumentation',Buffer.from(JSON.stringify(parameters.json_body),'utf8').toString('base64'));
     }
     if(operation==='/configure_analyzer'&&(this.inputs.extensionRoots?.length??0)>0){
       // A packed program need not persist disabled/default analyzer option registrations.
@@ -1264,9 +1269,8 @@ public class ${name} extends GhidraScript {
     return uiResult(operation,p,value,scope,record.binding.program,target.name,name);
   }
   async archivePayloads(scope:Scope,p:Record<string,unknown>){
-    const record=await this.selected(scope),base='InsightArchivePayloads',name=base+'_'+randomUUID().replaceAll('-','');
-    const source=await readFile(new URL('../../references/native/'+base+'.java',import.meta.url),'utf8');
-    const result=object(await record.http.call('/run_script_inline',{program:record.binding.program,code:source.replace('class '+base+' ',`class ${name} `),args:Buffer.from(JSON.stringify(p)).toString('base64')}));
+    const record=await this.selected(scope);
+    const result=object(await record.http.script(record.binding.program,'InsightArchivePayloads',Buffer.from(JSON.stringify(p)).toString('base64')));
     if(result.success!==true||typeof result.console_output!=='string')fail('partial','Archive payload preparation failed.');
     const lines=result.console_output.split(/\r?\n/).filter(line=>line.includes('INSIGHT_ARCHIVE_PAYLOADS '));
     if(lines.length!==1)fail('partial','Archive payload preparation omitted its exact result.');
@@ -1783,7 +1787,7 @@ public class ${name} extends GhidraScript {
     if(!resumable){await this.stopParked(binding);return;}
     const target=this.workspace.target(scope.target),token=await this.c.secrets.require(binding.tokenSecret);
     // Always a fresh bridge on this (uncancelled) fork's signal; a cached record may carry the command's own.
-    const record:Running={...(this.running.get(binding.root)??{}),binding,http:new HttpBridge(binding.endpoint,this.c.fetch,this.c.signal,token,undefined,ghidraBudget(this.c.profile.values,'save'))};
+    const record:Running={...(this.running.get(binding.root)??{}),binding,http:await this.bridge(binding,token)};
     try{
       const project=object(await record.http.call('/open_project',{path:join(binding.root,'view.gpr')}));
       if(project.success===false)fail('launch','Native working project could not be reopened.');

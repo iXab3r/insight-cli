@@ -4,11 +4,21 @@ import {timed,currentTraceId} from './internal-timing.js';
 import {auditEvent} from './activity-audit.js';
 import {CliError} from '@eyeauras/cli-factory';
 import {transportDiagnostic,type TransportPhase} from './diagnostic-error.js';
+import {readFile} from 'node:fs/promises';
+import {randomUUID} from 'node:crypto';
+
+/** The worker refused an owned helper script before running anything. */
+const notExecuted=Symbol('not executed');
 
 export interface Descriptor { path: string; method: string; params: { name: string; source: string }[] }
 /** The pinned GhidraMCP HTTP side of a dedicated bridge. No discovery by project name. */
 export class HttpBridge {
   private schema?: Map<string, Descriptor>;
+  /**
+   * In-process helper listener of a leased headless worker: its loopback port and the compiled helper sources
+   * the worker must have been started with. Absent for GUI and unleased workers.
+   */
+  owned?:{port:number;helpers:string};
   constructor(readonly endpoint: string, private fetch: typeof globalThis.fetch = globalThis.fetch, private signal?: AbortSignal, private token?: string,private timeoutMilliseconds?:number,private saveTimeoutMilliseconds=120000) {
     const url = new URL(endpoint);
     if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port || url.username || url.password || url.pathname !== '/')
@@ -16,11 +26,11 @@ export class HttpBridge {
     if(!Number.isSafeInteger(saveTimeoutMilliseconds)||saveTimeoutMilliseconds<1000||saveTimeoutMilliseconds>3600000)fail('invalid','Save timeout is outside the supported bound.');
     if(timeoutMilliseconds!==undefined&&(!Number.isSafeInteger(timeoutMilliseconds)||timeoutMilliseconds<1||timeoutMilliseconds>1800000))fail('invalid','Bridge timeout is outside the supported bound.');
   }
-  private async request(path: string, method: string, query: Record<string, unknown>, body: Record<string, unknown>): Promise<unknown> {
-    return timed('native.http',path,async()=>{try{return await this.requestBody(path,method,query,body);}catch(error){auditEvent('transport.failed',{error,outcome:'failure',traceId:currentTraceId()});throw error;}});
+  private async request(path: string, method: string, query: Record<string, unknown>, body: Record<string, unknown>,ownedPort?:number): Promise<unknown> {
+    return timed('native.http',path,async()=>{try{return await this.requestBody(path,method,query,body,ownedPort);}catch(error){auditEvent('transport.failed',{error,outcome:'failure',traceId:currentTraceId()});throw error;}});
   }
-  private async requestBody(path:string,method:string,query:Record<string,unknown>,body:Record<string,unknown>):Promise<unknown>{
-    const url = new URL(path, this.endpoint);
+  private async requestBody(path:string,method:string,query:Record<string,unknown>,body:Record<string,unknown>,ownedPort?:number):Promise<unknown>{
+    const url = new URL(path, ownedPort===undefined?this.endpoint:'http://127.0.0.1:'+ownedPort);
     // Import includes synchronous auto-analysis. Keep discovery/ordinary requests short,
     // while allowing a real executable to finish its first analysis without losing the reply.
     // The headless bridge saves inside open_program (Ghidra's open-time rewrite), so it shares the save budget.
@@ -38,6 +48,8 @@ export class HttpBridge {
     try {
       response = await this.fetch(url, { method, redirect: 'error', signal, headers: { ...(this.token ? { Authorization: 'Bearer ' + this.token } : {}), ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}) }, ...(method === 'POST' ? { body: JSON.stringify(body) } : {}) });
     } catch(error) { return transportFailure(error,'fetch'); }
+    // The owned listener answers 409 (or, in an older worker, 404) only before it runs anything.
+    if(ownedPort!==undefined&&(response.status===404||response.status===409)){await response.body?.cancel().catch(()=>{});return notExecuted;}
     if (!response.ok) fail('remote', 'Ghidra bridge rejected the operation.',{operation:path,transport:transportDiagnostic(undefined,'status',method,Number(url.port),response.status)});
     // Bound even a chunked/malformed service response; never persist raw payloads as logs.
     const reader = response.body?.getReader();
@@ -68,6 +80,22 @@ export class HttpBridge {
     const tool = this.schema.get(path);
     if (!tool || !['GET', 'POST'].includes(tool.method) || !Array.isArray(tool.params)) fail('schema', 'Required Ghidra operation is missing from the observed schema.');
     return tool;
+  }
+  /**
+   * Run a fixed helper script of this package for an open program. A leased worker runs its precompiled class
+   * in-process. When it refuses before running anything (an older worker, other helper sources, a retiring
+   * worker), and for GUI or unleased workers, the pinned inline provider compiles the same source as before.
+   * A lost reply is never retried: the script may have run.
+   */
+  async script(program:string,base:string,args?:string):Promise<unknown>{
+    if(!/^Insight[A-Za-z]+$/.test(base))fail('invalid','Unsupported helper script.');
+    if(this.owned){
+      const result=await this.request('/insight/script','POST',{},{helpers:this.owned.helpers,script:base,program,...(args===undefined?{}:{args})},this.owned.port);
+      if(result!==notExecuted)return result;
+    }
+    const source=await readFile(new URL('../../references/native/'+base+'.java',import.meta.url),'utf8'),declaration='class '+base+' ';
+    if(!source.includes(declaration))fail('configuration','Installed package omitted a native helper source.');
+    return this.call('/run_script_inline',{program,code:source.replace(declaration,'class '+base+'_'+randomUUID().replaceAll('-','')+' '),...(args===undefined?{}:{args})});
   }
   async call(path: string, params: Record<string, unknown> = {}): Promise<unknown> {
     const tool=await this.descriptor(path);
