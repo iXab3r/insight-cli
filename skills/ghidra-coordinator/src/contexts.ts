@@ -679,7 +679,7 @@ export class GhidraContexts {
     // Park the warm worker instead of stopping its JVM; without a proved project release, stop it as before.
     if(!await this.park(record))await this.stopRecord(record,true,true,'view_replaced');
     const checkout=context.nativeCheckout!;
-    const value=await this.notSent('update',()=>this.nativeOperation(checkout,'update',{request}));
+    const value=await this.notSent('update',checkout,request,()=>this.nativeOperation(checkout,'update',{request}));
     return this.applyNativeUpdate(scope,request,value,checkout.baseVersion);
   }
   private async applyNativeUpdate(scope:Scope,request:string,value:Record<string,unknown>,previousBase:number){
@@ -709,7 +709,11 @@ export class GhidraContexts {
     if(!checkout||checkout.state!=='active'||!await this.closed(scope))return {state:'unknown' as const};
     let journal:Record<string,unknown>;
     try{journal=object(JSON.parse(await readFile(join(checkout.root,'operations',request+'-update.json'),'utf8')));}
-    catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return {state:'unknown' as const};throw error;}
+    catch(error){
+      if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;
+      // The helper writes its intent before Update; without it and without a live writer, Update never ran.
+      return await this.journalAbsent(checkout,request,'update')?{state:'unsent' as const}:{state:'unknown' as const};
+    }
     const q=object(journal.request),value=journal.result===undefined?undefined:object(journal.result),{owner}=await this.nativeOwner(checkout);
     if(q.request!==request||q.root!==checkout.root||q.fileId!==checkout.fileId||q.checkoutId!==checkout.checkoutId||stable(q.owner)!==stable(owner)||!value)return {state:'unknown' as const};
     const observed=await this.nativeOperation(checkout,'status');
@@ -721,7 +725,7 @@ export class GhidraContexts {
     if(!checkout||checkout.state!=='active')fail('binding','Native publication has no active checkout.');
     const saved=object(JSON.parse(await readFile(await this.workspace.artifacts.verify(publication.snapshot),'utf8')));
     if(saved.engine!==this.nativeEngine||saved.source!=='checkout'||object(saved.checkout).root!==checkout.root||saved.fileId!==checkout.fileId)fail('binding','Publication differs from its prepared native project.');
-    const value=await this.notSent('checkin',()=>this.nativeOperation(checkout,'checkin',{request:publication.id,fingerprint:text(saved.fingerprint),expectedVersion:publication.expectedRevision}));
+    const value=await this.notSent('checkin',checkout,publication.id,()=>this.nativeOperation(checkout,'checkin',{request:publication.id,fingerprint:text(saved.fingerprint),expectedVersion:publication.expectedRevision}));
     if(value.state==='conflict')return {state:'conflict' as const,applied:0 as const,conflict:String(value.conflict)};
     if(value.state!=='checked_in'||value.baseVersion!==publication.expectedRevision+1)fail('unknown','Native check-in outcome requires independent reconciliation; the project is retained.');
     const verified=await this.recover(publication);
@@ -1547,7 +1551,7 @@ public class ${name} extends GhidraScript {
       return {state:'verified',revision:version(result.version),snapshot:publication.snapshot};
     return {state:'unknown'};
   }
-  async recover(publication:Publication):Promise<{state:'verified';revision:number;snapshot:Artifact}|{state:'refused';revision:number;snapshot:Artifact;conflict:string}|{state:'unknown'}> {
+  async recover(publication:Publication):Promise<{state:'verified';revision:number;snapshot:Artifact}|{state:'refused';revision:number;snapshot:Artifact;conflict:string}|{state:'unsent'}|{state:'unknown'}> {
     if(publication.snapshot.kind!=='native')return this.recoverLegacy(publication);
     const saved=object(JSON.parse(await readFile(await this.workspace.artifacts.verify(publication.snapshot),'utf8'))),checkout=object(saved.checkout) as unknown as NativeCheckout;
     if(saved.engine!==this.nativeEngine||saved.source!=='checkout')return {state:'unknown'};
@@ -1569,6 +1573,35 @@ public class ${name} extends GhidraScript {
     if(object(shared.value).fingerprint!==saved.fingerprint)return {state:'unknown'};
     return {state:'verified',revision:revisionNumber,snapshot:shared.snapshot};
   }
+  /**
+   * A check-in whose helper ended before completing it, for example out of memory: its journal is absent (the helper
+   * ended before its intent) or holds only this exact intent. With no process left that could still write it, the
+   * server history has no version carrying its marker and no active check-in, read before and after an independent
+   * observation of the checkout still holding exactly the prepared bytes at the expected base: the check-in never
+   * reached the server and can no longer reach it. Anything less stays unknown.
+   */
+  private async recoverUnsentCheckin(publication:Publication,checkout:NativeCheckout,saved:Record<string,unknown>,path:string,q:Record<string,unknown>){
+    const unknown={state:'unknown' as const},context=this.workspace.context(publication),server=this.server(),marker='insight native '+publication.id;
+    if(context.generation!==publication.generation||context.workingSnapshot?.id!==publication.snapshot.id||
+      checkout.state!=='active'||stable(context.nativeCheckout)!==stable(checkout)||saved.fileId!==checkout.fileId||saved.version!==checkout.baseVersion||
+      checkout.baseVersion!==publication.expectedRevision||typeof saved.fingerprint!=='string'||!/^[a-f0-9]{64}$/.test(saved.fingerprint)||
+      !await this.neverStartedOrClosed(context)||!await server.nativeWritersSettled())return unknown;
+    const read=async()=>{try{return await readFile(path,'utf8');}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return undefined;throw error;}};
+    const before=await read();
+    if(before!==undefined){const journal=object(JSON.parse(before));if(journal.result!==undefined||stable(journal.request)!==stable(q))return unknown;}
+    const {binding}=await this.nativeOwner(checkout);
+    const history=(value:Record<string,unknown>)=>value.repository===checkout.repository&&value.path===checkout.path&&value.checkinActive===false&&
+      Array.isArray(value.versions)&&value.versions.length>0&&value.versions.map(object).every(v=>Number.isSafeInteger(v.version)&&typeof v.comment==='string'&&v.comment!==marker)&&
+      value.versions.map(object).some(v=>v.version===checkout.baseVersion)&&Array.isArray(value.checkouts)&&value.checkouts.includes(checkout.checkoutId);
+    const prior=await server.programStatus(binding,checkout.path);if(!history(prior))return unknown;
+    const observed=await this.nativeOperation(checkout,'status');
+    if(observed.state!=='ready'||observed.checkedOut!==true||observed.recoverable!==false||observed.checkinActive!==false||
+      observed.fileId!==checkout.fileId||observed.checkoutId!==checkout.checkoutId||observed.baseVersion!==checkout.baseVersion||
+      object(observed.saved??{}).fingerprint!==saved.fingerprint)return unknown;
+    const after=await server.programStatus(binding,checkout.path);
+    if(!history(after)||stable(after.versions)!==stable(prior.versions)||!await server.nativeWritersSettled()||await read()!==before)return unknown;
+    return {state:'unsent' as const};
+  }
   /** Only the completed head-race branch before checkin() has this journal shape. */
   private async recoverNativeRefusal(publication:Publication,checkout:NativeCheckout,saved:Record<string,unknown>){
     const unknown={state:'unknown' as const},context=this.workspace.context(publication);
@@ -1578,10 +1611,11 @@ public class ${name} extends GhidraScript {
       !await this.neverStartedOrClosed(context))return unknown;
     const {owner,binding}=await this.nativeOwner(checkout),path=join(checkout.root,'operations',publication.id+'-checkin.json');
     let journal:Record<string,unknown>;
-    try{if(await realpath(path)!==resolve(path))return unknown;journal=object(JSON.parse(await readFile(path,'utf8')));}
-    catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return unknown;throw error;}
     const q={root:checkout.root,owner,operation:'checkin',fileId:checkout.fileId,checkoutId:checkout.checkoutId,
       request:publication.id,fingerprint:saved.fingerprint,expectedVersion:publication.expectedRevision};
+    try{if(await realpath(path)!==resolve(path))return unknown;journal=object(JSON.parse(await readFile(path,'utf8')));}
+    catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return this.recoverUnsentCheckin(publication,checkout,saved,path,q);throw error;}
+    if(journal.result===undefined&&stable(journal.request)===stable(q))return this.recoverUnsentCheckin(publication,checkout,saved,path,q);
     const result=object(journal.result??{}),before=object(journal.before??{});
     if(stable(journal.request)!==stable(q)||journal.marker!==undefined||journal.checkoutId!==checkout.checkoutId||journal.baseVersion!==checkout.baseVersion||
       !Number.isSafeInteger(journal.headVersion)||Number(journal.headVersion)<=publication.expectedRevision||result.state!=='conflict'||
@@ -1691,10 +1725,25 @@ public class ${name} extends GhidraScript {
    * closes its project and the release of Ghidra's project lock is proved on disk before anything else opens it.
    * The bridge reports success even when closing fails, so its answer alone is never the proof.
    */
-  /** A native operation that provably never reached a service is reported as not sent for that phase only. */
-  private async notSent<T>(phase:'update'|'checkin',action:()=>Promise<T>):Promise<T>{
+  /**
+   * A native Update or check-in that provably never reached the server is reported as not sent for that phase only:
+   * either it never reached a helper, or the helper ended (for example out of memory) before writing the operation's
+   * journal intent, which always precedes the server call, and no process that could still write it exists.
+   */
+  private async notSent<T>(phase:'update'|'checkin',checkout:NativeCheckout,request:string,action:()=>Promise<T>):Promise<T>{
     try{return await action();}
-    catch(error){if(error instanceof CliError&&error.code==='tool.notSent')fail('notSent','Native '+phase+' was not sent; nothing changed on the server.',{phase});throw error;}
+    catch(error){
+      const code=error instanceof CliError?error.code:undefined,memory=error instanceof CliError&&object(error.result??{}).memory==='exhausted';
+      if(code==='tool.notSent'||code!=='tool.termination.unverified'&&await this.journalAbsent(checkout,request,phase))
+        fail('notSent','Native '+phase+' was not sent; nothing changed on the server.'+(memory?' Its helper ran out of memory; retry when memory is available.':''),{phase,...(memory?{memory:'exhausted'}:{})});
+      throw error;
+    }
+  }
+  /** The operation journal is absent and no writer that could still create it exists (checked in that order). */
+  private async journalAbsent(checkout:NativeCheckout,request:string,phase:'update'|'checkin'){
+    if(!/^q_[a-f0-9-]{36}$/.test(request)||!await this.server().nativeWritersSettled())return false;
+    try{await lstat(join(checkout.root,'operations',request+'-'+phase+'.json'));return false;}
+    catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return true;throw error;}
   }
   /** How long a parked project may take to release Ghidra's lock files. */
   private parkWaitMs=10000;

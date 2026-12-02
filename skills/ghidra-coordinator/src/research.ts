@@ -28,7 +28,7 @@ export interface ResearchBackend {
   /** Ends exactly that checkout on its server, or with check only proves that it could. Repeating it is safe. */
   abandonMissing?(scope:Scope,check:boolean):Promise<void>;
   updateNative?(scope:Scope,request:string):Promise<{state:'ready'|'empty';revision:number;snapshot:Artifact;sharedSnapshot:Artifact;receivedChanges:number;nativeMergeInvocations:number}|{state:'conflict';revision:number;conflict:string}>;
-  recoverUpdate?(scope:Scope,request:string):Promise<{state:'ready'|'empty';revision:number;snapshot:Artifact;sharedSnapshot:Artifact;receivedChanges:number;nativeMergeInvocations:number}|{state:'conflict';revision:number;conflict:string}|{state:'unknown'}>;
+  recoverUpdate?(scope:Scope,request:string):Promise<{state:'ready'|'empty';revision:number;snapshot:Artifact;sharedSnapshot:Artifact;receivedChanges:number;nativeMergeInvocations:number}|{state:'conflict';revision:number;conflict:string}|{state:'unsent'}|{state:'unknown'}>;
   publishNative?(publication:Publication):Promise<{state:'published';revision:number;snapshot?:Artifact;observation?:Record<string,unknown>}|{state:'conflict';applied:0;conflict?:string}>;
   /** Keep a verified publication's checkout as the context's working copy at the published version; false keeps disposal. */
   continueNative?(scope:Scope,observation:Record<string,unknown>):Promise<boolean>;
@@ -65,7 +65,7 @@ export interface ResearchBackend {
   dispose(): Promise<void>;
   latest?(target:string):Promise<{revision:number;snapshot:Artifact}>;
   fields?(snapshot:Artifact,changes:Pick<ScalarChange,'address'|'field'>[]):Promise<Record<string,{value:string|null;dependency:string;exists:boolean}>>;
-  recover?(publication:Publication):Promise<{state:'verified';revision:number;snapshot?:Artifact}|{state:'refused';revision:number;snapshot:Artifact;conflict:string}|{state:'unknown'}>;
+  recover?(publication:Publication):Promise<{state:'verified';revision:number;snapshot?:Artifact}|{state:'refused';revision:number;snapshot:Artifact;conflict:string}|{state:'unsent'}|{state:'unknown'}>;
   /** Immutable debugger metadata witness; native checkout receipts cannot reconstruct older buffers. */
   debuggerMetadata?(snapshot:Artifact):Promise<string>;
   recoverModel?(target:string):Promise<boolean>;
@@ -464,6 +464,9 @@ export class Research {
           {session:active.session,target:active.target,state:'conflict',reason:'shared_changed',applied:0,
             pendingChanges:active.scalars.length+(active.complexChanges?.length??Number(active.complex)),
             conflicts:[{engine:'ghidra',message:observed.conflict}],reconciled:true});
+        // A check-in proved never sent (its helper ended first, for example out of memory) published nothing.
+        if(observed.state==='unsent')this.workspace.abandonUnsentPublication(active.id,{session:active.session,target:active.target,
+          state:'not_published',reason:'not_sent',applied:0,pendingChanges:active.scalars.length+(active.complexChanges?.length??Number(active.complex)),reconciled:true});
       }
     }
     for(const request of this.workspace.unresolved(selected)) {
@@ -481,8 +484,9 @@ export class Research {
           if(empty?.state==='verified'){
             const current=this.workspace.context(selected);this.workspace.completeSavedRequest(selected,request.id,current.generation,{}, {...selected,state:'empty',applied:0,pendingChanges:0,sharedRevision:revision(empty.revision),engine:'ghidra-native'});continue;
           }
-          if(backend.nativeEngine){const update=await backend.recoverUpdate?.(selected,request.id);if(!update||update.state==='unknown')continue;}
-          this.workspace.recordRequest(request.id,'failed',{...selected,state:'not_published',applied:0});
+          let unsent=false;
+          if(backend.nativeEngine){const update=await backend.recoverUpdate?.(selected,request.id);if(!update||update.state==='unknown')continue;unsent=update.state==='unsent';}
+          this.workspace.recordRequest(request.id,'failed',{...selected,state:'not_published',applied:0,...(unsent?{reason:'not_sent',engine:'ghidra-native'}:{})});
         }
         continue;
       }
@@ -491,7 +495,8 @@ export class Research {
         if(backend.nativeEngine){
           const update=await backend.recoverUpdate?.(selected,request.id);if(!update||update.state==='unknown')continue;
           const context=this.workspace.context(selected);
-          if(update.state==='conflict')this.workspace.recordRequest(request.id,'failed',{...selected,state:'conflict',receivedChanges:0,preservedLocalChanges:count(context),conflicts:[{engine:'ghidra',message:update.conflict}]});
+          if(update.state==='unsent')this.workspace.recordRequest(request.id,'failed',{...selected,state:'not_updated',receivedChanges:0,reason:'not_sent',engine:'ghidra-native'});
+          else if(update.state==='conflict')this.workspace.recordRequest(request.id,'failed',{...selected,state:'conflict',receivedChanges:0,preservedLocalChanges:count(context),conflicts:[{engine:'ghidra',message:update.conflict}]});
           else this.workspace.completeSavedRequest(selected,request.id,context.generation,{}, {...selected,state:'updated',engine:'ghidra-native',sharedRevision:revision(update.revision),receivedChanges:update.receivedChanges,preservedLocalChanges:count(context),nativeMergeInvocations:update.nativeMergeInvocations,conflicts:[]});
         }else this.workspace.recordRequest(request.id,'failed',{...selected,state:'not_updated',receivedChanges:0});
         continue;

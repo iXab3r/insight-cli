@@ -1,6 +1,6 @@
 import {ghidraBudget} from './budgets.js';
 import {CliError} from '@eyeauras/cli-factory';
-import {launchProcess,terminateProcess,processStatus} from './tool-runtime/supervisor.js';
+import {launchProcess,terminateProcess,processStatus,listProcesses} from './tool-runtime/supervisor.js';
 import {processIdentity} from './tool-runtime/identity.js';
 import {runTool} from './tool-runtime/run.js';
 import type { CommandContext } from '@eyeauras/cli-factory';
@@ -45,6 +45,10 @@ export async function retireReusedServer(directory:string,control:string,local:L
 /** Native operation names are code-defined; anything else is reported as a fixed category. */
 function operationLabel(value:unknown){return typeof value==='string'&&/^[a-z][a-z-]{0,39}$/.test(value)?value:'other';}
 /** Shared interpretation of one native helper result, from a one-shot helper or a service. */
+/** JVM and native allocation failures: launch-time heap reservation, Java heap, native threads and commit limits. */
+const outOfMemoryText=/OutOfMemoryError|Could not reserve enough space|insufficient memory for the Java Runtime|Native memory allocation \(m?malloc\) failed|unable to create (new )?native thread|Cannot allocate memory/i;
+/** Roles of the processes that can write native checkout journals: the one-shot helper and the publisher service. */
+const nativeWriterRoles=['native-checkout','native-publisher'];
 function interpret(result:Record<string,unknown>){
   if(result.state==='unknown'&&typeof result.reason==='string')fail(result.code==='migration'?'migration':'unknown',result.reason,{diagnostic:result.diagnostic});
   if(result.error||result.state==='failed')fail('authorization','Native server operation did not establish its outcome.');return result;
@@ -75,12 +79,39 @@ async function ports(count: number): Promise<number> {
 /** Own local startup; external profiles connect without taking ownership of their server. */
 export class GhidraServer {
   constructor(readonly directory: string, private readonly inputs: NativeInputs, private readonly c: CommandContext,
-    private readonly state: {initializing?: Promise<ServerBinding>; child?: ChildProcess; services?: NativeServices; servicesClosed?: boolean} = {}) {}
+    private readonly state: {initializing?: Promise<ServerBinding>; child?: ChildProcess; services?: NativeServices; servicesClosed?: boolean; unprovedWriters?: number} = {}) {}
   fork(c: CommandContext) {return new GhidraServer(this.directory,this.inputs,c,this.state);}
   private root() { return join(this.directory, 'server'); }
   private async run(label: string, main: string, args: string[], environment: Record<string,string> = {}, input?: string, acceptedCodes=[0],timeoutMilliseconds=120000): Promise<Record<string,unknown>> {
     // Each call is one cold helper JVM; its span attributes launch, Ghidra initialization and the native operation.
-    return timed('native.helper',label,()=>this.runHelper(label,main,args,environment,input,acceptedCodes,timeoutMilliseconds));
+    return timed('native.helper',label,()=>this.runHelper(label,main,args,environment,input,acceptedCodes,timeoutMilliseconds).catch(error=>this.memoryExhausted(error)));
+  }
+  /**
+   * A helper that failed for lack of memory keeps its failure code (and so its sent/unknown meaning), but is
+   * reported as such: on a loaded machine it is retried once memory is available, not treated as a defect.
+   */
+  private async memoryExhausted(error:unknown):Promise<never>{
+    if(!(error instanceof CliError)||error.code==='tool.notSent')throw error;
+    const result=object(error.result??{});if(result.memory==='exhausted')throw error;
+    let evidence=[result.diagnostic,result.stderr,result.reason].filter(value=>typeof value==='string').join(' ');
+    if(typeof result.diagnostics==='string')try{evidence+=' '+await readFile(join(result.diagnostics,'stderr.log'),'utf8');}catch{/* No retained output. */}
+    if(!outOfMemoryText.test(evidence))throw error;
+    throw new CliError('The native helper ran out of memory; retry when the machine has free memory or fewer concurrent sessions. '+error.message,
+      {code:error.code,cause:error,result:{...result,memory:'exhausted'}});
+  }
+  /**
+   * True when no process that could still write a native checkout journal exists: every one-shot helper and publisher
+   * service ever launched for this profile has proved its exit, except live ones of this owner, which only serve
+   * callers holding their target's lane. A writer of this owner whose termination was not proved blocks forever.
+   */
+  async nativeWritersSettled(){
+    if(this.state.unprovedWriters)return false;
+    for(const record of await listProcesses(this.c.appArguments.AppDataDirectory,{tool:'ghidra'})){
+      if(!nativeWriterRoles.includes(record.role)||['exited','failed'].includes(record.state))continue;
+      if(record.ownerPid===process.pid&&record.state!=='unverified')continue;
+      return false;
+    }
+    return true;
   }
   private async runHelper(label: string, main: string, args: string[], environment: Record<string,string>, input: string|undefined, acceptedCodes: number[], timeoutMilliseconds: number): Promise<Record<string,unknown>> {
     const root = join(this.root(), 'calls', label + '-' + randomUUID()); await mkdir(root, {recursive:true,mode:0o700});
@@ -121,7 +152,8 @@ export class GhidraServer {
         arguments:['-Djava.awt.headless=true','-Dghidra.home='+this.inputs.ghidraHome,...nativeJvmDirectories(root),...nativeExtensionArguments(this.inputs),'-cp',classes+delimiter+this.inputs.classpath,'InsightNativeService',role],
         environment:{PATH:this.c.environment.PATH??process.env.PATH,HOME:root,TMPDIR:root,...(process.platform==='win32'?{SystemRoot:process.env.SystemRoot,WINDIR:process.env.WINDIR,ComSpec:process.env.ComSpec,TEMP:root,TMP:root,USERPROFILE:root,LOCALAPPDATA:root,APPDATA:root}:{}),...credentials}};
     },requestFile,timeoutMilliseconds,this.c.signal);
-    return value===undefined?this.run(label,main,[requestFile],credentials,undefined,[0],timeoutMilliseconds):interpret(object(value));
+    if(value===undefined)return this.run(label,main,[requestFile],credentials,undefined,[0],timeoutMilliseconds);
+    try{return interpret(object(value));}catch(error){return this.memoryExhausted(error);}
   }
   /** Owner disposal: close the services for good (in-flight requests end with their termination outcome). */
   async stopServices(){this.state.servicesClosed=true;const services=this.state.services;this.state.services=undefined;await services?.stop();}
@@ -143,7 +175,11 @@ export class GhidraServer {
   private async nativeCheckoutCall(binding:ServerBinding,request:Record<string,unknown>){
     const root=join(this.root(),'native-calls',randomUUID());await mkdir(root,{recursive:true,mode:0o700});
     const input=join(root,'request.json');await durable(input,request);
-    return this.viaService('publisher','native-checkout','InsightNativeCheckout',input,binding,ghidraBudget(this.c.profile.values,'save'));
+    try{return await this.viaService('publisher','native-checkout','InsightNativeCheckout',input,binding,ghidraBudget(this.c.profile.values,'save'));}
+    catch(error){
+      if(error instanceof CliError&&error.code==='tool.termination.unverified')this.state.unprovedWriters=(this.state.unprovedWriters??0)+1;
+      return this.memoryExhausted(error);
+    }
   }
   async nativeMigration(binding:ServerBinding,request:Record<string,unknown>){
     return timed('native.call','migration.'+operationLabel(request.operation),()=>this.nativeMigrationCall(binding,request));

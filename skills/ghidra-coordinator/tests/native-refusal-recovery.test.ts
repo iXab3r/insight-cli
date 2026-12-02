@@ -74,7 +74,6 @@ for(const control of [
 const journalControls:Record<string,(j:any)=>void>={
   'incomplete result':j=>{delete j.result.saved;},
   'early minimal refusal receipt':j=>{j.result={state:'conflict',conflict:j.result.conflict};},
-  'missing result':j=>{delete j.result;},
   'foreign owner':j=>{j.request.owner={...j.request.owner,context:'foreign'};},
   'foreign request':j=>{j.request.request='q_foreign';},
   'different root':j=>{j.request.root+='-other';},

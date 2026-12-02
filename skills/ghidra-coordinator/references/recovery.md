@@ -85,6 +85,22 @@ refused publication), the lane stays open and local work remains pending. The or
 refresh again with a new request ID. A cancellation after a native step was sent keeps the
 unknown-outcome rules below.
 
+A native helper can also end before its step reached the server, most often because the machine
+ran out of memory (many concurrent sessions or JVMs). The helper writes its operation journal
+before every server call, so the step is reported as not sent (with `memory: exhausted` when the
+helper ran out of memory) when that journal is absent and no helper or publisher service that could
+still write it remains: each has proved its exit, or is a live service of the current owner. A
+helper whose termination could not be proved keeps the outcome unknown.
+
+An outcome already recorded as unknown, for example after the owner itself was stopped, is
+reconciled the same way on the next command for that target. A check-in is settled as not sent
+only when, in addition, its journal is absent or holds only its own intent, server history has no
+version carrying its marker and no active check-in (read before and after), and the checkout
+still holds exactly the prepared bytes at the expected base. A check-in completes only on its
+client's final commit, so with no client left it can no longer complete; while the server still
+reports a stale check-in as active, the outcome stays unknown. If any proof is missing, the
+lane stays frozen as described below; free memory or reduce concurrent sessions before retrying.
+
 ## Interrupted save or close
 
 After restoring profile storage, inspect the selected session and target with
