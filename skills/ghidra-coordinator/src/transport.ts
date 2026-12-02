@@ -48,8 +48,13 @@ export class HttpBridge {
     try {
       response = await this.fetch(url, { method, redirect: 'error', signal, headers: { ...(this.token ? { Authorization: 'Bearer ' + this.token } : {}), ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}) }, ...(method === 'POST' ? { body: JSON.stringify(body) } : {}) });
     } catch(error) { return transportFailure(error,'fetch'); }
-    // The owned listener answers 409 (or, in an older worker, 404) only before it runs anything.
-    if(ownedPort!==undefined&&(response.status===404||response.status===409)){await response.body?.cancel().catch(()=>{});return notExecuted;}
+    // The owned listener answers 409 (or, in an older worker, 404) only before it runs anything. The inline provider
+    // serves a request this listener cannot; a retiring or saturated worker must not receive it by another door.
+    if(ownedPort!==undefined&&(response.status===404||response.status===409)){
+      const reason=response.status===404?'absent':await response.json().then(value=>String(object(value).reason),()=>'');
+      if(['absent','helpers','script','provider','program','unavailable'].includes(reason))return notExecuted;
+      fail('busy',reason==='retiring'?'The context worker is retiring and accepted nothing; run the command again.':'The context worker refused the helper script before running it; run the command again.',{operation:path});
+    }
     if (!response.ok) fail('remote', 'Ghidra bridge rejected the operation.',{operation:path,transport:transportDiagnostic(undefined,'status',method,Number(url.port),response.status)});
     // Bound even a chunked/malformed service response; never persist raw payloads as logs.
     const reader = response.body?.getReader();
@@ -83,8 +88,9 @@ export class HttpBridge {
   }
   /**
    * Run a fixed helper script of this package for an open program. A leased worker runs its precompiled class
-   * in-process. When it refuses before running anything (an older worker, other helper sources, a retiring
-   * worker), and for GUI or unleased workers, the pinned inline provider compiles the same source as before.
+   * in-process. When it cannot serve the script and says so before running anything (an older worker, other
+   * helper sources), and for GUI or unleased workers, the pinned inline provider compiles the same source as
+   * before. A retiring or saturated worker gets nothing more: the command fails as busy with nothing run.
    * A lost reply is never retried: the script may have run.
    */
   async script(program:string,base:string,args?:string):Promise<unknown>{

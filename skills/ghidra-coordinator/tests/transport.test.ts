@@ -94,12 +94,20 @@ test('an owned helper script runs in a leased worker and falls back to the inlin
  assert.equal(requests.length,1);assert.equal(requests[0]!.url.href,'http://127.0.0.1:19001/insight/script');
  assert.deepEqual(JSON.parse(String(requests[0]!.init?.body)),{helpers:'a'.repeat(64),script:'InsightNativeView',program:'/fixture.exe',args:'YXJn'});
  assert.equal((requests[0]!.init?.headers as Record<string,string>).Authorization,'Bearer private-test-token');
- // A refusal (409, or 404 from a worker without the listener) means nothing ran: the inline provider is used.
- for(const status of [409,404]){
-  requests.length=0;owned=()=>Response.json({state:'not_executed',reason:'helpers'},{status});
+ // A worker that cannot serve the script (409 with such a reason, or 404 without the listener) ran nothing: the inline provider is used.
+ for(const [status,reason] of [[409,'helpers'],[409,'script'],[409,'provider'],[409,'program'],[409,'unavailable'],[404,'']] as const){
+  requests.length=0;owned=()=>Response.json({state:'not_executed',reason},{status});
   assert.deepEqual(await bridge.script('/fixture.exe','InsightNativeView'),{success:true,console_output:'inline'});assert.equal(inline().length,1);
   assert.equal(Object.hasOwn(JSON.parse(String(inline()[0]!.init?.body)),'args'),false);
  }
+ // A retiring or saturated worker (or an unexplained refusal) receives nothing by the other listener either.
+ requests.length=0;
+ for(const reason of ['retiring','busy','other',undefined]){
+  owned=()=>Response.json({state:'not_executed',...(reason?{reason}:{})},{status:409});
+  await assert.rejects(bridge.script('/fixture.exe','InsightNativeView'),(error:unknown)=>(error as {code:string}).code==='coordinator.busy');
+ }
+ owned=()=>new Response('not json',{status:409});await assert.rejects(bridge.script('/fixture.exe','InsightNativeView'),(error:unknown)=>(error as {code:string}).code==='coordinator.busy');
+ assert.equal(requests.every(request=>request.url.pathname==='/insight/script'),true);
  // A script that ran and failed, another status or a lost reply is never run a second time.
  requests.length=0;owned=()=>Response.json({success:false,error:'IllegalStateException: Saved native view changed',console_output:''});
  await assert.rejects(bridge.script('/fixture.exe','InsightNativeView'),(error:unknown)=>(error as {code:string;message:string}).code==='coordinator.remote'&&/Saved native view changed/.test((error as Error).message));

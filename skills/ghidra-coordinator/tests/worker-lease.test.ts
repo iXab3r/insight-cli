@@ -190,8 +190,8 @@ test('a self-stopped worker whose PID now belongs to another process is gone, no
 });
 
 test('a worker is parked only after its project lock is proved released on disk',async t=>{
-  const f=await recoveryFixture(t),backend=f.backend() as unknown as {park:(record:unknown)=>Promise<boolean>;parkedMarker:(binding:unknown)=>Promise<boolean>;parkWaitMs:number};
-  backend.parkWaitMs=300;
+  const f=await recoveryFixture(t),backend=f.backend() as unknown as {park:(record:unknown)=>Promise<boolean>;parkedMarker:(binding:unknown)=>Promise<boolean>;parkWaitMs:number;lease:(...args:unknown[])=>Promise<unknown>};
+  backend.parkWaitMs=300;let scripts=0;backend.lease=async(_binding,action)=>{assert.equal(action,'status');return {state:'held',scripts};};
   const root=join(f.workspace.directory,'park-root');await mkdir(root,{recursive:true});
   const binding={kind:'context',mode:'headless',leasePort:1,root,pid:process.pid,tokenSecret:'context-'+randomUUID()};
   const locks=async()=>{await writeFile(join(root,'view.lock'),'');await writeFile(join(root,'view.lock~'),'');};
@@ -202,6 +202,11 @@ test('a worker is parked only after its project lock is proved released on disk'
   // The bridge reports success even when closing failed: a remaining lock is never a parked worker.
   await remove(join(root,'parked.json'));await locks();
   assert.equal(await backend.park({binding,http:{call:async()=>({success:true})}}),false);assert.equal(await backend.parkedMarker(binding),false);
+  // A helper script that a timed-out command abandoned may still use the program: the project is not closed under it.
+  scripts=1;
+  assert.equal(await backend.park({binding,http:{call:async()=>{calls++;return {};}}}),false);
+  backend.lease=async()=>{throw new Error('lease unreachable');};assert.equal(await backend.park({binding,http:{call:async()=>{calls++;return {};}}}),false);
+  backend.lease=async()=>({state:'held',scripts:0});
   // A worker that ran agent code is never parked (agent threads or objects may survive a project close).
   await writeFile(join(root,'agent-code.json'),JSON.stringify({schema:1,pid:binding.pid,tokenSecret:binding.tokenSecret}));
   assert.equal(await backend.park({binding,http:{call:async()=>{calls++;return {};}}}),false);await remove(join(root,'agent-code.json'));

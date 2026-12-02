@@ -168,7 +168,7 @@ export class GhidraContexts {
    * recorded worker no longer exists (including PID reuse); `absent`: a worker without cool-down (GUI or older).
    */
   private async lease(binding:ProcessBinding,action:'acquire'|'renew'|'release'|'status'|'retire',holder?:string,reason?:StopReason)
-    :Promise<{state:'held'|'idle'|'retiring'|'locked'|'gone'|'absent';holders?:number;idleForMs?:number}>{
+    :Promise<{state:'held'|'idle'|'retiring'|'locked'|'gone'|'absent';holders?:number;idleForMs?:number;scripts?:number}>{
     if(!binding.leasePort)return {state:'absent'};
     if(await this.idleExit(binding)&&await this.workerGone(binding))return {state:'gone'};
     const token=await this.c.secrets.require(binding.tokenSecret);
@@ -188,7 +188,7 @@ export class GhidraContexts {
       if(await this.workerGone(binding))return {state:'gone'};
       fail('binding','Context worker lease belongs to a different process.');
     }
-    return {state:value.state as 'held'|'idle'|'retiring',holders:Number(value.holders),idleForMs:Number(value.idleForMs)};
+    return {state:value.state as 'held'|'idle'|'retiring',holders:Number(value.holders),idleForMs:Number(value.idleForMs),...(Number.isSafeInteger(value.scripts)?{scripts:Number(value.scripts)}:{})};
   }
   /** Hold a worker for the rest of the current command; outside a command nothing is acquired. */
   private async holdLease(binding:ProcessBinding):Promise<'held'|'retiring'|'gone'|'absent'>{
@@ -234,8 +234,7 @@ export class GhidraContexts {
     const endpointPort=await port(),tokenSecret='context-'+randomUUID(),token=randomBytes(32).toString('hex');
     // Headless context workers outlive their Factory owner and cool down after the configured idle time.
     const lease=kind==='context'&&mode==='headless'?{leasePort:await port(),idleMs:this.idleMs()}:undefined;
-    // The worker later runs its precompiled helper scripts only for a caller whose package has these same sources.
-    const helperSources=await helperSourcesKey(),classes=await nativeHelpers(this.workspace.directory,this.inputs,this.c);
+    const classes=await nativeHelpers(this.workspace.directory,this.inputs,this.c);
     let debuggerEnvironment:Record<string,string>={},debuggerPython:string|undefined,debuggerRuntime:SelectedTool|undefined;
     if(mode==='gui'){
       if(managedGhidraDebugger())debuggerRuntime=await prepareGhidraDebugger(this.c);
@@ -264,7 +263,7 @@ export class GhidraContexts {
         env:{PATH:this.c.environment.PATH??process.env.PATH,HOME:root,TMPDIR:root,XDG_RUNTIME_DIR:root,
           ...(process.platform==='win32'?{SystemRoot:process.env.SystemRoot,WINDIR:process.env.WINDIR,ComSpec:process.env.ComSpec,TEMP:root,TMP:root,USERPROFILE:root,LOCALAPPDATA:root,APPDATA:root}:{}),
           INSIGHT_TOOL_APPDATA:this.c.appArguments.AppDataDirectory,GHIDRA_MCP_AUTH_TOKEN:token,GHIDRA_MCP_FILE_ROOT:root,GHIDRA_MCP_SHARED_PROJECT_DIR:root,
-          GHIDRA_MCP_ALLOW_SCRIPTS:'1',...(lease?{INSIGHT_WORKER_LEASE_PORT:String(lease.leasePort),INSIGHT_WORKER_IDLE_MS:String(lease.idleMs),INSIGHT_HELPER_SOURCES:helperSources}:{}),...debuggerEnvironment,...credentials}},{signal:this.c.signal,onSpawn}),async spawned=>{
+          GHIDRA_MCP_ALLOW_SCRIPTS:'1',...(lease?{INSIGHT_WORKER_LEASE_PORT:String(lease.leasePort),INSIGHT_WORKER_IDLE_MS:String(lease.idleMs)}:{}),...debuggerEnvironment,...credentials}},{signal:this.c.signal,onSpawn}),async spawned=>{
         if(!spawned.pid)fail('launch','Owned context did not obtain a PID.');
         binding={toolProcessId:spawned.toolProcessId,pid:spawned.pid,endpoint:`http://127.0.0.1:${endpointPort}`,root,...(debuggerPython?{debuggerPython}:{}),...(debuggerRuntime?{debuggerRuntime}:{}),target:target.id,
           ...(context?{context,session:this.workspace.contextById(context).session}:{}),kind,mode,program,tokenSecret,runtimeFingerprint:this.inputs.fingerprint,...(lease??{})};
@@ -304,7 +303,7 @@ export class GhidraContexts {
   private async bridge(binding:ProcessBinding,token:string|undefined){
     const http=new HttpBridge(binding.endpoint,this.c.fetch,this.c.signal,token,undefined,ghidraBudget(this.c.profile.values,'save'));
     if(binding.leasePort){
-      // The worker serves only callers with the helper sources it was started with; otherwise the inline provider is used.
+      // The worker serves only callers whose helper sources are the ones its classes were compiled from.
       const helpers=await helperSourcesKey().catch(()=>undefined);
       if(helpers)http.owned={port:binding.leasePort,helpers};
     }
@@ -1742,6 +1741,8 @@ public class ${name} extends GhidraScript {
   private async parkWorker(record:Running):Promise<boolean>{
     const {binding}=record;if(binding.kind!=='context'||binding.mode!=='headless'||!binding.leasePort)return false;
     if(await this.ranAgentCode(binding))return false;
+    // A helper script abandoned by a timed-out command may still run on the program: such a worker is stopped instead.
+    try{if(((await this.lease(binding,'status')).scripts??0)!==0)return false;}catch{return false;}
     try{await record.http.call('/close_project');}catch{return false;}
     const locks=[join(binding.root,'view.lock'),join(binding.root,'view.lock~')];
     for(const deadline=Date.now()+this.parkWaitMs;Date.now()<deadline;await delay(100)){

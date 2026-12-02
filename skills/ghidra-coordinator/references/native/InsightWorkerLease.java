@@ -34,10 +34,17 @@ final class InsightWorkerLease {
   private static final java.util.LinkedHashSet<String> released=new java.util.LinkedHashSet<>();
   private static long deadline,lastActivity;
   private static String retiring;
+  /** Admitted helper-script requests (running or waiting their turn); the worker never retires while any exists. */
+  private static int scripts;
+  private static final int MAX_SCRIPTS=4;
   private InsightWorkerLease(){}
 
   private static long now(){return System.nanoTime();}
   private static long nanos(long millis){return millis*1_000_000L;}
+
+  /** Admit one helper-script request, or name why not: nothing is admitted to a retiring worker. */
+  static String admitScript(){synchronized(LOCK){if(retiring!=null)return "retiring";if(scripts>=MAX_SCRIPTS)return "busy";scripts++;lastActivity=now();return null;}}
+  static void finishScript(){synchronized(LOCK){scripts--;lastActivity=now();}}
 
   static void start() throws Exception {
     String port=System.getenv("INSIGHT_WORKER_LEASE_PORT");
@@ -63,7 +70,7 @@ final class InsightWorkerLease {
         if(!action.matches("acquire|renew|release|status|retire")||!action.equals("status")&&!action.equals("retire")&&!holder.matches("[a-f0-9-]{36}")){
           exchange.sendResponseHeaders(400,-1);return;
         }
-        int status=200;String state;int held;long idleFor;
+        int status=200;String state;int held,running;long idleFor;
         synchronized(LOCK){
           long t=now();
           if(retiring!=null&&!action.equals("status"))status=409;
@@ -72,21 +79,21 @@ final class InsightWorkerLease {
             // A heartbeat restores a hold that merely expired (missed renewals), never one released explicitly.
             case "renew"->{if(!released.contains(holder)){holders.put(holder,t+nanos(HOLD_MS));lastActivity=t;deadline=Math.max(deadline,t+idle);}}
             case "release"->{holders.remove(holder);released.add(holder);if(released.size()>1024)released.remove(released.iterator().next());lastActivity=t;deadline=t+idle;}
-            case "retire"->{if(holders.isEmpty())retiring=q.has("reason")&&q.get("reason").getAsString().matches("[a-z_]{1,40}")?q.get("reason").getAsString():"retired";else status=423;}
+            case "retire"->{if(holders.isEmpty()&&scripts==0)retiring=q.has("reason")&&q.get("reason").getAsString().matches("[a-z_]{1,40}")?q.get("reason").getAsString():"retired";else status=423;}
             default->{}
           }
-          state=retiring!=null?"retiring":holders.isEmpty()?"idle":"held";held=holders.size();idleFor=holders.isEmpty()?Math.max(0,(t-lastActivity)/1_000_000L):0;
+          state=retiring!=null?"retiring":holders.isEmpty()?"idle":"held";held=holders.size();running=scripts;idleFor=holders.isEmpty()?Math.max(0,(t-lastActivity)/1_000_000L):0;
         }
-        byte[] bytes=("{\"state\":\""+state+"\",\"pid\":"+pid+",\"idleMs\":"+idleMillis+",\"holders\":"+held+",\"idleForMs\":"+idleFor+"}").getBytes(StandardCharsets.UTF_8);
+        byte[] bytes=("{\"state\":\""+state+"\",\"pid\":"+pid+",\"idleMs\":"+idleMillis+",\"holders\":"+held+",\"scripts\":"+running+",\"idleForMs\":"+idleFor+"}").getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set("Content-Type","application/json");
         exchange.sendResponseHeaders(status,bytes.length);
         try(var out=exchange.getResponseBody()){out.write(bytes);}
       }finally{exchange.close();}
     });
-    // Owned helper scripts run on this listener too; a long script never delays a heartbeat. Lease decisions stay
-    // serialized under LOCK.
-    server.createContext("/insight/script",exchange->InsightOwnedScripts.handle(exchange,expected,()->{synchronized(LOCK){return retiring!=null;}}));
-    server.setExecutor(Executors.newCachedThreadPool(r->{Thread t=new Thread(r,"insight-worker-lease");t.setDaemon(true);return t;}));
+    // Owned helper scripts run on this listener too. At most MAX_SCRIPTS requests hold a thread, so a heartbeat
+    // always finds one; lease decisions stay serialized under LOCK.
+    server.createContext("/insight/script",exchange->InsightOwnedScripts.handle(exchange,expected));
+    server.setExecutor(Executors.newFixedThreadPool(MAX_SCRIPTS+4,r->{Thread t=new Thread(r,"insight-worker-lease");t.setDaemon(true);return t;}));
     server.start();
     Thread watchdog=new Thread(()->{
       String reason;
@@ -98,7 +105,7 @@ final class InsightWorkerLease {
             long t=now(),gap=t-previous-nanos(TICK_MS);previous=t;
             if(gap>nanos(SUSPEND_GAP_MS)){deadline+=gap;holders.replaceAll((id,expiry)->expiry+gap);}
             holders.values().removeIf(expiry->t-expiry>0);
-            if(retiring==null&&holders.isEmpty()&&t-deadline>=0)retiring="idle_timeout";
+            if(retiring==null&&holders.isEmpty()&&scripts==0&&t-deadline>=0)retiring="idle_timeout";
             if(retiring!=null){reason=retiring;break;}
           }
         }
