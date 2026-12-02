@@ -693,7 +693,16 @@ export class GhidraContexts {
     await this.open(scope,request);let context=this.workspace.context(scope);
     const record=await this.selected(scope);await this.capture(record);
     // Park the warm worker instead of stopping its JVM; without a proved project release, stop it as before.
-    if(!await this.park(record)){await this.stopRecord(record,true,true,'view_replaced');await rm(join(record.binding.root,'parked.json'),{force:true});}
+    if(!await this.park(record)){
+      // After the marker the project may be closed, so the worker cannot prove its open project any more: it is
+      // stopped the way a parked worker is. Nothing has been sent yet; a worker that cannot be stopped leaves the
+      // request not sent, never an unknown outcome without a journal.
+      try{if(await this.parkedMarker(record.binding))await this.stopParked(record.binding);else await this.stopRecord(record,true,true,'view_replaced');}
+      catch(error){
+        fail('notSent','Native update was not sent: the context worker could not be parked or stopped. Nothing changed on the server; run the operation again with a new request ID.',
+          {phase:'update',cause:error instanceof CliError?{code:error.code,message:error.message}:{code:'coordinator.busy',message:'The context worker could not be stopped.'}});
+      }
+    }
     const checkout=context.nativeCheckout!;
     const value=await this.notSent('update',checkout,request,()=>this.nativeOperation(checkout,'update',{request}));
     return this.applyNativeUpdate(scope,request,value,checkout.baseVersion);
@@ -1794,7 +1803,10 @@ public class ${name} extends GhidraScript {
     // Always a fresh bridge on this (uncancelled) fork's signal; a cached record may carry the command's own.
     const record:Running={...(this.running.get(binding.root)??{}),binding,http:await this.bridge(binding,token)};
     try{
-      // Reopening saves: the worker must not retire under it, also when a replayed request resumes it.
+      // Reopening saves: the worker must not retire under it. A replayed request has no hold yet, and a hold kept
+      // from before a long native operation may have expired in the worker, so it is reaffirmed there.
+      const kept=workerLeaseHolder(binding.root);
+      if(kept&&(await this.lease(binding,'renew',kept)).state!=='held')dropWorkerLease(binding.root);
       if(await this.holdLease(binding)!=='held')fail('busy','Parked context worker is retiring.');
       const project=object(await record.http.call('/open_project',{path:join(binding.root,'view.gpr')}));
       if(project.success===false)fail('launch','Native working project could not be reopened.');

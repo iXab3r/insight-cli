@@ -255,6 +255,11 @@ test('a parked worker reopens its project at the new base and serves again',asyn
   await withWorkerLeases(()=>backend.resumeParked(f.scope));
   assert.deepEqual(paths.filter(p=>p.startsWith('/open')),['/open_project','/open_program']);
   assert.equal(leases[0],'acquire');assert.ok(paths.indexOf('/insight/lease')<paths.indexOf('/open_project'));
+  // A hold kept from before the native operation may have expired in the worker: it is reaffirmed there, not trusted.
+  await writeFile(join(f.checkout.root,'parked.json'),JSON.stringify({schema:1,pid:process.pid,tokenSecret:binding.tokenSecret,at:new Date().toISOString()}));
+  leases.length=0;paths.length=0;
+  await withWorkerLeases(async()=>{holdWorkerLease(binding.root,{holder:'kept-hold',renew:async()=>{},release:async()=>{leases.push('release');}});await backend.resumeParked(f.scope);});
+  assert.equal(leases[0],'renew');assert.ok(paths.indexOf('/insight/lease')<paths.indexOf('/open_project'));
   assert.ok(leases.includes('unpark'),'The reopened worker admits helper scripts again');assert.equal(leases.at(-1),'release');
   const current=JSON.parse(await readFile(join(w.directory,'ghidra-native','context',context.id,'current.json'),'utf8'));
   assert.equal(current.viewEpoch,3,'The binding follows the new view, so the next command reuses this worker');
@@ -269,4 +274,26 @@ test('a parked worker that cannot continue becomes an ordinary stop',async t=>{
   const stopped=JSON.parse(await readFile(join(f.checkout.root,'stopped.json'),'utf8'));
   assert.equal(stopped.reason,'view_replaced');assert.equal(stopped.pid,dead);
   await assert.rejects(readFile(join(f.checkout.root,'parked.json')));
+});
+
+test('a park that does not complete stops the worker as parked, and an unstoppable worker leaves the Update not sent',async t=>{
+  const f=await recoveryFixture(t),context=f.workspace.context(f.scope);
+  const backend=f.backend() as unknown as Record<string,(...args:unknown[])=>Promise<unknown>>&{updateNative:(scope:unknown,request:string)=>Promise<unknown>};
+  const binding={...f.processBinding(process.pid),leasePort:1},calls:string[]=[];let marked=true,stoppable=true;
+  Object.assign(backend,{
+    open:async()=>context,selected:async()=>({binding,http:{}}),capture:async()=>({}),park:async()=>false,
+    parkedMarker:async()=>marked,
+    // A marked worker may have closed its project: it is never asked to prove an open one.
+    stopParked:async()=>{calls.push('stopParked');if(!stoppable)throw Object.assign(new Error('A parked context worker is still held by a command; retry after it ends.'),{code:'coordinator.busy'});},
+    stopRecord:async()=>{calls.push('stopRecord');},
+    notSent:async(_phase:unknown,_checkout:unknown,_request:unknown,action:()=>Promise<unknown>)=>action(),
+    nativeOperation:async()=>{calls.push('update');return {};},applyNativeUpdate:async()=>'applied',
+  });
+  assert.equal(await backend.updateNative(f.scope,'q_'+randomUUID()),'applied');assert.deepEqual(calls,['stopParked','update']);
+  calls.length=0;marked=false;assert.equal(await backend.updateNative(f.scope,'q_'+randomUUID()),'applied');assert.deepEqual(calls,['stopRecord','update']);
+  // Nothing was dispatched: the request is settled as not sent instead of an unknown outcome without a journal.
+  calls.length=0;marked=true;stoppable=false;
+  await assert.rejects(backend.updateNative(f.scope,'q_'+randomUUID()),(error:unknown)=>{
+    const e=error as {code:string;result:{phase:string}};return e.code==='coordinator.notSent'&&e.result.phase==='update';});
+  assert.deepEqual(calls,['stopParked']);
 });
