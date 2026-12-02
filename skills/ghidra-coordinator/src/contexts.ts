@@ -13,6 +13,7 @@ import { CliError, type CommandContext } from '@eyeauras/cli-factory';
 import {runtimeProcesses} from './runtime-manager.js';
 import { type ChildProcess } from 'node:child_process';
 import { randomUUID, randomBytes } from 'node:crypto';
+import {uptime} from 'node:os';
 import { mkdir,mkdtemp, open, readFile, readdir, lstat, rename, link, realpath,copyFile,chmod,writeFile,unlink,rm,stat } from 'node:fs/promises';
 import {constants} from 'node:fs';
 import { join, delimiter, sep, resolve, dirname, basename } from 'node:path';
@@ -72,6 +73,15 @@ async function port() {
 }
 
 /** Isolated native contexts. This layer has no agent-facing instance/worker selector. */
+/**
+ * The machine has not restarted since the request was created. The helper's journal is durable as a file, but on
+ * Windows its directory entry is not flushed, so only a restart (crash or power loss) can lose a written journal.
+ * Without one, an absent journal is evidence; after one it is not, and recovery keeps the outcome unknown.
+ */
+function sameBoot(createdAt:string){
+  const created=Date.parse(createdAt),booted=Date.now()-uptime()*1000;
+  return Number.isFinite(created)&&booted+5000<created;
+}
 export class GhidraContexts {
   readonly nativeEngine='native-checkout-v1' as const;
   constructor(private readonly workspace: Workspace, private readonly inputs: NativeInputs,
@@ -717,7 +727,7 @@ export class GhidraContexts {
       if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;
       // The helper writes its intent before Update; without it and without a live writer, Update never ran. The
       // checkout is still read back: it must hold exactly the recorded bytes at the recorded base and checkout.
-      if(!await this.journalAbsent(checkout,request,'update'))return {state:'unknown' as const};
+      if(!sameBoot(this.workspace.request(request).createdAt)||!await this.journalAbsent(checkout,request,'update'))return {state:'unknown' as const};
       const recorded=context.workingSnapshot?object(JSON.parse(await readFile(await this.workspace.artifacts.verify(context.workingSnapshot),'utf8'))):{};
       const observed=await this.nativeOperation(checkout,'status');
       if(observed.state!=='ready'||observed.checkedOut!==true||observed.recoverable!==false||observed.checkinActive!==false||observed.fileId!==checkout.fileId||
@@ -1598,7 +1608,7 @@ public class ${name} extends GhidraScript {
       checkout.baseVersion!==publication.expectedRevision||typeof saved.fingerprint!=='string'||!/^[a-f0-9]{64}$/.test(saved.fingerprint)||
       !await this.neverStartedOrClosed(context)||!await server.nativeWritersSettled())return unknown;
     const absent=async()=>{try{await lstat(path);return false;}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return true;throw error;}};
-    if(!await absent())return unknown;
+    if(!sameBoot(this.workspace.request(publication.request).createdAt)||!await absent())return unknown;
     const {binding}=await this.nativeOwner(checkout);
     const history=(value:Record<string,unknown>)=>value.repository===checkout.repository&&value.path===checkout.path&&value.checkinActive===false&&
       Array.isArray(value.versions)&&value.versions.length>0&&value.versions.map(object).every(v=>Number.isSafeInteger(v.version)&&typeof v.comment==='string'&&v.comment!==marker)&&

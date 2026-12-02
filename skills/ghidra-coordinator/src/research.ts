@@ -7,7 +7,7 @@ import type { Artifact } from './artifacts.js';
 import type { GhidraContext, Scope, ScalarChange, Publication, ResearchRequest,DebuggerState,GhidraLoadSettings,NativeCheckout } from './workspace.js';
 import { Workspace } from './workspace.js';
 import { fail, id, object, text,digest,fieldKey } from './model.js';
-import {failUnresolved,unresolvedGuidance,unresolvedAdvice,unknownOutcome} from './unresolved-guidance.js';
+import {failUnresolved,unresolvedGuidance,unresolvedAdvice,unknownOutcome,ownerNext} from './unresolved-guidance.js';
 import type { ToolMode } from './contexts.js';
 import type {ScriptPage} from './scripts.js';
 import {verifyMutation} from './mutation-effects.js';
@@ -160,7 +160,7 @@ export class Research {
       if(!acknowledged)fail('invalid','Explicit --acknowledge-unknown-effects is required.');
       const context=this.workspace.context(selected),requests=this.workspace.unresolved(selected);
       if(context.nativeCheckout){const guidance=unresolvedGuidance(this.workspace,selected);
-        fail('unsupported',`A native unknown outcome is reconciled on its original project, not abandoned: run \`${guidance.next.reconcile}\`. An outcome that stays unresolved keeps its work in that context; continue meanwhile with \`${guidance.next.continueElsewhere}\`.`,guidance);}
+        fail('unsupported','A native unknown outcome is reconciled on its original project, not abandoned. '+unresolvedAdvice(guidance),guidance);}
       const request=this.workspace.scopedRequest(selected,requestId);
       if(request?.state==='failed'&&object(request.result??{}).state==='abandoned')return request.result;
       if(!request||!['running','unknown'].includes(request.state)||requests.length!==1||object(request.execution??{}).kind!=='program')fail('blocked','Abandon requires exactly one unresolved private program operation.');
@@ -178,11 +178,18 @@ export class Research {
     const reserved=this.workspace.reserveOpen(target,session,settings,callerId,mode);
     // Older reconciliation accidentally persisted internal context fields in ready results.
     // Project the public envelope without rewriting an immutable historical request record.
-    const opened=(value:unknown)=>{const result=object(value);return Object.fromEntries(['session','target','state','baseRevision','sharedRevision','pendingChanges'].filter(key=>Object.hasOwn(result,key)).map(key=>[key,result[key]]));};
+    const opened=(value:unknown)=>{const result=object(value);return Object.fromEntries(['session','target','state','baseRevision','sharedRevision','pendingChanges','reconciled'].filter(key=>Object.hasOwn(result,key)).map(key=>[key,result[key]]));};
     const retained=(state:string)=>({session:reserved.context.session,target,state,...(callerId?{requestId:callerId}:{})});
     const next=[['sessions','status',reserved.context.session,'--target',target],['ghidra','open','--session',reserved.context.session,'--target',target]];
-    const openingFailure=(error:unknown,state:string)=>new CliError(error instanceof CliError?error.message:'Ghidra open did not complete; the context is retained for reconciliation.',{
-      code:error instanceof CliError?error.code:'coordinator.unknown',result:{...retained(state),...(error instanceof CliError&&error.result&&typeof error.result==='object'?{detail:error.result}:{})},next:error instanceof CliError&&error.code==='coordinator.migration'?[['ghidra','migrate','--target',target,'--dry-run'],['ghidra','migrate','--target',target],...next]:next});
+    const openingFailure=(error:unknown,state:string,reconciling=false)=>{
+      const detail=error instanceof CliError&&error.result&&typeof error.result==='object'?error.result as Record<string,unknown>:undefined;
+      const guidance=reconciling?unresolvedGuidance(this.workspace,{session:reserved.context.session,target}):undefined;
+      // An outcome owned by another session sends the agent to that owner, never back into this same refusal.
+      const owner=guidance?.owner??(detail&&detail.owner&&typeof detail.owner==='object'?detail.owner as Scope:undefined),follow=owner?ownerNext({owner}):next;
+      return new CliError((error instanceof CliError?error.message:'Ghidra open did not complete; the context is retained for reconciliation.')+(guidance?' '+unresolvedAdvice(guidance,true):''),{
+        code:error instanceof CliError?error.code:'coordinator.unknown',result:{...retained(state),...(detail?{detail}:{}),...(guidance?{guidance}:{})},
+        next:error instanceof CliError&&error.code==='coordinator.migration'?[['ghidra','migrate','--target',target,'--dry-run'],['ghidra','migrate','--target',target],...follow]:follow});
+    };
     return this.ordered(reserved.context,async()=>{
       if(this.workspace.request(reserved.request.id).state==='applied')return opened(this.workspace.request(reserved.request.id).result);
       let backend:ResearchBackend,pending:{id:string}[]=[];
@@ -197,7 +204,7 @@ export class Research {
       catch(error){
         const request=this.workspace.request(reserved.request.id);
         if(request.state==='accepted')this.workspace.recordRequest(request.id,'failed',retained('blocked'));
-        throw openingFailure(error,this.workspace.request(request.id).state);
+        throw openingFailure(error,this.workspace.request(request.id).state,true);
       }
       const request=this.workspace.request(reserved.request.id);
       if(request.state==='applied')return opened(request.result);
@@ -210,7 +217,7 @@ export class Research {
         // An unfinished close is finished by its own command; anything else waits for a reconciliation that can prove it.
         const advice=close?`Finish it with \`insight-cli ghidra close --session ${reserved.context.session} --target ${target} --request-id ${close.callerId??close.id}\`; the saved project and its journals are retained.`:unresolvedAdvice(guidance,true);
         throw new CliError('This context retains an unproved effect; continuation did not start a second operation. '+advice,{
-          code:'coordinator.blocked',result:{...result,...guidance},next:close?[['ghidra','close','--session',reserved.context.session,'--target',target,'--request-id',close.callerId??close.id]]:next});
+          code:'coordinator.blocked',result:{...result,...guidance},next:close?[['ghidra','close','--session',reserved.context.session,'--target',target,'--request-id',close.callerId??close.id]]:ownerNext(guidance)});
       }
       this.workspace.startRequest(request.id);
       try {

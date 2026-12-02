@@ -13,10 +13,17 @@ export function unresolvedGuidance(workspace:Workspace,scope:Scope){
   const publication=workspace.activePublication(scope.target),owner=publication?{session:publication.session,target:publication.target}:scope;
   let modelUnresolved=false;try{modelUnresolved=workspace.model(scope.target).state!=='ready';}catch{/* No shared model yet. */}
   const targetHeld=Boolean(publication)||modelUnresolved;
+  const cli=`insight-cli --profile ${workspace.profile}`;
   return {session:scope.session,target:scope.target,unresolvedRequests:requests,targetHeld,
     ...(publication?{publication:{id:publication.id,session:publication.session,state:publication.state}}:{}),
-    next:{reconcile:`insight-cli ghidra open --target ${owner.target} --session ${owner.session}`,inspect:`insight-cli sessions status ${owner.session} --target ${owner.target}`,
-      ...(targetHeld?{}:{continueElsewhere:`insight-cli ghidra open --target ${scope.target} --session new`})}};
+    // The profile is named: a fresh invocation without it can select another profile's workspace.
+    next:{reconcile:`${cli} ghidra open --target ${owner.target} --session ${owner.session}`,inspect:`${cli} sessions status ${owner.session} --target ${owner.target}`,
+      ...(targetHeld?{}:{continueElsewhere:`${cli} ghidra open --target ${scope.target} --session new`})},
+    owner};
+}
+/** Follow-up argv (without the executable and profile) for the context that owns the unresolved outcome. */
+export function ownerNext(detail:{owner:Scope}){
+  return [['sessions','status',detail.owner.session,'--target',detail.owner.target],['ghidra','open','--target',detail.owner.target,'--session',detail.owner.session]];
 }
 type Guidance=ReturnType<typeof unresolvedGuidance>;
 

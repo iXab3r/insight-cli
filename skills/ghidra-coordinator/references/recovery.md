@@ -97,7 +97,9 @@ a helper whose termination could not be proved keeps the outcome unknown. These 
 profile's single owner process; process records of any other owner must show their exit.
 
 An outcome already recorded as unknown, for example after the owner itself was stopped, is
-reconciled the same way by `insight-cli ghidra open --target <target> --session <session>` for the
+reconciled the same way, provided the machine has not restarted since the request began (a crash
+or power loss can lose a written journal's directory entry, so after a restart an absent journal
+proves nothing and the outcome stays unknown), by `insight-cli ghidra open --target <target> --session <session>` for the
 owning context. Every refusal caused by an unresolved outcome (`coordinator.blocked`) names that
 command in its message and in `next.reconcile`, lists the unresolved requests (ID, caller request
 ID, operation, state) and, when another session's publication holds the lane, that publication. An Update is settled as not sent
@@ -107,7 +109,8 @@ server history has no version carrying its marker and no active check-in (read b
 and the checkout still holds exactly the prepared bytes at the expected base. A journal that holds
 the check-in intent without a result stays unknown: the intent precedes the call, which may have
 reached the server. If any proof is missing, the
-lane stays frozen as described below; free memory or reduce concurrent sessions before retrying.
+lane stays frozen as described below; once the cause (for example low memory) is gone, run the
+reconciling open again. Never repeat the unknown operation itself.
 While it stays frozen the saved project and its journals are retained. A context-local outcome
 leaves the target free: research continues in a new session (`next.continueElsewhere`,
 `insight-cli ghidra open --target <target> --session new`). An unresolved publication or shared
@@ -116,7 +119,9 @@ waits as well, other targets are unaffected. When the reconciling open cannot pr
 yet, it says so and when to run it again; when it settles outcomes, its result lists them in
 `reconciled` (request ID, operation, final state and reason). A request settled as not sent is
 terminal: run the operation again with a new request ID. A merge or refresh recorded as unknown
-keeps its error code and adds the same guidance to its message and result.
+keeps its error code and adds the same guidance to its message and result. Commands in guidance
+name the profile (`--profile <name>`); machine-readable follow-ups (`next`) always address the
+context that owns the outcome, never the refused one.
 `ghidra abandon` applies only to legacy detached program attempts; for a native outcome it refuses
 with the same reconciliation command.
 

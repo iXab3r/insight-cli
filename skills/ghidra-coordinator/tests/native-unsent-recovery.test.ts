@@ -6,6 +6,7 @@ import {join,resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {CliError} from '@eyeauras/cli-factory';
 import {Research} from '../src/research.js';
+import {fail} from '../src/model.js';
 import {GhidraServer} from '../src/server.js';
 import {digest} from '../src/model.js';
 import {processIdentity} from '../src/tool-runtime/identity.js';
@@ -214,9 +215,9 @@ test('a refusal by an unresolved outcome names it, the reconciling command and h
   await assert.rejects(backend.open(f.scope),(e:any)=>{
     assert.equal(e.code,'coordinator.blocked');
     assert.deepEqual(e.result.unresolvedRequests,[{id:merge.id,requestId:'stuck-merge',operation:'ghidra.merge',state:'unknown'}]);
-    assert.equal(e.result.next.reconcile,`insight-cli ghidra open --target ${f.scope.target} --session ${f.scope.session}`);
-    assert.equal(e.result.next.inspect,`insight-cli sessions status ${f.scope.session} --target ${f.scope.target}`);
-    assert.equal(e.result.next.continueElsewhere,`insight-cli ghidra open --target ${f.scope.target} --session new`);
+    assert.equal(e.result.next.reconcile,`insight-cli --profile default ghidra open --target ${f.scope.target} --session ${f.scope.session}`);
+    assert.equal(e.result.next.inspect,`insight-cli --profile default sessions status ${f.scope.session} --target ${f.scope.target}`);
+    assert.equal(e.result.next.continueElsewhere,`insight-cli --profile default ghidra open --target ${f.scope.target} --session new`);
     assert.ok(e.message.includes(e.result.next.reconcile)&&e.message.includes(e.result.next.continueElsewhere));return true;});
   // Abandon cannot settle a native outcome; it points at the same reconciliation instead of a dead end.
   await assert.rejects(new Research(w,async()=>backend).abandon(f.scope,'stuck-merge',true),
@@ -236,7 +237,7 @@ test('a new session of a target held by an unresolved publication is told so, wi
   await assert.rejects(new Research(w,async()=>backend).open(f.scope.target,'new',{autoAnalyze:false}),(e:any)=>{
     assert.equal(e.code,'coordinator.blocked');const detail=e.result.detail;
     assert.equal(detail.publication.session,f.scope.session);assert.equal(detail.targetHeld,true);assert.equal(detail.next.continueElsewhere,undefined);
-    assert.equal(detail.next.reconcile,`insight-cli ghidra open --target ${f.scope.target} --session ${f.scope.session}`);
+    assert.equal(detail.next.reconcile,`insight-cli --profile default ghidra open --target ${f.scope.target} --session ${f.scope.session}`);
     assert.match(e.message,/holds this target, so a new session of it waits as well/);return true;});
 });
 
@@ -248,10 +249,40 @@ test('the reconciling open names what it could not prove and, once proved, what 
   f.state.writersSettled=false;
   await assert.rejects(research.open(f.scope.target,f.scope.session,{autoAnalyze:false}),(e:any)=>{
     assert.equal(e.code,'coordinator.blocked');assert.equal(e.result.unresolvedRequests[0].requestId,'stuck-refresh');
-    assert.match(e.message,/could not prove its outcome yet; inspect `insight-cli sessions status .*` and run `insight-cli ghidra open .*` again/);
-    assert.match(e.message,/Continue meanwhile with `insight-cli ghidra open --target .* --session new`/);return true;});
+    assert.match(e.message,/could not prove its outcome yet; inspect `insight-cli --profile default sessions status .*` and run `insight-cli --profile default ghidra open .*` again/);
+    assert.match(e.message,/Continue meanwhile with `insight-cli --profile default ghidra open --target .* --session new`/);return true;});
   f.state.writersSettled=true;
-  const opened:any=await research.open(f.scope.target,f.scope.session,{autoAnalyze:false});
+  const opened:any=await research.open(f.scope.target,f.scope.session,{autoAnalyze:false},'open-after-memory');
   assert.equal(opened.state,'ready');
   assert.deepEqual(opened.reconciled,[{id:refresh.id,requestId:'stuck-refresh',operation:'ghidra.refresh',state:'failed',reason:'not_sent'}]);
+  // A lost response is retrieved by replaying the same open ID, settlement included.
+  assert.deepEqual(((await research.open(f.scope.target,f.scope.session,{autoAnalyze:false},'open-after-memory')) as any).reconciled,opened.reconciled);
+});
+
+test('after a machine restart an absent journal proves nothing and the outcome stays unknown',async t=>{
+  const f=await recoveryFixture(t),w=f.workspace;
+  const refresh=w.reserveRequest(f.scope,'ghidra.refresh',{},'before-restart').request;w.startRequest(refresh.id,{kind:'native-update'});w.recordRequest(refresh.id,'unknown',{state:'unknown'});
+  // The request predates the current boot: a crash could have lost a journal the helper had written.
+  const db=(w as any).db,row=db.prepare('SELECT data FROM requests WHERE id=?').get(refresh.id);
+  db.prepare('UPDATE requests SET data=? WHERE id=?').run(JSON.stringify({...JSON.parse(String(row.data)),createdAt:'2000-01-01T00:00:00.000Z'}),refresh.id);
+  const backend=f.backend();await new Research(w,async()=>backend).reconcileRequests(f.scope,backend);
+  assert.equal(w.request(refresh.id).state,'unknown');
+  const g=await unsentFixture(t,'absent'),row2=(g.workspace as any).db.prepare('SELECT data FROM requests WHERE id=?').get(g.q.id);
+  (g.workspace as any).db.prepare('UPDATE requests SET data=? WHERE id=?').run(JSON.stringify({...JSON.parse(String(row2.data)),createdAt:'2000-01-01T00:00:00.000Z'}),g.q.id);
+  await reconcile(g);assert.equal(g.workspace.request(g.q.id).state,'unknown');assert.equal(g.workspace.publication(g.q.id).state,'unknown');
+});
+
+test('guidance never points into the refusal it explains: held targets, busy servers and abandon',async t=>{
+  const f=await unsentFixture(t,'intent'),w=f.workspace,backend=f.backend(),research=new Research(w,async()=>backend);
+  // A new session of the held target: the machine-readable follow-ups name the owner, not the new session.
+  await assert.rejects(research.open(f.scope.target,'new',{autoAnalyze:false}),(e:any)=>{
+    assert.deepEqual(e.next,[['sessions','status',f.scope.session,'--target',f.scope.target],['ghidra','open','--target',f.scope.target,'--session',f.scope.session]]);
+    return e.code==='coordinator.blocked';});
+  // A busy server makes the owner's reconciliation throw: the response still carries the guidance.
+  const read=f.server.nativeRead.bind(f.server);
+  f.server.nativeRead=async(b,q)=>{if(q.operation==='verify')fail('unknown','Native item is absent or busy',{diagnostic:'IllegalStateException'});return read(b,q);};
+  await assert.rejects(research.open(f.scope.target,f.scope.session,{autoAnalyze:false}),(e:any)=>
+    /absent or busy.*could not prove its outcome yet/.test(e.message)&&e.result.guidance.publication.session===f.scope.session&&e.result.guidance.targetHeld===true);
+  // Abandon of a native outcome on a held target never prints a missing command.
+  await assert.rejects(research.abandon(f.scope,'lost-checkin',true),(e:any)=>e.code==='coordinator.unsupported'&&!/undefined/.test(e.message)&&/holds this target/.test(e.message));
 });
