@@ -7,6 +7,7 @@ import {join,resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {createPublicFixture,digest} from './toolbox/public-fixture.mjs';
+import {python} from './python-command.mjs';
 const {values:o}=parseArgs({options:{package:{type:'string'},java:{type:'string'},'ghidra-home':{type:'string'},root:{type:'string'},'ack-disposable':{type:'boolean'}}});
 assert.equal(o['ack-disposable'],true);for(const k of ['package','java','ghidra-home','root'])assert.ok(o[k],k);
 const root=resolve(o.root);await mkdir(root);process.env.INSIGHT_NATIVE_DISPOSABLE='1';
@@ -51,7 +52,7 @@ public class OwnedReferenceFixture extends GhidraScript {
 // Compile fixture setup and scanner offline before entering any potentially uncertain script lane.
 const clockHelper=helper.replace('public class InsightCodeReferences extends GhidraScript {','public class OwnedReferenceDeadline extends GhidraScript { long fixtureTicks; long fixtureClock(){return fixtureTicks+=200000L;}').replaceAll('System.nanoTime()','fixtureClock()');
 const compileRoot=join(root,'compile');await mkdir(compileRoot);await writeFile(join(compileRoot,'OwnedReferenceFixture.java'),setup);await writeFile(join(compileRoot,'InsightCodeReferences.java'),helper);await writeFile(join(compileRoot,'OwnedReferenceDeadline.java'),clockHelper);
-const {stdout:jars}=await exec('python3',['-c','from pathlib import Path;import sys;print(":".join(str(p) for p in Path(sys.argv[1]).rglob("*.jar")))',join(resolve(o['ghidra-home']),'Ghidra')]);
+const {stdout:jars}=await exec(python(),['-c','from pathlib import Path;import sys;print(":".join(str(p) for p in Path(sys.argv[1]).rglob("*.jar")))',join(resolve(o['ghidra-home']),'Ghidra')]);
 await exec(resolve(o.java).replace(/java$/,'javac'),['-proc:none','-cp',jars.trim(),'-d',compileRoot,join(compileRoot,'OwnedReferenceFixture.java'),join(compileRoot,'InsightCodeReferences.java'),join(compileRoot,'OwnedReferenceDeadline.java')]);
 f=await createPublicFixture(resolve(o.package),root);
 try{
