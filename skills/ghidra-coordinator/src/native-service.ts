@@ -30,7 +30,9 @@ class Service {
   private buffer='';private stderr:Buffer[]=[];private stderrTotal=0;private stderrStart=0;
   private inflight:Pending|undefined;private queue:Promise<unknown>=Promise.resolve();
   private terminating:Promise<'exited'|'unverified'>|undefined;
-  private constructor(readonly role:ServiceRole,readonly key:string,private readonly child:TrackedChild,private readonly launch:ServiceLaunch,private readonly secrets:string[]){}
+  private constructor(readonly role:ServiceRole,readonly key:string,private readonly child:TrackedChild,private readonly launch:ServiceLaunch,private readonly secrets:string[]){
+    this.exited=new Promise<void>(resolve=>child.once('exit',()=>resolve()));this.drained=new Promise<void>(resolve=>child.once('close',()=>resolve()));
+  }
   static async start(role:ServiceRole,key:string,launch:ServiceLaunch,readyMs:number):Promise<Service>{
     await mkdir(launch.root,{recursive:true,mode:0o700});
     const child=await launchProcess(launch.directory,{tool:'ghidra',role:'native-'+role,installation:launch.installation},launch.executable,launch.arguments,
@@ -68,11 +70,21 @@ class Service {
         }
         if(this.buffer.length>lineLimit)void this.abort('tool.output.limit');
       });
-      // The request fails once its output has drained (stdio closed, bounded), so its failure carries all of it.
-      child.once('exit',()=>{clearTimeout(timer);this.dead=true;if(!started)reject(failure('Native service exited before it was ready.','tool.exit.code'));
-        void Promise.race([new Promise(resolve=>child.once('close',resolve)),new Promise(resolve=>setTimeout(resolve,1000).unref())]).then(()=>this.abort('tool.exit.code'));});
-      child.stdin!.on('error',()=>{void this.abort('tool.exit.code');});
+      child.once('exit',()=>{clearTimeout(timer);this.dead=true;if(!started)reject(failure('Native service exited before it was ready.','tool.exit.code'));void this.abortDrained();});
+      child.stdin!.on('error',()=>{void this.abortDrained();});
     });
+  }
+  private readonly exited:Promise<void>;private readonly drained:Promise<void>;
+  /**
+   * A service whose process ended (or whose input broke) fails its request only after its output drained: exit,
+   * then closed stdio, each bounded, so the failure carries all of that request's output.
+   */
+  private async abortDrained(){
+    this.dead=true;
+    const bounded=(promise:Promise<void>)=>Promise.race([promise,new Promise<void>(resolve=>setTimeout(resolve,1000).unref())]);
+    if(!this.exitedNow())await bounded(this.exited);
+    await bounded(this.drained);
+    return this.abort('tool.exit.code');
   }
   /** Per-request stderr beside its request file, bounded and redacted, as one-shot helpers retained it. */
   private requestStderr(waiter:Pending){return this.redact(Buffer.concat(this.stderr).subarray(Math.max(0,waiter.stderrFrom-this.stderrStart)).toString('utf8')).slice(-stderrLimit);}
@@ -134,7 +146,7 @@ class Service {
           const abort=()=>{void this.abort('tool.cancelled');};signal.addEventListener('abort',abort,{once:true});
           const done=<T>(settle:(value:T)=>void)=>(value:T)=>{signal.removeEventListener('abort',abort);settle(value);};
           this.inflight={id,timer,requestFile,stderrFrom:this.stderrTotal,resolve:done(resolve),reject:done(reject)};
-          try{this.child.stdin!.write(JSON.stringify({id,request:requestFile})+'\n');}catch{void this.abort('tool.exit.code');}
+          try{this.child.stdin!.write(JSON.stringify({id,request:requestFile})+'\n');}catch{void this.abortDrained();}
         });
       }finally{lease.release();}
     });

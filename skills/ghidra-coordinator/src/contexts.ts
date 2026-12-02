@@ -675,7 +675,9 @@ export class GhidraContexts {
   }
   async updateNative(scope:Scope,request:string){
     await this.open(scope,request);let context=this.workspace.context(scope);
-    const record=await this.selected(scope);await this.capture(record);
+    const record=await this.selected(scope),captured=await this.capture(record);
+    // The exact bytes handed to Update are recorded first: recovery of an Update that never ran compares against them.
+    context=this.workspace.saveContext(scope,context.generation,{workingSnapshot:captured});
     // Park the warm worker instead of stopping its JVM; without a proved project release, stop it as before.
     if(!await this.park(record))await this.stopRecord(record,true,true,'view_replaced');
     const checkout=context.nativeCheckout!;

@@ -176,3 +176,20 @@ test('a check-in interrupted with its owner (intent still committed, request run
   assert.equal(f.workspace.request(f.q.id).state,'failed');assert.equal((f.workspace.request(f.q.id).result as any).reason,'not_sent');
   assert.equal(f.workspace.activePublication(f.scope.target),undefined);
 });
+
+test('Update records the exact bytes it hands over, so an Update that never ran is recognised against them',async t=>{
+  const f=await recoveryFixture(t),w=f.workspace;
+  const merge=w.reserveRequest(f.scope,'ghidra.merge',{},'fresh-bytes').request;w.startRequest(merge.id,{kind:'native-merge'});
+  // Ghidra rewrote the saved buffers on open: the capture before Update differs from the recorded working snapshot.
+  const captured=await f.localReceipt('f'.repeat(64));f.state.status={...f.state.status,saved:{...f.saved,fingerprint:'f'.repeat(64)}};
+  const backend=f.backend() as any;
+  Object.assign(backend,{open:async()=>w.context(f.scope),selected:async()=>({binding:{}}),capture:async()=>captured,park:async()=>true});
+  f.server.nativeCheckout=async()=>{throw new CliError('Tool execution did not complete successfully: exit_code.',{code:'tool.exit.code',result:{memory:'exhausted'}});};
+  await assert.rejects(backend.updateNative(f.scope,merge.id),(e:any)=>e.code==='coordinator.notSent');
+  assert.equal(w.context(f.scope).workingSnapshot!.id,captured.id);
+  // Had the owner stopped instead, recovery compares the checkout with those bytes.
+  w.recordRequest(merge.id,'unknown',{state:'unknown'});
+  const status=f.state.status;f.server.nativeCheckout=async(_b:unknown,q:Record<string,unknown>)=>{f.calls.push(q);return status;};
+  await new Research(w,async()=>f.backend()).reconcileRequests(f.scope,f.backend());
+  assert.equal(w.request(merge.id).state,'failed');assert.equal((w.request(merge.id).result as any).reason,'not_sent');
+});
