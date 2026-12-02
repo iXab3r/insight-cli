@@ -32,6 +32,8 @@ export interface ResearchBackend {
   publishNative?(publication:Publication):Promise<{state:'published';revision:number;snapshot?:Artifact;observation?:Record<string,unknown>}|{state:'conflict';applied:0;conflict?:string}>;
   /** Keep a verified publication's checkout as the context's working copy at the published version; false keeps disposal. */
   continueNative?(scope:Scope,observation:Record<string,unknown>):Promise<boolean>;
+  /** Stop idle services and idle leased workers before exclusive maintenance. */
+  quiesce?():Promise<void>;
   dropNative?(scope:Scope,request?:string):Promise<void>;
   finishEmptyNative?(scope:Scope,request?:string):Promise<void>;
   recoverEmptyNative?(scope:Scope,request:string):Promise<{state:'verified';revision:number}|{state:'unknown'}>;

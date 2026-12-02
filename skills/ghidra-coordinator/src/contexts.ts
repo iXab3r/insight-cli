@@ -141,7 +141,7 @@ export class GhidraContexts {
   private async idleExit(binding:ProcessBinding):Promise<{at:string;reason:StopReason}|undefined>{
     try{const receipt=object(JSON.parse(await readFile(join(binding.root,'idle-exit.json'),'utf8')));
       if(receipt.pid===binding.pid&&typeof receipt.at==='string'&&Number.isFinite(Date.parse(receipt.at)))
-        return {at:receipt.at,reason:receipt.reason==='capacity_evicted'||receipt.reason==='runtime_changed'?receipt.reason:'idle_timeout'};}
+        return {at:receipt.at,reason:['capacity_evicted','runtime_changed','maintenance'].includes(String(receipt.reason))?receipt.reason as StopReason:'idle_timeout'};}
     catch{/* Absent or unreadable: the stop reason stays unknown. */}
   }
   private idleMs(){
@@ -150,7 +150,7 @@ export class GhidraContexts {
     return minutes*60000;
   }
   /** The process behind a receipt PID is gone or is no longer the recorded worker (PID reuse). */
-  private async workerGone(binding:ProcessBinding){return !alive(binding.pid)||await this.retiredWorker(binding);}
+  private async workerGone(binding:ProcessBinding){return !alive(binding.pid)||await this.retiredWorker(binding)||await this.retiredInventoryWorker(binding);}
   /** Wait up to `ms` for a worker that is retiring to exit. */
   private async awaitExit(binding:ProcessBinding,ms=30000){
     for(const deadline=Date.now()+ms;Date.now()<deadline;await delay(250))if(await this.workerGone(binding))return true;
@@ -200,8 +200,10 @@ export class GhidraContexts {
    * A worker that stopped by itself becomes an ordinary stop: its stop receipt, lifecycle reason and the
    * release of its credential. Returns the reason when the worker ended this way.
    */
-  private async settleRetired(binding:ProcessBinding):Promise<StopReason|undefined>{
-    const exit=await this.idleExit(binding);if(!exit||!await this.workerGone(binding))return;
+  private async settleRetired(binding:ProcessBinding,requested?:StopReason):Promise<StopReason|undefined>{
+    // A worker asked to stop that exited before writing its own receipt is settled with the requested reason.
+    const exit=await this.idleExit(binding)??(requested?{at:new Date().toISOString(),reason:requested}:undefined);
+    if(!exit||!await this.workerGone(binding))return;
     const path=join(binding.root,'stopped.json');
     if(!await exists(path)){
       await durable(path,{pid:binding.pid,tokenSecret:binding.tokenSecret,at:exit.at,reason:exit.reason});
@@ -209,16 +211,15 @@ export class GhidraContexts {
     }
     if(binding.context)this.capacity.slots.delete(binding.context);
     this.running.delete(binding.root);dropWorkerLease(binding.root);
-    await releaseStoppedContextCredential(this.directory(),binding,this.c.secrets,alive,()=>this.retiredWorker(binding));
+    await releaseStoppedContextCredential(this.directory(),binding,this.c.secrets,alive,()=>this.workerGone(binding));
     return exit.reason;
   }
   /** Ask an unheld leased worker to stop now and settle it; false when a command holds it. */
-  private async retireWorker(binding:ProcessBinding,reason:'capacity_evicted'|'runtime_changed'):Promise<boolean>{
+  private async retireWorker(binding:ProcessBinding,reason:'capacity_evicted'|'runtime_changed'|'maintenance'):Promise<boolean>{
     const result=await this.lease(binding,'retire',undefined,reason);
     if(result.state==='locked'||result.state==='absent')return false;
     if(!await this.awaitExit(binding))fail('busy','A context worker asked to stop has not exited yet; it is retained.');
-    if(!await this.settleRetired(binding)){if(binding.context)this.capacity.slots.delete(binding.context);this.running.delete(binding.root);dropWorkerLease(binding.root);}
-    return true;
+    await this.settleRetired(binding,reason);return true;
   }
   private async launchWorker(root: string, target: ResearchTarget, kind: ProcessBinding['kind'], program: string,
     mode: ToolMode, context: string|undefined, credentials: Record<string,string>): Promise<Running> {
@@ -271,17 +272,19 @@ export class GhidraContexts {
     this.running.set(root,record);
     const deadline=Date.now()+90000;
     try {
-      while(Date.now()<deadline&&child.exitCode===null&&child.signalCode===null&&!this.c.signal.aborted) {
+      let ready=false;
+      while(!ready&&Date.now()<deadline&&child.exitCode===null&&child.signalCode===null&&!this.c.signal.aborted) {
         try {
           const info=await record.http.instance();
           if(info.pid!==binding.pid||info.tcp_port!==endpointPort)fail('binding','Context endpoint belongs to a different native process.');
-          if(context)await recordLifecycle(this.workspace,context,{at:new Date().toISOString(),event:'start',reason:'native_launch',pid:binding.pid});
-          // A fresh worker is held by the command that launched it.
-          if(context&&['retiring','gone'].includes(await this.holdLease(binding)))fail('launch','Owned context worker stopped right after its start; its stage is retained.');
-          return record;
+          ready=true;
         } catch {await delay(100);}
       }
-      fail('launch','Owned Ghidra context did not become ready; its stage is retained.');
+      if(!ready)fail('launch','Owned Ghidra context did not become ready; its stage is retained.');
+      if(context)await recordLifecycle(this.workspace,context,{at:new Date().toISOString(),event:'start',reason:'native_launch',pid:binding.pid});
+      // A fresh worker is held by the command that launched it; a failure here is reported as is, never retried.
+      if(context&&['retiring','gone'].includes(await this.holdLease(binding)))fail('launch','Owned context worker stopped right after its start; its stage is retained.');
+      return record;
     } catch(error) {
       if(child.exitCode===null&&child.signalCode===null)child.kill('SIGTERM');
       for(let i=0;i<100&&child.exitCode===null&&child.signalCode===null;i++)await delay(50);
@@ -858,6 +861,8 @@ export class GhidraContexts {
         catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')continue;throw error;}
         if(object(value).context===context.id)fail('blocked','A project of this context still exists under another name; restore its directory.');
       }
+    // This owner's own idle native services are not foreign helpers.
+    await this.stopServices();
     const process=await runtimeProcesses(dirname(this.workspace.directory));
     if(this.capacity.slots.has(context.id)||process.some(p=>p.kind!=='server')||(await migrationProcessBlockers(this.c.appArguments.AppDataDirectory)).length)
       fail('busy','Stop or reconcile every Ghidra worker and native helper before giving up a missing checkout.');
@@ -1618,6 +1623,7 @@ public class ${name} extends GhidraScript {
     // bounded authenticated reads to establish ownership of previously orphaned children.
     const cleanup=this.fork({...this.c,signal:new AbortController().signal});
     let failures=0;
+    try{await this.stopServices();}catch{failures++;}
     try {await cleanup.inventory();}catch {failures++;}
     for(const record of [...this.running.values()]) {
       try {
@@ -1646,6 +1652,22 @@ public class ${name} extends GhidraScript {
     for(const {record} of candidates.sort((a,b)=>b.idleForMs-a.idleForMs))
       if(await this.retireWorker(record.binding,'capacity_evicted'))return;
   }
+  /**
+   * Before exclusive maintenance (GC, migration, runtime changes): stop this owner's native services and ask every
+   * idle leased worker, including detached ones, to stop. Their work is saved; a worker held by a command stays
+   * and the maintenance admission then refuses as before.
+   */
+  async quiesce(){
+    await this.stopServices();
+    if(!this.capacity.inventory)this.capacity.inventory=this.inventory().catch(error=>{this.capacity.inventory=undefined;throw error;});
+    await this.capacity.inventory;
+    for(const record of [...this.running.values()]){
+      const {binding}=record;
+      if(binding.kind==='context'&&binding.mode==='headless'&&binding.leasePort&&!await this.workerGone(binding))await this.retireWorker(binding,'maintenance');
+    }
+  }
+  /** This owner's native services; servers without them (tests, external adapters) have nothing to stop. */
+  private async stopServices(){await (this.server() as Partial<GhidraServer>).stopServices?.();}
   private async detachable(record:Running){
     const {binding}=record;
     if(!binding.leasePort||binding.kind!=='context'||binding.mode!=='headless'||!binding.context||!alive(binding.pid))return false;

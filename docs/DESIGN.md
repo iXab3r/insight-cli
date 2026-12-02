@@ -560,7 +560,15 @@ human/JSON and JSON-RPC. Profile AppData owns SQLite/WAL, worker receipts, stage
 Passwords and per-publisher bridge tokens are injected from Factory secrets into owned process
 environments, never profile JSON. Publisher HTTP/UDS endpoints require that private token; status
 returns only a secret-key reference. Reader processes receive no publisher credential or token.
-Readers and publisher use distinct server accounts. For the owned local server, the actual reader and publisher
+Readers and publisher use distinct server accounts. Native checkout operations and independent
+reads run in long-lived trusted service JVMs of the CLI owner (`InsightNativeService`, at most two
+per role), never in a context worker and never with agent code: a publisher service holds only
+publisher credentials and a reader service only reader credentials. Ghidra initializes once per
+service; each request keeps the one-shot helper's request file, journal, server connection and
+result shape. A timeout, cancellation or service exit kills that service, so an in-flight request
+has exactly the outcome a killed one-shot helper had; a request never written to a service is
+sent elsewhere. Services stop with their owner and before exclusive maintenance; a service that
+cannot start leaves one-shot helpers in charge. For the owned local server, the actual reader and publisher
 role check runs once per authenticated server process and is recorded in `server/authority.json`;
 a restarted server is checked again, and every native operation still verifies its own role. Investigator CLI operations expose inspection
 and proposal submission only. Ghidra Server ACLs must restrict readers; advisory locks do not

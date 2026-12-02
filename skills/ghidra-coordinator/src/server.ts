@@ -14,6 +14,7 @@ import { fail, object, stable, text, digest } from './model.js';
 import { nativeHelpers,nativeJvmDirectories,nativeExtensionArguments, type NativeInputs } from './native-inputs.js';
 import {parseDomainJson} from './json.js';
 import {timed} from './internal-timing.js';
+import {NativeServices,type ServiceRole} from './native-service.js';
 
 export interface ServerBinding {
   mode: 'local' | 'external'; origin: string; repository: string;
@@ -43,6 +44,11 @@ export async function retireReusedServer(directory:string,control:string,local:L
 }
 /** Native operation names are code-defined; anything else is reported as a fixed category. */
 function operationLabel(value:unknown){return typeof value==='string'&&/^[a-z][a-z-]{0,39}$/.test(value)?value:'other';}
+/** Shared interpretation of one native helper result, from a one-shot helper or a service. */
+function interpret(result:Record<string,unknown>){
+  if(result.state==='unknown'&&typeof result.reason==='string')fail(result.code==='migration'?'migration':'unknown',result.reason,{diagnostic:result.diagnostic});
+  if(result.error||result.state==='failed')fail('authorization','Native server operation did not establish its outcome.');return result;
+}
 async function durable(path: string, value: unknown) {
   const temporary = path + '.new-' + randomUUID(), handle = await open(temporary, 'wx', 0o600);
   try { await handle.writeFile(stable(value)); await handle.sync(); } finally { await handle.close(); }
@@ -69,7 +75,7 @@ async function ports(count: number): Promise<number> {
 /** Own local startup; external profiles connect without taking ownership of their server. */
 export class GhidraServer {
   constructor(readonly directory: string, private readonly inputs: NativeInputs, private readonly c: CommandContext,
-    private readonly state: {initializing?: Promise<ServerBinding>; child?: ChildProcess} = {}) {}
+    private readonly state: {initializing?: Promise<ServerBinding>; child?: ChildProcess; services?: NativeServices} = {}) {}
   fork(c: CommandContext) {return new GhidraServer(this.directory,this.inputs,c,this.state);}
   private root() { return join(this.directory, 'server'); }
   private async run(label: string, main: string, args: string[], environment: Record<string,string> = {}, input?: string, acceptedCodes=[0],timeoutMilliseconds=120000): Promise<Record<string,unknown>> {
@@ -82,9 +88,27 @@ export class GhidraServer {
     const output=await runTool(this.c,{tool:'ghidra',role:label,installation:this.inputs.fingerprint,executable:this.inputs.java,arguments:['-Djava.awt.headless=true','-Dghidra.home='+this.inputs.ghidraHome,
       ...nativeJvmDirectories(root),...nativeExtensionArguments(this.inputs),'-cp',classes+delimiter+this.inputs.classpath,main,...args],cwd:root,environment, input,acceptedCodes,timeoutMs:timeoutMilliseconds,maxOutputBytes:1024*1024});
     let result;try{result=object(parseDomainJson(output.stdout));}catch{fail('malformed','Native server operation returned malformed content.');}
-    if(result.state==='unknown'&&typeof result.reason==='string')fail(result.code==='migration'?'migration':'unknown',result.reason,{diagnostic:result.diagnostic});
-    if(result.error||result.state==='failed')fail('authorization','Native server operation did not establish its outcome.');return result;
+    return interpret(result);
   }
+  /**
+   * Hot native operations run in a long-lived service of the same trusted helper code with the role's own
+   * credentials; a service that cannot be used leaves the one-shot helper in charge (nothing was sent).
+   */
+  private async viaService(role:ServiceRole,label:string,main:string,requestFile:string,binding:ServerBinding,timeoutMilliseconds:number){
+    const credentials=await this.credentials(binding,role);
+    const key=digest({origin:binding.origin,repository:binding.repository,user:credentials.GHIDRA_SERVER_USER,secret:role==='reader'?binding.readerSecret:binding.publisherSecret,runtime:this.inputs.fingerprint});
+    const services=this.state.services??=new NativeServices();
+    const value=await services.call(role,key,async()=>{
+      const root=join(this.root(),'services',role+'-'+randomUUID());
+      const classes=await nativeHelpers(this.directory,this.inputs,this.c);
+      return {directory:this.c.appArguments.AppDataDirectory,installation:this.inputs.fingerprint,executable:this.inputs.java,root,
+        arguments:['-Djava.awt.headless=true','-Dghidra.home='+this.inputs.ghidraHome,...nativeJvmDirectories(root),...nativeExtensionArguments(this.inputs),'-cp',classes+delimiter+this.inputs.classpath,'InsightNativeService',role],
+        environment:{PATH:this.c.environment.PATH??process.env.PATH,HOME:root,TMPDIR:root,...(process.platform==='win32'?{SystemRoot:process.env.SystemRoot,WINDIR:process.env.WINDIR,ComSpec:process.env.ComSpec,TEMP:root,TMP:root,USERPROFILE:root,LOCALAPPDATA:root,APPDATA:root}:{}),...credentials}};
+    },requestFile,timeoutMilliseconds,this.c.signal);
+    return value===undefined?this.run(label,main,[requestFile],credentials,undefined,[0],timeoutMilliseconds):interpret(object(value));
+  }
+  /** Stop this owner's idle native services (maintenance admission, disposal). */
+  async stopServices(){const services=this.state.services;this.state.services=undefined;await services?.stop();}
 
   async credentials(binding: ServerBinding, role: 'reader' | 'publisher'): Promise<Record<string,string>> {
     const url = new URL(binding.origin);
@@ -101,7 +125,7 @@ export class GhidraServer {
   private async nativeCheckoutCall(binding:ServerBinding,request:Record<string,unknown>){
     const root=join(this.root(),'native-calls',randomUUID());await mkdir(root,{recursive:true,mode:0o700});
     const input=join(root,'request.json');await durable(input,request);
-    return this.run('native-checkout','InsightNativeCheckout',[input],await this.credentials(binding,'publisher'),undefined,[0],ghidraBudget(this.c.profile.values,'save'));
+    return this.viaService('publisher','native-checkout','InsightNativeCheckout',input,binding,ghidraBudget(this.c.profile.values,'save'));
   }
   async nativeMigration(binding:ServerBinding,request:Record<string,unknown>){
     return timed('native.call','migration.'+operationLabel(request.operation),()=>this.nativeMigrationCall(binding,request));
@@ -117,7 +141,7 @@ export class GhidraServer {
   private async nativeReadCall(binding:ServerBinding,request:Record<string,unknown>){
     const root=join(this.root(),'native-reads',randomUUID());await mkdir(root,{recursive:true,mode:0o700});
     const input=join(root,'request.json');await durable(input,{...request,repository:binding.repository});
-    return this.run('native-read','InsightNativeRead',[input],await this.credentials(binding,'reader'),undefined,[0],ghidraBudget(this.c.profile.values,'save'));
+    return this.viaService('reader','native-read','InsightNativeRead',input,binding,ghidraBudget(this.c.profile.values,'save'));
   }
   async inspect(snapshot:string,request:string) {return this.run('snapshot-inspect','insight.nativecheckout.InsightSnapshotInspect',[snapshot,request]);}
   async sdkFile(operation:string,p:Record<string,unknown>){

@@ -89,21 +89,25 @@ test('a worker that stopped by itself becomes an ordinary stop with its reason a
 test('capacity eviction retires only the longest-idle unheld worker',async t=>{
   const f=await recoveryFixture(t),backend=f.backend() as unknown as Internals;const retired:string[]=[];
   const worker=async(name:string,state:'idle'|'held',idleForMs:number)=>{
-    const root=join(f.workspace.directory,'evict-'+name);await mkdir(root,{recursive:true});
+    const root=join(f.workspace.directory,'ghidra-native','context','c_'+name,'w-'+name);await mkdir(root,{recursive:true});
     const leasePort=await leaseServer(t,(request,response)=>{
       if(request.action==='retire'){if(state==='held')return reply(response,423,{state,pid:process.pid,holders:1});retired.push(name);return reply(response,200,{state:'retiring',pid:process.pid,holders:0,idleForMs});}
       reply(response,200,{state,pid:process.pid,holders:state==='held'?1:0,idleForMs});
     });
     const binding={kind:'context',mode:'headless',context:'c_'+name,pid:process.pid,root,tokenSecret:'context-'+randomUUID(),leasePort};
+    await writeFile(join(root,'process.json'),JSON.stringify(binding));
     backend.running.set(root,{binding});backend.capacity.slots.add(binding.context);return binding;
   };
   await worker('recent',"idle",1000);await worker('busy','held',0);await worker('oldest','idle',90000);
   const statusOnly=backend.lease.bind(backend);
   (backend as unknown as {lease:Lease}).lease=async(binding,action,holder,reason)=>{const result=await statusOnly(binding,action,holder,reason);
     // The process is gone once retirement is accepted, as after a real exit.
-    if(action==='retire'&&result.state==='retiring')binding.pid=dead;return result;};
+    if(action==='retire'&&result.state==='retiring'){binding.pid=dead;await writeFile(join(String(binding.root),'process.json'),JSON.stringify(binding));}return result;};
   await backend.evictIdle('c_requesting');
   assert.deepEqual(retired,['oldest']);assert.equal(backend.capacity.slots.has('c_oldest'),false);assert.equal(backend.capacity.slots.has('c_busy'),true);assert.equal(backend.capacity.slots.has('c_recent'),true);
+  // The evicted worker exited without its own receipt: it is still settled as an ordinary stop with its credential released.
+  const evicted=JSON.parse(await readFile(join(f.workspace.directory,'ghidra-native','context','c_oldest','w-oldest','stopped.json'),'utf8'));
+  assert.equal(evicted.reason,'capacity_evicted');assert.equal(f.deleted.length,1);
 });
 
 test('owner disposal detaches only opened headless context workers that carry an idle lease',async t=>{
@@ -170,4 +174,17 @@ test('backups proved disposable by the checkout journals are pruned before conti
   const second=await continuationFixture(t);
   second.f.server.nativeCheckout=(async()=>({...second.observed,state:'pruned',pruned:[],projectFiles:[second.program,second.program+'.keep']})) as typeof second.f.server.nativeCheckout;
   assert.equal(await second.backend.continueNative(second.f.scope,{...second.observed,projectFiles:[second.program,second.program+'.keep']}),false);
+});
+
+test('a self-stopped worker whose PID now belongs to another process is gone, not busy',async t=>{
+  const f=await recoveryFixture(t),context=f.workspace.context(f.scope).id;
+  const backend=f.backend() as unknown as Internals&{retiredInventoryWorker:(binding:unknown)=>Promise<boolean>};
+  const root=join(f.workspace.directory,'ghidra-native','context',context,'w-reused');await mkdir(root,{recursive:true});
+  // The PID is alive (reused by this test process); the supervisor proves a different birth.
+  const binding={kind:'context',mode:'headless',context,target:f.scope.target,pid:process.pid,root,tokenSecret:'context-'+randomUUID(),leasePort:await closedPort()};
+  await writeFile(join(root,'process.json'),JSON.stringify(binding));
+  await writeFile(join(root,'idle-exit.json'),JSON.stringify({schema:1,pid:process.pid,at:new Date().toISOString(),idleMs:900000,reason:'idle_timeout'}));
+  backend.retiredInventoryWorker=async()=>true;
+  const started=Date.now();assert.equal((await backend.lease(binding,'acquire',randomUUID())).state,'gone');assert.ok(Date.now()-started<5000,'No wait for an unrelated process');
+  assert.equal(await backend.settleRetired(binding),'idle_timeout');assert.ok(f.deleted.includes(binding.tokenSecret));
 });

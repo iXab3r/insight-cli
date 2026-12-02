@@ -227,33 +227,50 @@ public final class InsightNativeCheckout {
         for(var checkout:repository.getCheckouts("/",name))require(checkout.getCheckoutId()!=id,"Owned checkout remains");
         return Map.of("state","abandoned","terminated",present);
     }
+    /** One-shot helper: one request file, one JSON result line, then exit. */
     public static void main(String[] args){
-        var output=System.out;System.setOut(System.err);Project project=null;GhidraServerManager server=null;
+        var output=System.out;System.setOut(System.err);Map<String,Object> result;
+        try{require(args.length==1,"Owned request required");initialize();result=handle(Path.of(args[0]));}
+        catch(Throwable failure){failure.printStackTrace(System.err);result=unknown(failure);}
+        output.println(GSON.toJson(result));System.exit(0);
+    }
+    private static boolean registered;
+    /** Ghidra and the stock multi-user merge factory are initialized once per JVM (helper or long-lived service). */
+    static synchronized void initialize()throws Exception {
+        if(!Application.isInitialized())Application.initializeApplication(new GhidraApplicationLayout(),new HeadlessGhidraApplicationConfiguration());
+        if(!registered){
+            Class.forName("ghidra.program.database.ProgramMultiUserMergeManagerFactory");
+            PluggableServiceRegistry.registerPluggableService(ghidra.program.database.ProgramMultiUserMergeManagerFactory.class,new Factory());registered=true;
+        }
+    }
+    static Map<String,Object> unknown(Throwable failure){
+        return Map.of("state","unknown","diagnostic",failure.getClass().getSimpleName(),"reason",Objects.toString(failure.getMessage(),failure.toString()),"code",failure instanceof InsightNativeMigration.Required?"migration":"unknown");
+    }
+    /** One native checkout operation. Per-request state is reset, so a long-lived service handles requests independently. */
+    static Map<String,Object> handle(Path requestFile){
+        Project project=null;GhidraServerManager server=null;
         Map<String,Object> out=new LinkedHashMap<>();
+        permitMerge=true;HeadlessProgramMergeManager.invocations=0;HeadlessProgramMergeManager.phases.clear();
         try {
-            require(args.length==1,"Owned request required");
-            JsonObject q=JsonParser.parseString(Files.readString(Path.of(args[0]))).getAsJsonObject();
+            JsonObject q=JsonParser.parseString(Files.readString(requestFile)).getAsJsonObject();
             boolean abandoning=text(q,"operation").equals("abandon");
             Path root=abandoning?Path.of(text(q,"root")):Path.of(text(q,"root")).toRealPath();
             JsonObject owner=abandoning?q.getAsJsonObject("owner"):JsonParser.parseString(Files.readString(root.resolve("native-owner.json"))).getAsJsonObject();
             require(owner.equals(q.getAsJsonObject("owner")),"Native owner receipt changed");
             require(text(owner,"protocol").equals("native-checkout-v1")&&text(owner,"path").equals("/"+text(owner,"target")+".bin"),"Malformed native binding");
             String operation=text(q,"operation"),path=text(owner,"path"),name=path.substring(1);
-            Application.initializeApplication(new GhidraApplicationLayout(),new HeadlessGhidraApplicationConfiguration());
-            Class.forName("ghidra.program.database.ProgramMultiUserMergeManagerFactory");
-            PluggableServiceRegistry.registerPluggableService(ghidra.program.database.ProgramMultiUserMergeManagerFactory.class,new Factory());
             server=new GhidraServerManager();server.connect();require(server.isConnected(),"Native repository disconnected");
             RepositoryAdapter repository=server.server().getRepository(text(owner,"repository"));repository.connect();
             require(repository.getUser().hasWritePermission()&&repository.getUser().getName().equals(System.getenv("GHIDRA_SERVER_USER")),"Publisher authority required");
             if(abandoning){
-                out.putAll(abandon(repository,q,owner));repository.disconnect();server.disconnect();output.println(GSON.toJson(out));System.exit(0);
+                out.putAll(abandon(repository,q,owner));repository.disconnect();server.disconnect();server=null;return out;
             }
             ProjectLocator locator=new ProjectLocator(root.toString(),"view");Projects manager=new Projects();
             // After a proved release the project is never reopened: an interrupted deletion can leave it unreadable.
             if((operation.equals("release")||operation.equals("drop"))&&released(root,q)){
                 require(Arrays.stream(repository.getCheckouts("/",name)).noneMatch(c->c.getCheckoutId()==q.get("checkoutId").getAsLong()),"Owned checkout remains");
                 if(operation.equals("drop"))deleteReleased(root,locator);
-                repository.disconnect();server.disconnect();output.println("{\"state\":\""+(operation.equals("drop")?"dropped":"released")+"\"}");System.exit(0);
+                repository.disconnect();server.disconnect();server=null;return new LinkedHashMap<>(Map.of("state",operation.equals("drop")?"dropped":"released"));
             }
             if(operation.equals("create")&&!locator.getMarkerFile().exists())project=manager.createProject(locator,repository,false);
             else project=manager.openProject(locator,false,false);
@@ -405,8 +422,10 @@ public final class InsightNativeCheckout {
             history(repository,path,out);out.putIfAbsent("state","ready");out.put("guiWindows",java.awt.Window.getWindows().length);
             require(java.awt.Window.getWindows().length==0,"Unexpected GUI window");
             if(project!=null){project.close();project=null;}repository.disconnect();server.disconnect();server=null;
-            output.println(GSON.toJson(out));System.exit(0);
-        }catch(Throwable failure){failure.printStackTrace(System.err);if(project!=null)project.close();if(server!=null)server.disconnect();
-            output.println(GSON.toJson(Map.of("state","unknown","diagnostic",failure.getClass().getSimpleName(),"reason",Objects.toString(failure.getMessage(),failure.toString()),"code",failure instanceof InsightNativeMigration.Required?"migration":"unknown")));System.exit(0);}
+            return out;
+        }catch(Throwable failure){failure.printStackTrace(System.err);
+            try{if(project!=null)project.close();}catch(Throwable ignored){/* The original failure decides the outcome. */}
+            try{if(server!=null)server.disconnect();}catch(Throwable ignored){/* The original failure decides the outcome. */}
+            return unknown(failure);}
     }
 }

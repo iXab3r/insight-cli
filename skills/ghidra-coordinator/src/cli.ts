@@ -84,6 +84,7 @@ class Owner {
     this.runtimeChanging.add(directory);
     try{
       if(!quiescent)return await action();
+      if(current)await (await current.backend)?.quiesce?.();
       const processes=await runtimeProcesses(directory);if(processes.length)fail('busy','Close Ghidra contexts and stop the owned server before changing or checking the runtime.',{processes});
       if(current){await (await current.backend)?.dispose();current.workspace.close();this.profiles.delete(directory);}
       return await withToolLock(directory,'ghidra',action,c.signal);
@@ -141,6 +142,8 @@ class Owner {
     if(profile.tasks.size)fail('busy','Finish research operations before '+name+'.');
     this.runtimeChanging.add(c.appArguments.AppDataDirectory);
     try{
+      // Idle services and idle warm workers hold saved work only; held ones keep the refusal below.
+      await (await selected.backend()).quiesce?.();
       // A missing private-worker receipt does not prove an interrupted native helper stopped.
       const helpers=await migrationProcessBlockers(c.appArguments.AppDataDirectory);
       const workers=(await runtimeProcesses(analysisDirectory(c))).filter(p=>p.kind!=='server');

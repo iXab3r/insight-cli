@@ -34,11 +34,13 @@ test('writer admission follows the order of live waiters and ignores abandoned m
  const root=await fixture(t),directory=join(root,'order'),store=new AuditStore(directory,undefined,{admissionMs:400});store.append(randomUUID(),'targets list','command.started');
  const {writeFile:write,readdir:list}=await import('node:fs/promises');
  // An older waiter of a live process keeps priority until this writer's own deadline.
- const older='.writer-'+String(Date.now()-50).padStart(13,'0')+'-'+process.pid+'-'+'0'.repeat(16);await write(join(directory,older),'');
+ const marker=(start:number,deadline:number,pid:number,tag:string)=>'.writer-'+String(start).padStart(13,'0')+'-'+String(deadline).padStart(13,'0')+'-'+pid+'-'+tag.repeat(16);
+ const older=marker(Date.now()-50,Date.now()+10000,process.pid,'0');await write(join(directory,older),'');
  let started=performance.now();store.append(randomUUID(),'targets list','command.started');assert.ok(performance.now()-started>=350,'A younger writer jumped an older live waiter');
  assert.deepEqual((await list(directory)).sort(),['activity.sqlite',older].sort());
  // Markers of dead processes and markers older than any admission wait never block and are removed.
- const dead='.writer-'+String(Date.now()-50).padStart(13,'0')+'-2147483646-'+'1'.repeat(16),abandoned='.writer-'+String(Date.now()-120000).padStart(13,'0')+'-'+process.pid+'-'+'2'.repeat(16);
+ // A marker past its own deadline is abandoned even when its PID is alive (for example, reused).
+ const dead=marker(Date.now()-50,Date.now()+10000,2147483646,'1'),abandoned=marker(Date.now()-5000,Date.now()-2000,process.pid,'2');
  await rm(join(directory,older));await write(join(directory,dead),'');await write(join(directory,abandoned),'');
  started=performance.now();store.append(randomUUID(),'targets list','command.started');assert.ok(performance.now()-started<350);
  assert.deepEqual(await list(directory),['activity.sqlite']);assert.equal(store.list().count,3);

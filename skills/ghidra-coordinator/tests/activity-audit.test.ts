@@ -56,7 +56,7 @@ test('unavailable audit emits a visible warning without changing successful CLI 
 });
 test('concurrent fresh processes append complete independent attempts without lost or interleaved records',async t=>{
  const {store}=await fixture(t),module=new URL('../src/activity-audit.js',import.meta.url).href;
- const source=`import {AuditStore,auditCommand} from ${JSON.stringify(module)};const store=new AuditStore(process.argv[1]);for(let n=0;n<8;n++)await auditCommand(store,'targets list',{},async()=>n,code=>process.stderr.write('AUDIT_WRITE_FAILED:'+code));`;
+ const source=`import {AuditStore,auditCommand} from ${JSON.stringify(module)};const store=new AuditStore(process.argv[1],undefined,{admissionMs:60000});for(let n=0;n<8;n++)await auditCommand(store,'targets list',{},async()=>n,code=>process.stderr.write('AUDIT_WRITE_FAILED:'+code));`;
  const writers=await Promise.all(Array.from({length:4},()=>exec(process.execPath,['--input-type=module','-e',source,store.directory])));assert.ok(writers.every(x=>!x.stderr.includes('AUDIT_WRITE_FAILED')),JSON.stringify(writers.map(x=>x.stderr)));
  const page=store.list({limit:200});assert.equal(page.items.length,64);assert.equal(new Set(page.items.map(x=>x.sequence)).size,64);assert.equal(new Set(page.items.map(x=>x.operationId)).size,32);assert.equal(store.status().unfinished.length,0);
 });

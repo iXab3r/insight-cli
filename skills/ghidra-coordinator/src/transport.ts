@@ -23,7 +23,8 @@ export class HttpBridge {
     const url = new URL(path, this.endpoint);
     // Import includes synchronous auto-analysis. Keep discovery/ordinary requests short,
     // while allowing a real executable to finish its first analysis without losing the reply.
-    const saving=path==='/save_program'||path==='/export_program';
+    // The headless bridge saves inside open_program (Ghidra's open-time rewrite), so it shares the save budget.
+    const saving=path==='/save_program'||path==='/export_program'||path==='/open_program';
     const timeoutMilliseconds=this.timeoutMilliseconds??(saving?this.saveTimeoutMilliseconds:path==='/import_file'?600000:30000);
     const signal=this.signal?AbortSignal.any([this.signal,AbortSignal.timeout(timeoutMilliseconds)]):AbortSignal.timeout(timeoutMilliseconds);
     const transportFailure=(error:unknown,phase:TransportPhase)=>{

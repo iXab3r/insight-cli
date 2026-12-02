@@ -33,21 +33,21 @@ export function auditStorageMode(db:DatabaseSync){return {autoVacuum:Number(db.p
 export function requireAuditStorageMode(db:DatabaseSync){const mode=auditStorageMode(db);if(mode.autoVacuum!==1||mode.journalMode!=='delete')auditUnavailable();}
 const writerWait=new Int32Array(new SharedArrayBuffer(4));
 const pause=(ms:number)=>{if(ms>0)Atomics.wait(writerWait,0,0,ms);};
-const waiterName=/^\.writer-(\d{13})-(\d+)-([a-f0-9]{16})$/;
+const waiterName=/^\.writer-(\d{13})-(\d{13})-(\d+)-([a-f0-9]{16})$/;
 /** Older waiters of live processes, oldest first; stale or foreign entries never block admission. */
 function olderWaiters(directory:string,own:string,now:number){
  let names:string[];try{names=readdirSync(directory);}catch{return [];}
  return names.filter(name=>{
   const match=waiterName.exec(name);if(!match||name>=own)return false;
-  const at=Number(match[1]),pid=Number(match[2]);
-  // A waiter gives up after its admission deadline; anything older is an abandoned marker.
-  if(now-at>maximumAdmissionMs+1000||!live(pid)){try{unlinkSync(join(directory,name));}catch{/* Another writer removed it. */}return false;}
+  const deadline=Number(match[2]),pid=Number(match[3]);
+  // A waiter gives up at its own admission deadline; a marker past it (or of a dead process) is abandoned,
+  // so even a reused PID can hold others back no longer than that waiter's own wait.
+  if(now>deadline+1000||!live(pid)){try{unlinkSync(join(directory,name));}catch{/* Another writer removed it. */}return false;}
   return true;
  });
 }
 function live(pid:number){try{process.kill(pid,0);return true;}catch(error){return (error as NodeJS.ErrnoException).code==='EPERM';}}
 export const auditAdmissionMs=3000;
-const maximumAdmissionMs=60000;
 /**
  * Fair writer admission across processes. SQLite has no queue: a continuously re-entering writer can win every
  * free interval and starve others past the deadline. Each writer registers an ordered waiter marker, only the
@@ -56,7 +56,7 @@ const maximumAdmissionMs=60000;
  */
 export function acquireAuditWriter(db:DatabaseSync,directory:string,admissionMs=auditAdmissionMs){
  const started=Date.now(),deadline=performance.now()+admissionMs;let attempt=0;
- const own='.writer-'+String(started).padStart(13,'0')+'-'+process.pid+'-'+randomBytes(8).toString('hex'),marker=join(directory,own);
+ const own='.writer-'+String(started).padStart(13,'0')+'-'+String(started+admissionMs).padStart(13,'0')+'-'+process.pid+'-'+randomBytes(8).toString('hex'),marker=join(directory,own);
  let registered=false;try{writeFileSync(marker,'',{flag:'wx',mode:0o600});registered=true;}catch{/* Without a marker this writer contends unordered, as before. */}
  try{
   for(;;){

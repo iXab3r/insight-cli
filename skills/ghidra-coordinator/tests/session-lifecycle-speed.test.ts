@@ -65,3 +65,20 @@ test('merge continues in the published checkout by default, releases it with --c
   continuation='no';await edit('three');await f.json(app,['ghidra','merge',...selectors]);assert.deepEqual(calls,{continued:2,dropped:2});
   continuation='throw';await edit('four');assert.equal((await f.json(app,['ghidra','merge',...selectors]) as {state:string}).state,'merged');assert.deepEqual(calls,{continued:3,dropped:3});
 });
+
+test('closing a context whose worker already stopped does not relaunch it',async t=>{
+  const {createCliFixture}=await import('@eyeauras/cli-factory/testing'),{createInsightCli}=await import('../src/cli.js');
+  const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']}]});
+  let opens=0,closes=0,stopped=false;
+  const app=f.createApplication(runtime=>createInsightCli({runtime,backend:workspace=>{
+    const backend=new SessionBackend(workspace),open=backend.open.bind(backend),close=backend.close.bind(backend);
+    Object.assign(backend,{open:async(...args:Parameters<typeof open>)=>{opens++;return open(...args);},close:async(...args:Parameters<typeof close>)=>{closes++;return close(...args);},closed:async()=>stopped});
+    return backend;}}));
+  const input=join(f.root,'close.exe');await writeFile(input,'owned close fixture');
+  const scope=await f.json(app,['ghidra','open',input,'--session','new']) as {session:string;target:string},selectors=['--session',scope.session,'--target',scope.target];
+  // A running worker is closed through its own save/stop.
+  await f.json(app,['ghidra','close',...selectors]);assert.equal(closes,1);
+  const before=opens;stopped=true;
+  assert.equal((await f.json(app,['ghidra','close',...selectors,'--request-id','close-stopped']) as {state:string}).state,'closed');
+  assert.equal(opens,before,'No relaunch to close a stopped worker');assert.equal(closes,1);
+});

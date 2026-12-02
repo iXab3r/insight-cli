@@ -220,6 +220,14 @@ attempts of the selected context per phase: `facade.queue` (context and target-l
 their parents; `unattributedMs` is root time not covered by a direct child. It neither starts nor
 probes Ghidra.
 
+Checkout, Update/check-in, release and exact-version reads run in warm native services of the
+CLI owner instead of one JVM per operation; the first native call after an owner start pays one
+service start. `ghidra diagnostics timings` shows them as `native.service`/`native.service.start`.
+Each CLI invocation also starts a client and connects to the owner (seconds); an agent issuing many
+commands should keep one `--json-rpc` session and send `cli.execute` requests through it
+([persistent research calls](persistent.md)).
+Closing a context whose worker already stopped does not relaunch it.
+
 An opened headless context worker stays warm across commands and outlives the CLI owner process.
 Each command holds the worker while it runs, so a held worker never stops. Without a command it
 stops by itself after `contextIdleMinutes` (profile setting, default 15, range 1–1440), counted from

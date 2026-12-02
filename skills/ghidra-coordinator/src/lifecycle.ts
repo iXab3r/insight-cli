@@ -40,12 +40,15 @@ export class Lifecycle {
       backend??=await this.backend();const unresolved=this.workspace.unresolved(selected);
       const closingExternal=operation==='close'&&unresolved.length>0&&unresolved.every(intent=>['debugger','ui'].includes(String(object(intent.execution??{}).kind)));
       const alreadyEnded=closingExternal&&backend.closed?await backend.closed(selected):false;
-      if(!closingExternal)await backend.open(selected);const before=this.workspace.context(selected);
+      // A stopped worker left nothing unsaved (work is saved at acknowledgement): closing it needs no relaunch.
+      const stoppedWorker=operation==='close'&&!closingExternal&&!unresolved.length&&!settled.debugger?.connected&&settled.workingSnapshot!==undefined&&
+        backend.closed?await backend.closed(selected):false;
+      if(!closingExternal&&!stoppedWorker)await backend.open(selected);const before=this.workspace.context(selected);
       this.workspace.startRequest(request.id,{kind:operation,generation:before.generation,workingSnapshot:before.workingSnapshot});
       let savedSnapshot:Artifact|undefined,checkout:'released'|'retained'|undefined;
       try {
         if(operation==='close'&&!alreadyEnded){
-          await backend.close(selected);
+          if(!stoppedWorker)await backend.close(selected);
           // The close is already complete. An unproved release only keeps the saved checkout.
           if(!unresolved.length&&backend.releaseUnchanged)
             try{checkout=await backend.releaseUnchanged(selected)?'released':'retained';}catch{checkout='retained';}

@@ -13,17 +13,28 @@ import java.util.*;
 
 /** Independent read authority, immutable exact-version native database; never checks out. */
 public final class InsightNativeRead {
+    static final Gson GSON=new GsonBuilder().serializeNulls().create();
+    /** One-shot helper: one request file, one JSON result line, then exit. */
     public static void main(String[] args){
-        var output=System.out;System.setOut(System.err);
+        var output=System.out;System.setOut(System.err);Map<String,Object> result;
+        try{if(!Application.isInitialized())Application.initializeApplication(new GhidraApplicationLayout(),new HeadlessGhidraApplicationConfiguration());result=handle(Path.of(args[0]));}
+        catch(Throwable failure){failure.printStackTrace(System.err);result=unknown(failure);}
+        output.println(GSON.toJson(result));System.exit(0);
+    }
+    static Map<String,Object> unknown(Throwable failure){
+        return Map.of("state","unknown","diagnostic",failure.getClass().getSimpleName(),"reason",Objects.toString(failure.getMessage(),failure.toString()),"code",failure instanceof InsightNativeMigration.Required?"migration":"unknown");
+    }
+    /** One independent read. The server connection is closed after every request, also on failure. */
+    static Map<String,Object> handle(Path requestFile){
+        GhidraServerManager server=null;
         try {
-            JsonObject q=JsonParser.parseString(Files.readString(Path.of(args[0]))).getAsJsonObject();
+            JsonObject q=JsonParser.parseString(Files.readString(requestFile)).getAsJsonObject();
             String repo=q.get("repository").getAsString(),path=q.get("path").getAsString(),sha=q.get("sourceSha").getAsString(),op=q.get("operation").getAsString();
             if(!path.startsWith("/")||path.indexOf('/',1)>=0)throw new SecurityException();String name=path.substring(1);
-            Application.initializeApplication(new GhidraApplicationLayout(),new HeadlessGhidraApplicationConfiguration());
-            var server=new GhidraServerManager();server.connect();var repository=server.server().getRepository(repo);repository.connect();
+            server=new GhidraServerManager();server.connect();var repository=server.server().getRepository(repo);repository.connect();
             if(!repository.getUser().isReadOnly()||!repository.getUser().getName().equals(System.getenv("GHIDRA_SERVER_USER")))throw new SecurityException();
             var item=repository.getItem("/",name);
-            if(item==null&&op.equals("migration-probe")){repository.disconnect();server.disconnect();output.println("{\"state\":\"absent\"}");System.exit(0);}
+            if(item==null&&op.equals("migration-probe")){repository.disconnect();server.disconnect();server=null;return new LinkedHashMap<>(Map.of("state","absent"));}
             if(item==null||repository.isCheckinActive("/",name))throw new IllegalStateException("Native item is absent or busy");
             int version=q.has("version")?q.get("version").getAsInt():item.getVersion();
             if(q.has("fileId")&&!item.getFileID().equals(q.get("fileId").getAsString()))throw new SecurityException("Native item ID changed");
@@ -51,7 +62,9 @@ public final class InsightNativeRead {
             }finally{if(program!=null)program.release(consumer);else db.close();}
             var after=repository.getItem("/",name);
             if(after==null||!after.getFileID().equals(item.getFileID())||after.getVersion()<version)throw new SecurityException("Native item changed while reading its exact version");
-            repository.disconnect();server.disconnect();output.println(new GsonBuilder().serializeNulls().create().toJson(result));System.exit(0);
-        }catch(Throwable failure){failure.printStackTrace(System.err);output.println(new Gson().toJson(Map.of("state","unknown","diagnostic",failure.getClass().getSimpleName(),"reason",Objects.toString(failure.getMessage(),failure.toString()),"code",failure instanceof InsightNativeMigration.Required?"migration":"unknown")));System.exit(0);}
+            repository.disconnect();server.disconnect();server=null;return result;
+        }catch(Throwable failure){failure.printStackTrace(System.err);
+            try{if(server!=null)server.disconnect();}catch(Throwable ignored){/* The original failure decides the outcome. */}
+            return unknown(failure);}
     }
 }
