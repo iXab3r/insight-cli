@@ -343,9 +343,17 @@ test('a park that does not complete stops the worker as parked, and an unstoppab
   // A lost reply while the context is opened keeps its own outcome as well; a plain local failure is not sent.
   backend.open=async()=>{throw new CliError('Ghidra request /open_program was cancelled; its outcome may require reconciliation.',{code:'coordinator.cancelled'});};
   await assert.rejects(backend.updateNative(f.scope,'q_'+randomUUID()),(error:unknown)=>(error as {code:string}).code==='coordinator.cancelled');
-  backend.open=async()=>{throw Object.assign(new Error('ENOENT: private path'),{code:'ENOENT'});};
+  // While the context is opened the worker may rewrite the saved program: only a refusal that names itself settles the
+  // request. A failed, unusable or mismatching reply, and an oversized one, keep their own outcome.
+  const {oversizedReplies}=await import('../src/transport.js'),oversized=new CliError('Ghidra response exceeded one MiB.',{code:'coordinator.limit'});oversizedReplies.add(oversized);
+  for(const kept of [new CliError('Ghidra bridge rejected the operation.',{code:'coordinator.remote'}),new CliError('Expected a JSON object.',{code:'coordinator.invalid'}),
+      new CliError('Native checkout did not reopen its saved writable program.',{code:'coordinator.binding'}),oversized,Object.assign(new Error('ENOENT: private path'),{code:'ENOENT'})]){
+    backend.open=async()=>{throw kept;};await assert.rejects(backend.updateNative(f.scope,'q_'+randomUUID()),(error:unknown)=>error===kept);
+  }
+  // A full worker pool refuses before anything is launched.
+  backend.open=async()=>{throw new CliError('Owned context capacity is occupied; close a saved context before opening another.',{code:'coordinator.limit'});};
   await assert.rejects(backend.updateNative(f.scope,'q_'+randomUUID()),(error:unknown)=>{
-    const e=error as {code:string;message:string;result:{cause:{code:string;message:string}}};return e.code==='coordinator.notSent'&&e.result.cause.code==='coordinator.launch'&&/ENOENT/.test(e.result.cause.message)&&!/private path/.test(e.message);});
+    const e=error as {code:string;result:{cause:{code:string}}};return e.code==='coordinator.notSent'&&e.result.cause.code==='coordinator.limit';});
   // A save that was confirmed followed by a definite refusal of its inspection is not sent; an unusable reply is not definite.
   backend.open=async()=>context;backend.capture=async()=>{throw new CliError('The context worker refused the helper script before running it; run the command again.',{code:'coordinator.busy'});};
   await assert.rejects(backend.updateNative(f.scope,'q_'+randomUUID()),(error:unknown)=>(error as {code:string;result:{cause:{code:string}}}).code==='coordinator.notSent'&&(error as {result:{cause:{code:string}}}).result.cause.code==='coordinator.busy');

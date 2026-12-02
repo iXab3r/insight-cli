@@ -607,11 +607,14 @@ proved release of Ghidra's project lock on disk (the bridge reports success even
 fails) lets the native operation use the checkout and records the project as closed in the marker.
 Until then the marker says only that a close may be under way: such a worker is stopped and never
 reopened, because that close may still complete, and it stays marked until it is stopped. A failure
-before the native Update is dispatched (opening the context, parking or stopping its worker, an
-unreachable server, the journal directory) reports the Update as not sent with its cause, memory
-diagnosis and next step. A request whose own reply was lost or unusable keeps its outcome instead (for
-example the private save): that is an unresolved effect on the context itself. The same proof of
-owner and server precedes a check-in, which is then reported as a check-in that was not sent.
+before the native Update is dispatched reports the Update as not sent with its cause, memory
+diagnosis and next step, under one rule. While the context is opened and saved, the worker may
+reopen or save the program, so only a refusal that names itself settles the request: a busy,
+blocked or full worker pool. Any other failure there (a lost, failed, unusable or mismatching
+reply, an unacknowledged save) may follow an effect in the worker and keeps its own outcome.
+Parking, stopping, the proof of owner and server and the journal directory write nothing in the
+program, so any failure there is not sent. The same proof precedes a check-in, which is then
+reported as a check-in that was not sent.
 Known limits of parking, each needing a lost process receipt or a damaged marker: a launch refused
 because this owner still runs a worker in the root releases that context's capacity slot; first-time
 capacity inventory verifies a live marked worker of an ended owner as an ordinary one and can fail

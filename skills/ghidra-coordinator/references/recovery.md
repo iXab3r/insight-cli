@@ -83,9 +83,10 @@ ends as failed with `reason: not_sent`, a prepared publication intent is withdra
 refused publication), the lane stays open and local work remains pending. The original
 `--request-id` then keeps reporting that terminal refusal (`coordinator.conflict`) with its `phase`,
 `cause` and memory diagnosis (a suggested next command is given only in the first response); run the
-merge or refresh again with a new request ID. The same applies when the context could not be
-prepared or its server could not be reached before the step was dispatched. A request whose own
-reply was lost (for example the private save before an Update) keeps its own unresolved outcome. A cancellation after a native step was sent keeps the
+merge or refresh again with a new request ID. The same applies when the worker pool was busy, blocked or
+full, the worker could not be parked or stopped, or its server could not be reached before the step
+was dispatched. Any other failure while the context was reopened or saved (a lost, failed or
+unusable reply, an unacknowledged save) keeps its own unresolved outcome. A cancellation after a native step was sent keeps the
 unknown-outcome rules below.
 
 A native helper can also end before its step reached the server, most often because the machine

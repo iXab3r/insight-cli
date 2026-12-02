@@ -7,6 +7,8 @@ import {transportDiagnostic,type TransportPhase} from './diagnostic-error.js';
 import {readFile} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 
+/** Replies that were too large to read: the request ran, unlike a capacity refusal with the same code. */
+export const oversizedReplies=new WeakSet<object>();
 /** The worker refused an owned helper script before running anything. */
 const notExecuted=Symbol('not executed');
 
@@ -60,7 +62,7 @@ export class HttpBridge {
     const reader = response.body?.getReader();
     if (!reader) fail('malformed', 'Ghidra bridge returned an empty body.');
     const chunks: Uint8Array[] = []; let length = 0;
-    try { for (;;) { const next = await reader.read(); if (next.done) break; length += next.value.byteLength; if (length > 1024 * 1024) fail('limit', 'Ghidra response exceeded one MiB.'); chunks.push(next.value); } }
+    try { for (;;) { const next = await reader.read(); if (next.done) break; length += next.value.byteLength; if (length > 1024 * 1024) { try { fail('limit', 'Ghidra response exceeded one MiB.'); } catch (error) { oversizedReplies.add(error as object); throw error; } } chunks.push(next.value); } }
     catch(error){if(error instanceof CliError)throw error;return transportFailure(error,'body');}
     finally { await reader.cancel().catch(() => {}); }
     const text = Buffer.concat(chunks).toString('utf8');

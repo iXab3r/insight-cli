@@ -24,7 +24,7 @@ import { Workspace, type ResearchTarget, type Scope, type GhidraContext, type Sc
 import { type Artifact } from './artifacts.js';
 import { object, fail, text, version, stable, digest } from './model.js';
 import {failUnresolved} from './unresolved-guidance.js';
-import { HttpBridge } from './transport.js';
+import { oversizedReplies, HttpBridge } from './transport.js';
 import {scriptInventory,scriptPath} from './scripts.js';
 import {logicalPrograms} from './cross-results.js';
 import {uiResult} from './ui-results.js';
@@ -706,30 +706,38 @@ export class GhidraContexts {
     // No Update has been sent until the native call below. A definite failure before it leaves the request not sent,
     // never an unknown outcome without a journal. A request whose own reply was lost (for example the private save)
     // keeps its outcome: that is an unresolved effect on the context itself.
-    let context:GhidraContext;
+    let context:GhidraContext,worker=true;
     try{
       await this.open(scope,request);context=this.workspace.context(scope);
       const record=await this.selected(scope);await this.capture(record);
+      worker=false;
       // Park the warm worker instead of stopping its JVM; without a proved project release, stop it as before.
       // After the marker the project may be closed, so the worker cannot prove its open project any more: it is
       // stopped the way a parked worker is.
       if(!await this.park(record).catch(()=>false)){
         if(await this.parkedMarker(record.binding))await this.stopParked(record.binding);else await this.stopRecord(record,true,true,'view_replaced');
       }
-    }catch(error){return this.unsent('update',error);}
+    }catch(error){return this.unsent('update',error,worker);}
     const checkout=context.nativeCheckout!;
     const value=await this.notSent('update',checkout,request,()=>this.nativeOperation(checkout,'update',{request}));
     return this.applyNativeUpdate(scope,request,value,checkout.baseVersion);
   }
   /**
    * A failure before a native Update or check-in was dispatched: the request is settled as not sent and keeps the
-   * cause, its memory diagnosis and its next step. A request whose own reply was lost (timeout, transport,
-   * cancellation) may have had an effect in the worker and keeps its own outcome.
+   * cause, its memory diagnosis and its next step.
+   *
+   * While the context is opened and saved (`worker`), the worker may reopen or save the program, so only a refusal
+   * that names itself as one settles the request: a busy, blocked or full worker pool. Every other failure there
+   * (a lost, failed or unusable reply, a binding that no longer matches) may follow an effect in the worker and
+   * keeps its own outcome. Parking, stopping and the owner and server check write nothing in the program.
    */
-  private unsent(phase:'update'|'checkin',error:unknown):never{
-    // A save that was not acknowledged, or a reply that was lost or unusable, says nothing about what the worker did.
-    if(error&&typeof error==='object'&&unprovedSaves.has(error))throw error;
-    if(error instanceof CliError&&['coordinator.timeout','coordinator.transport','coordinator.cancelled','coordinator.malformed','coordinator.limit','coordinator.notSent'].includes(error.code))throw error;
+  private unsent(phase:'update'|'checkin',error:unknown,worker=false):never{
+    if(error instanceof CliError&&error.code==='coordinator.notSent')throw error;
+    if(worker){
+      const refused=error instanceof CliError&&!unprovedSaves.has(error)&&(['coordinator.busy','coordinator.blocked','coordinator.capacity'].includes(error.code)||
+        error.code==='coordinator.limit'&&!oversizedReplies.has(error));
+      if(!refused)throw error;
+    }
     const system=(error as NodeJS.ErrnoException)?.code,result=error instanceof CliError?object(error.result??{}):{};
     const cause=error instanceof CliError?{code:error.code,message:error.message}:
       {code:'coordinator.launch',message:'Its preparation failed'+(typeof system==='string'&&/^E[A-Z0-9]{2,24}$/.test(system)?' ('+system+')':'')+'.'};
