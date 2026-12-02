@@ -11,7 +11,7 @@ public class InsightNativeView extends GhidraScript {
     public void run()throws Exception {
         JsonObject q=JsonParser.parseString(new String(Base64.getDecoder().decode(getScriptArgs()[0]),java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
         if(currentProgram==null||currentProgram.isChanged())throw new IllegalStateException("Saved program required");
-        String fingerprint=InsightNativeFingerprint.of(currentProgram);
+        String fingerprint=InsightNativeFingerprint.saved(currentProgram);
         if(q.has("expected")&&!fingerprint.equals(q.get("expected").getAsString()))throw new IllegalStateException("Saved native view changed");
         Object value;
         switch(q.get("operation").getAsString()) {
@@ -26,7 +26,8 @@ public class InsightNativeView extends GhidraScript {
             case "inspect":value=InsightSnapshotInspect.inspect((ProgramDB)currentProgram,q.getAsJsonObject("parameters"));break;
             default:throw new IllegalArgumentException();
         }
-        if(!fingerprint.equals(InsightNativeFingerprint.of(currentProgram)))throw new IllegalStateException("Native view changed while inspecting");
+        // Still unchanged and still the same saved source as at the start.
+        if(!fingerprint.equals(InsightNativeFingerprint.saved(currentProgram)))throw new IllegalStateException("Native view changed while inspecting");
         println("INSIGHT_NATIVE:"+new GsonBuilder().serializeNulls().create().toJson(Map.of("value",value)));
     }
     private Map<String,Object> saved(String fingerprint){

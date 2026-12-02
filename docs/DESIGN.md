@@ -94,7 +94,10 @@ again for every call. Only the listed helper names, loaded from that helper dire
 for an already open program and for a caller whose package has the helper sources the worker was
 started with. Anything else is refused before it runs (409) and the coordinator uses the pinned
 inline provider as before; GUI and unleased workers always use that provider. A lost reply is
-never retried, because the script may have run. An explicit `retire` succeeds only without holds; it frees
+never retried, because the script may have run. A worker hashes each saved state once: every Ghidra
+save writes a new buffer file and installs it as the program's source, so the fingerprint of one
+source object is remembered and a later inspection of the same saved view does not hash it again.
+The helper JVMs that prove bytes for Update, check-in and release always hash from disk. An explicit `retire` succeeds only without holds; it frees
 capacity for another context (`capacity_evicted`, the worker idle for longest) and stops workers
 of a previous runtime (`runtime_changed`). The coordinator turns each self-stop into an ordinary
 stop receipt and releases the worker credential. Factory owner disposal detaches opened leased
