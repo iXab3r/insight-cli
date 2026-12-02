@@ -7,7 +7,7 @@ import type { Artifact } from './artifacts.js';
 import type { GhidraContext, Scope, ScalarChange, Publication, ResearchRequest,DebuggerState,GhidraLoadSettings,NativeCheckout } from './workspace.js';
 import { Workspace } from './workspace.js';
 import { fail, id, object, text,digest,fieldKey } from './model.js';
-import {failUnresolved,unresolvedGuidance,unresolvedAdvice,unknownOutcome,ownerNext} from './unresolved-guidance.js';
+import {failUnresolved,unresolvedGuidance,unresolvedAdvice,unknownOutcome,ownerNext,cliPrefix} from './unresolved-guidance.js';
 import type { ToolMode } from './contexts.js';
 import type {ScriptPage} from './scripts.js';
 import {verifyMutation} from './mutation-effects.js';
@@ -66,7 +66,7 @@ export interface ResearchBackend {
   dispose(): Promise<void>;
   latest?(target:string):Promise<{revision:number;snapshot:Artifact}>;
   fields?(snapshot:Artifact,changes:Pick<ScalarChange,'address'|'field'>[]):Promise<Record<string,{value:string|null;dependency:string;exists:boolean}>>;
-  recover?(publication:Publication):Promise<{state:'verified';revision:number;snapshot?:Artifact}|{state:'refused';revision:number;snapshot:Artifact;conflict:string}|{state:'unsent'}|{state:'unknown'}>;
+  recover?(publication:Publication):Promise<{state:'verified';revision:number;snapshot?:Artifact}|{state:'refused';revision:number;snapshot:Artifact;conflict:string}|{state:'unknown'}>;
   /** Immutable debugger metadata witness; native checkout receipts cannot reconstruct older buffers. */
   debuggerMetadata?(snapshot:Artifact):Promise<string>;
   recoverModel?(target:string):Promise<boolean>;
@@ -192,30 +192,36 @@ export class Research {
     };
     return this.ordered(reserved.context,async()=>{
       if(this.workspace.request(reserved.request.id).state==='applied')return opened(this.workspace.request(reserved.request.id).result);
-      let backend:ResearchBackend,pending:{id:string}[]=[];
+      let backend:ResearchBackend,pending:{id:string}[]=[],reconciling=false;
       try{
         backend=await this.backend();
         // Reconciliation acts only on a retained publication or this context's own unresolved requests. Without
         // either it has nothing to do, so the open does not wait behind another context's merge in the target lane.
         const selected={session:reserved.context.session,target};
-        pending=this.workspace.unresolved(selected).filter(other=>other.id!==reserved.request.id);
-        if(this.workspace.activePublication(target)||this.workspace.unresolved(selected).length)await this.sharedOrder(target,()=>this.reconcile(selected,backend,true));
+        // Requests this reconciliation may settle: this context's own and the merge of a publication holding the target.
+        const held=this.workspace.activePublication(target);
+        pending=[...this.workspace.unresolved(selected).filter(other=>other.id!==reserved.request.id),...(held?[{id:held.request}]:[])].filter((other,index,all)=>all.findIndex(item=>item.id===other.id)===index);
+        if(held||this.workspace.unresolved(selected).length){reconciling=true;await this.sharedOrder(target,()=>this.reconcile(selected,backend,true));}
       }
       catch(error){
         const request=this.workspace.request(reserved.request.id);
         if(request.state==='accepted')this.workspace.recordRequest(request.id,'failed',retained('blocked'));
-        throw openingFailure(error,this.workspace.request(request.id).state,true);
+        // Recovery guidance applies only when an unresolved outcome prompted reconciliation, not to a setup failure.
+        throw openingFailure(error,this.workspace.request(request.id).state,reconciling);
       }
       const request=this.workspace.request(reserved.request.id);
       if(request.state==='applied')return opened(request.result);
-      if(reserved.replay&&request.state!=='accepted')throw new CliError('This open retains an unproved outcome; inspect the retained context before continuing.',{code:'coordinator.unknown',result:retained(request.state),next});
+      if(reserved.replay&&request.state!=='accepted'){
+        const guidance=unresolvedGuidance(this.workspace,reserved.context);
+        throw new CliError('This open retains an unproved outcome; inspect the retained context before continuing.',{code:'coordinator.unknown',result:retained(request.state),next:guidance.targetHeld?ownerNext(guidance):next});
+      }
       const unresolved=this.workspace.unresolved(reserved.context).filter(other=>other.id!==request.id);
       if(unresolved.length) {
         const result={session:reserved.context.session,target,state:'blocked'};
         this.workspace.recordRequest(request.id,'failed',result);
         const close=unresolved.find(other=>other.operation==='ghidra.close'),guidance=unresolvedGuidance(this.workspace,reserved.context);
         // An unfinished close is finished by its own command; anything else waits for a reconciliation that can prove it.
-        const advice=close?`Finish it with \`insight-cli ghidra close --session ${reserved.context.session} --target ${target} --request-id ${close.callerId??close.id}\`; the saved project and its journals are retained.`:unresolvedAdvice(guidance,true);
+        const advice=close?`Finish it with \`${cliPrefix(this.workspace)} ghidra close --session ${reserved.context.session} --target ${target} --request-id ${close.callerId??close.id}\`; the saved project and its journals are retained.`:unresolvedAdvice(guidance,true);
         throw new CliError('This context retains an unproved effect; continuation did not start a second operation. '+advice,{
           code:'coordinator.blocked',result:{...result,...guidance},next:close?[['ghidra','close','--session',reserved.context.session,'--target',target,'--request-id',close.callerId??close.id]]:ownerNext(guidance)});
       }
@@ -481,9 +487,6 @@ export class Research {
           {session:active.session,target:active.target,state:'conflict',reason:'shared_changed',applied:0,
             pendingChanges:active.scalars.length+(active.complexChanges?.length??Number(active.complex)),
             conflicts:[{engine:'ghidra',message:observed.conflict}],reconciled:true});
-        // A check-in proved never sent (its helper ended first, for example out of memory) published nothing.
-        if(observed.state==='unsent')this.workspace.abandonUnsentPublication(active.id,{session:active.session,target:active.target,
-          state:'not_published',reason:'not_sent',applied:0,pendingChanges:active.scalars.length+(active.complexChanges?.length??Number(active.complex)),reconciled:true});
       }
     }
     for(const request of this.workspace.unresolved(selected)) {

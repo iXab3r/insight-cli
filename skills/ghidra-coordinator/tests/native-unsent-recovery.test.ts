@@ -32,14 +32,13 @@ async function unsentFixture(t:test.TestContext,journal:'absent'|'intent',stoppe
 }
 const reconcile=async(f:Awaited<ReturnType<typeof unsentFixture>>)=>{const backend=f.backend();await new Research(f.workspace,async()=>backend).reconcileRequests(f.scope,backend);};
 
-test('a check-in whose helper ended before its journal is settled as not sent and reopens the lane',async t=>{
-  const f=await unsentFixture(t,'absent'),before=f.workspace.context(f.scope);
-  await reconcile(f);
-  const w=f.workspace,result:any=w.request(f.q.id).result;
-  assert.equal(w.request(f.q.id).state,'failed');assert.equal(result.state,'not_published');assert.equal(result.reason,'not_sent');assert.equal(result.pendingChanges,1);
-  assert.equal(w.publication(f.q.id).state,'conflict');assert.equal(w.model(f.scope.target).state,'ready');assert.equal(w.model(f.scope.target).sharedRevision,1);
-  assert.equal(w.activePublication(f.scope.target),undefined);assert.deepEqual(w.context(f.scope),before,'Private work and checkout are retained');
-  assert.ok(f.calls.every(q=>['verify','history','status'].includes(String(q.operation))),'Readback only');
+test('a recorded unknown check-in stays frozen even without a journal: a crash may have lost a journal of a call that reached the server',async t=>{
+  for(const stopped of ['recorded','owner'] as const){
+    const f=await unsentFixture(t,'absent',stopped),before=f.workspace.context(f.scope),publication=f.workspace.publication(f.q.id).state;
+    await reconcile(f);
+    assert.equal(f.workspace.publication(f.q.id).state,publication,stopped);assert.ok(f.workspace.activePublication(f.scope.target),'The lane stays frozen');
+    assert.deepEqual(f.workspace.context(f.scope),before,'Private work and checkout are retained');assert.ok(f.calls.every(q=>q.operation!=='checkin'));
+  }
 });
 
 const freezes:Record<string,(f:Awaited<ReturnType<typeof unsentFixture>>)=>Promise<void>|void>={
@@ -173,12 +172,6 @@ test('native journal writers are settled only when every helper and untracked se
   await record('native-publisher',{...live,ownerPid:2147483646});assert.equal(await server.nativeWritersSettled(),false);
 });
 
-test('a check-in interrupted with its owner (intent still committed, request running) is settled the same way',async t=>{
-  const f=await unsentFixture(t,'absent','owner');assert.equal(f.workspace.publication(f.q.id).state,'commit_intent');
-  await reconcile(f);
-  assert.equal(f.workspace.request(f.q.id).state,'failed');assert.equal((f.workspace.request(f.q.id).result as any).reason,'not_sent');
-  assert.equal(f.workspace.activePublication(f.scope.target),undefined);
-});
 
 test('Update records the exact bytes it hands over, so an Update that never ran is recognised against them',async t=>{
   const f=await recoveryFixture(t),w=f.workspace;
@@ -259,17 +252,22 @@ test('the reconciling open names what it could not prove and, once proved, what 
   assert.deepEqual(((await research.open(f.scope.target,f.scope.session,{autoAnalyze:false},'open-after-memory')) as any).reconciled,opened.reconciled);
 });
 
-test('after a machine restart an absent journal proves nothing and the outcome stays unknown',async t=>{
-  const f=await recoveryFixture(t),w=f.workspace;
-  const refresh=w.reserveRequest(f.scope,'ghidra.refresh',{},'before-restart').request;w.startRequest(refresh.id,{kind:'native-update'});w.recordRequest(refresh.id,'unknown',{state:'unknown'});
-  // The request predates the current boot: a crash could have lost a journal the helper had written.
-  const db=(w as any).db,row=db.prepare('SELECT data FROM requests WHERE id=?').get(refresh.id);
-  db.prepare('UPDATE requests SET data=? WHERE id=?').run(JSON.stringify({...JSON.parse(String(row.data)),createdAt:'2000-01-01T00:00:00.000Z'}),refresh.id);
-  const backend=f.backend();await new Research(w,async()=>backend).reconcileRequests(f.scope,backend);
-  assert.equal(w.request(refresh.id).state,'unknown');
-  const g=await unsentFixture(t,'absent'),row2=(g.workspace as any).db.prepare('SELECT data FROM requests WHERE id=?').get(g.q.id);
-  (g.workspace as any).db.prepare('UPDATE requests SET data=? WHERE id=?').run(JSON.stringify({...JSON.parse(String(row2.data)),createdAt:'2000-01-01T00:00:00.000Z'}),g.q.id);
-  await reconcile(g);assert.equal(g.workspace.request(g.q.id).state,'unknown');assert.equal(g.workspace.publication(g.q.id).state,'unknown');
+test('a new-session open names a publication it settled for another session, and guidance carries only public identities',async t=>{
+  const f=await unsentFixture(t,'intent'),w=f.workspace;
+  const guidance=(await import('../src/unresolved-guidance.js')).unresolvedGuidance(w,f.scope);
+  assert.deepEqual(guidance.owner,{session:f.scope.session,target:f.scope.target},'No private context fields');
+  // The holding publication is proved published by its marker and exact readback.
+  f.state.verify={state:'verified',version:2};f.state.shared.fingerprint=f.saved.fingerprint;
+  const backend=f.backend();Object.assign(backend,{dropNative:async()=>{},open:async(scope:any)=>w.context(scope)});
+  const opened:any=await new Research(w,async()=>backend).open(f.scope.target,'new',{autoAnalyze:false});
+  assert.equal(opened.state,'ready');
+  assert.deepEqual(opened.reconciled,[{id:f.q.id,requestId:'lost-checkin',operation:'ghidra.merge',state:'applied'}]);
+});
+
+test('a setup failure of the open is not presented as an unproved outcome',async t=>{
+  const f=await recoveryFixture(t);
+  await assert.rejects(new Research(f.workspace,async()=>{throw new CliError('Ghidra runtime is not configured.',{code:'coordinator.configuration'});}).open(f.scope.target,f.scope.session,{autoAnalyze:false}),
+    (e:any)=>e.code==='coordinator.configuration'&&!/could not prove/.test(e.message)&&e.result.guidance===undefined);
 });
 
 test('guidance never points into the refusal it explains: held targets, busy servers and abandon',async t=>{

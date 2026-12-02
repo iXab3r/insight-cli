@@ -9,11 +9,13 @@ import {fail,object} from './model.js';
  * the whole target, so a new session of it waits too (other targets are unaffected).
  */
 export function unresolvedGuidance(workspace:Workspace,scope:Scope){
-  const requests=workspace.unresolved(scope).map(request=>({id:request.id,...(request.callerId?{requestId:request.callerId}:{}),operation:request.operation,state:request.state}));
-  const publication=workspace.activePublication(scope.target),owner=publication?{session:publication.session,target:publication.target}:scope;
+  // Only the public identity of the owning context: a context record carries private checkout and snapshot fields.
+  const publication=workspace.activePublication(scope.target),owner=publication?{session:publication.session,target:publication.target}:{session:scope.session,target:scope.target};
+  // The outcomes of the owning context: a publication of another session is unresolved there, not here.
+  const requests=workspace.unresolved(owner).map(request=>({id:request.id,...(request.callerId?{requestId:request.callerId}:{}),operation:request.operation,state:request.state}));
   let modelUnresolved=false;try{modelUnresolved=workspace.model(scope.target).state!=='ready';}catch{/* No shared model yet. */}
   const targetHeld=Boolean(publication)||modelUnresolved;
-  const cli=`insight-cli --profile ${workspace.profile}`;
+  const cli=cliPrefix(workspace);
   return {session:scope.session,target:scope.target,unresolvedRequests:requests,targetHeld,
     ...(publication?{publication:{id:publication.id,session:publication.session,state:publication.state}}:{}),
     // The profile is named: a fresh invocation without it can select another profile's workspace.
@@ -26,6 +28,8 @@ export function ownerNext(detail:{owner:Scope}){
   return [['sessions','status',detail.owner.session,'--target',detail.owner.target],['ghidra','open','--target',detail.owner.target,'--session',detail.owner.session]];
 }
 type Guidance=ReturnType<typeof unresolvedGuidance>;
+/** The profile is named: a fresh invocation without it can select another profile's workspace. */
+export function cliPrefix(workspace:Workspace){return `insight-cli --profile ${workspace.profile}`;}
 
 /** The advice sentence: reconcile (or, after a reconciliation that could not prove it, when to try again) and how to go on. */
 export function unresolvedAdvice(detail:Guidance,reconciled=false){
