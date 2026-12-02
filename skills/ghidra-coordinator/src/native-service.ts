@@ -68,17 +68,22 @@ class Service {
         }
         if(this.buffer.length>lineLimit)void this.abort('tool.output.limit');
       });
-      child.once('exit',()=>{clearTimeout(timer);this.dead=true;if(!started)reject(failure('Native service exited before it was ready.','tool.exit.code'));void this.abort('tool.exit.code');});
+      // The request fails once its output has drained (stdio closed, bounded), so its failure carries all of it.
+      child.once('exit',()=>{clearTimeout(timer);this.dead=true;if(!started)reject(failure('Native service exited before it was ready.','tool.exit.code'));
+        void Promise.race([new Promise(resolve=>child.once('close',resolve)),new Promise(resolve=>setTimeout(resolve,1000).unref())]).then(()=>this.abort('tool.exit.code'));});
       child.stdin!.on('error',()=>{void this.abort('tool.exit.code');});
     });
   }
   /** Per-request stderr beside its request file, bounded and redacted, as one-shot helpers retained it. */
+  private requestStderr(waiter:Pending){return this.redact(Buffer.concat(this.stderr).subarray(Math.max(0,waiter.stderrFrom-this.stderrStart)).toString('utf8')).slice(-stderrLimit);}
   private async retain(waiter:Pending){
     try{
-      const text=this.redact(Buffer.concat(this.stderr).subarray(Math.max(0,waiter.stderrFrom-this.stderrStart)).toString('utf8'));
+      const text=this.requestStderr(waiter);
       if(text)await writeFile(join(dirname(waiter.requestFile),'service-stderr.log'),text.slice(-stderrLimit),{mode:0o600});
     }catch{/* Diagnostics never change an outcome. */}
   }
+  /** The process ID while this service can still serve requests (not dead or draining). */
+  get servingPid(){return this.dead||this.draining?undefined:this.child.pid;}
   /** The process has exited by now (a termination once reported unverified may have completed since). */
   exitedNow(){return this.child.exitCode!==null||this.child.signalCode!==null;}
   /** Terminate with escalation; the result says whether the exit was proved. */
@@ -99,8 +104,10 @@ class Service {
     const waiter=this.inflight;this.inflight=undefined;
     const result=await this.terminate();
     if(waiter){clearTimeout(waiter.timer);void this.retain(waiter);
-      waiter.reject(result==='unverified'?failure('Tool termination could not be verified; its process record blocks removal.','tool.termination.unverified',{diagnostics:this.launch.root}):
-        failure(code==='coordinator.malformed'?'Native server operation returned malformed content.':'Tool execution did not complete successfully: '+code.replace(/^tool\./,'').replaceAll('.','_')+'.',code,{diagnostics:this.launch.root}));}
+      // Only this request's own output is attached, so a failure is never classified by an earlier request's output.
+      const stderr=this.requestStderr(waiter);
+      waiter.reject(result==='unverified'?failure('Tool termination could not be verified; its process record blocks removal.','tool.termination.unverified',{diagnostics:this.launch.root,stderr}):
+        failure(code==='coordinator.malformed'?'Native server operation returned malformed content.':'Tool execution did not complete successfully: '+code.replace(/^tool\./,'').replaceAll('.','_')+'.',code,{diagnostics:this.launch.root,stderr}));}
   }
   call(requestFile:string,timeoutMs:number,signal:AbortSignal,queueMs:number):Promise<Record<string,unknown>>{
     this.busy++;
@@ -194,6 +201,8 @@ export class NativeServices {
    * Stop idle services now and await their proved exit; true only when nothing remains running or starting.
    * Busy services are left untouched (no draining), so a refused maintenance attempt costs nothing later.
    */
+  /** Process IDs of this owner's services that are tracked and still serving; every other service must prove its exit. */
+  servingPids(role:ServiceRole){return new Set([...this.pools.entries()].filter(([name])=>name.startsWith(role+':')).flatMap(([,pool])=>pool.map(service=>service.servingPid)).filter((pid):pid is number=>pid!==undefined));}
   async stopIdle():Promise<boolean>{
     for(const pool of this.pools.values())for(const service of [...pool])if(service.busy===0){
       // Concurrent picks may have moved it meanwhile; never remove by a missing index.

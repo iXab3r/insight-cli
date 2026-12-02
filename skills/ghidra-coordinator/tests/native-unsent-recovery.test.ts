@@ -8,16 +8,18 @@ import {CliError} from '@eyeauras/cli-factory';
 import {Research} from '../src/research.js';
 import {GhidraServer} from '../src/server.js';
 import {digest} from '../src/model.js';
+import {processIdentity} from '../src/tool-runtime/identity.js';
 import {recoveryFixture} from './scoped-recovery-fixture.js';
 
 /**
  * A native helper that ended before completing its operation (for example out of memory) leaves no journal, or only
  * its intent. Such an Update or check-in is settled as never sent only with every proof; anything less stays frozen.
  */
-async function unsentFixture(t:test.TestContext,journal:'absent'|'intent'){
+async function unsentFixture(t:test.TestContext,journal:'absent'|'intent',stopped:'recorded'|'owner'='recorded'){
   const f=await recoveryFixture(t),w=f.workspace,q=w.reserveRequest(f.scope,'ghidra.merge',{},'lost-checkin').request;
   w.startRequest(q.id,{kind:'native-merge'});w.beginPublication(f.scope,q.id,1,f.local);w.publicationIntent(q.id);
-  w.recordRequest(q.id,'unknown',{state:'unknown'});w.unknownPublication(q.id,{state:'unknown'});
+  // 'owner': the owner process stopped mid check-in, leaving the intent and a running request unrecorded.
+  if(stopped==='recorded'){w.recordRequest(q.id,'unknown',{state:'unknown'});w.unknownPublication(q.id,{state:'unknown'});}
   const request={root:f.checkout.root,owner:f.owner,operation:'checkin',fileId:f.checkout.fileId,checkoutId:f.checkout.checkoutId,
     request:q.id,fingerprint:f.saved.fingerprint,expectedVersion:1};
   // The intent the helper writes immediately before checkin(): no result, the check-in marker set.
@@ -84,7 +86,17 @@ test('an Update whose helper left no journal is settled as not sent for merge an
   f.state.writersSettled=true;await research.reconcileRequests(f.scope,backend);
   assert.deepEqual([w.request(merge.id).state,(w.request(merge.id).result as any).state,(w.request(merge.id).result as any).reason],['failed','not_published','not_sent']);
   assert.deepEqual([w.request(refresh.id).state,(w.request(refresh.id).result as any).state,(w.request(refresh.id).result as any).reason],['failed','not_updated','not_sent']);
-  assert.deepEqual(w.context(f.scope),before);assert.equal(f.calls.length,0,'No native operation');
+  assert.deepEqual(w.context(f.scope),before);assert.ok(f.calls.every(q=>q.operation==='status'),'Readback only');
+});
+
+test('an Update without a journal stays unknown when the checkout no longer holds the recorded bytes and base',async t=>{
+  for(const change of [{saved:{fingerprint:'e'.repeat(64)}},{baseVersion:2},{checkoutId:4},{recoverable:true}] as Record<string,unknown>[]){
+    const f=await recoveryFixture(t),w=f.workspace;
+    const merge=w.reserveRequest(f.scope,'ghidra.merge',{},'drifted-update').request;w.startRequest(merge.id,{kind:'native-merge'});w.recordRequest(merge.id,'unknown',{state:'unknown'});
+    f.state.status={...f.state.status,...change};const backend=f.backend();
+    await new Research(w,async()=>backend).reconcileRequests(f.scope,backend);
+    assert.equal(w.request(merge.id).state,'unknown',JSON.stringify(change));
+  }
 });
 
 test('a failed live check-in is "not sent" only when its journal is absent, no writer remains and termination was proved',async t=>{
@@ -98,7 +110,21 @@ test('a failed live check-in is "not sent" only when its journal is absent, no w
   await assert.rejects(backend.publishNative(publication),(e:any)=>e.code==='tool.termination.unverified');
   thrown=oom;f.state.writersSettled=false;
   await assert.rejects(backend.publishNative(publication),(e:any)=>e.code==='tool.exit.code','A possibly live writer keeps the outcome unknown');
-  f.state.writersSettled=true;await writeFile(f.path,JSON.stringify(f.intent));
+  f.state.writersSettled=true;
+  // A helper that answered keeps its own outcome: a migration requirement or an unknown result is not "not sent".
+  thrown=new CliError('Database upgrade required.',{code:'coordinator.migration'});
+  await assert.rejects(backend.publishNative(publication),(e:any)=>e.code==='coordinator.migration');
+  thrown=new CliError('Prepared native publication changed',{code:'coordinator.unknown',result:{diagnostic:'IllegalStateException'}});
+  await assert.rejects(backend.publishNative(publication),(e:any)=>e.code==='coordinator.unknown');
+  // An answer that is itself out of memory is a helper that ended without a result.
+  thrown=new CliError('Java heap space',{code:'coordinator.unknown',result:{diagnostic:'OutOfMemoryError',memory:'exhausted'}});
+  await assert.rejects(backend.publishNative(publication),(e:any)=>e.code==='coordinator.notSent'&&e.result.cause.code==='coordinator.unknown');
+  // The Update phase follows the same rule with its own journal.
+  const notSent=(backend as unknown as {notSent:(phase:string,checkout:unknown,request:string,action:()=>Promise<unknown>)=>Promise<unknown>}).notSent.bind(backend);
+  await assert.rejects(notSent('update',f.checkout,f.q.id,()=>Promise.reject(oom)),(e:any)=>e.code==='coordinator.notSent'&&e.result.phase==='update');
+  await writeFile(join(f.checkout.root,'operations',f.q.id+'-update.json'),'{}');
+  await assert.rejects(notSent('update',f.checkout,f.q.id,()=>Promise.reject(oom)),(e:any)=>e.code==='tool.exit.code');
+  thrown=oom;await writeFile(f.path,JSON.stringify(f.intent));
   await assert.rejects(backend.publishNative(publication),(e:any)=>e.code==='tool.exit.code','A written intent keeps the outcome unknown');
 });
 
@@ -110,28 +136,43 @@ test('helper memory exhaustion is reported as such and keeps its failure code',a
   assert.equal(launch.code,'tool.exit.code');assert.equal((launch.result as any).memory,'exhausted');assert.match(launch.message,/out of memory/);
   const inProcess=await classify(new CliError('Java heap space',{code:'coordinator.unknown',result:{diagnostic:'OutOfMemoryError'}}));
   assert.equal(inProcess.code,'coordinator.unknown');assert.equal((inProcess.result as any).memory,'exhausted');
-  const diagnostics=join(root,'service');await mkdir(diagnostics);await writeFile(join(diagnostics,'stderr.log'),'java.lang.OutOfMemoryError: unable to create native thread');
-  assert.equal(((await classify(new CliError('Tool execution did not complete successfully: exit_code.',{code:'tool.exit.code',result:{diagnostics}}))).result as any).memory,'exhausted');
+  // A service failure carries only this request's output; earlier output in its log never classifies it.
+  const diagnostics=join(root,'service');await mkdir(diagnostics);await writeFile(join(diagnostics,'stderr.log'),'java.lang.OutOfMemoryError: earlier request');
+  assert.equal(((await classify(new CliError('Tool execution did not complete successfully: exit_code.',{code:'tool.exit.code',result:{diagnostics,stderr:'java.lang.OutOfMemoryError: unable to create native thread'}}))).result as any).memory,'exhausted');
+  const earlier=new CliError('Tool execution did not complete successfully: timeout.',{code:'tool.timeout',result:{diagnostics,stderr:''}});assert.equal(await classify(earlier),earlier);
+  const errno=new CliError('Cannot allocate memory',{code:'tool.launch',result:{stderr:'spawn ENOMEM: Cannot allocate memory'}});assert.equal(await classify(errno),errno);
   const other=new CliError('Timed out.',{code:'tool.timeout',result:{stderr:'ordinary failure'}});assert.equal(await classify(other),other);
   const unsent=new CliError('Not sent.',{code:'tool.notSent',result:{stderr:'OutOfMemoryError'}});assert.equal(await classify(unsent),unsent);
 });
 
-test('native journal writers are settled only when every helper and publisher service proved its exit',async t=>{
+test('native journal writers are settled only when every helper and untracked service proved its exit',async t=>{
   const root=await mkdtemp(join(tmpdir(),'insight-writers-'));t.after(()=>rm(root,{recursive:true,force:true}));
   await mkdir(join(root,'runtime','processes'),{recursive:true});
-  const state:{unprovedWriters?:number}={};
-  const server=new GhidraServer(root,{} as never,{appArguments:{AppDataDirectory:root}} as never,state);
-  const record=async(role:string,value:Record<string,unknown>)=>{const id=randomUUID();
-    await writeFile(join(root,'runtime','processes',id+'.json'),JSON.stringify({schema:1,id,tool:'ghidra',role,installation:'fixture',executable:'java',
-      root:join(root,'runtime/runs',id),profileBinding:digest(resolve(root)),gated:false,createdAt:new Date().toISOString(),ownerPid:process.pid,...value}));return id;};
+  let serving=new Set<number>();const state={services:{servingPids:()=>serving}};
+  const server=new GhidraServer(root,{} as never,{appArguments:{AppDataDirectory:root}} as never,state as never);
+  const self=(await processIdentity(process.pid))!;
+  const record=async(role:string,value:Record<string,unknown>)=>{const id=randomUUID(),path=join(root,'runtime','processes',id+'.json');
+    await writeFile(path,JSON.stringify({schema:1,id,tool:'ghidra',role,installation:'fixture',executable:'java',
+      root:join(root,'runtime/runs',id),profileBinding:digest(resolve(root)),gated:false,createdAt:new Date().toISOString(),ownerPid:process.pid,...value}));return path;};
+  const live={state:'running',pid:process.pid,identity:self.birth,strongIdentity:self.strong};
   assert.equal(await server.nativeWritersSettled(),true);
   await record('native-checkout',{state:'exited'});await record('native-publisher',{state:'failed'});
   // Other roles never write checkout journals.
-  await record('native-reader',{state:'running',pid:process.pid,identity:'foreign'});
+  await record('native-reader',{...live});
   assert.equal(await server.nativeWritersSettled(),true);
-  state.unprovedWriters=1;assert.equal(await server.nativeWritersSettled(),false,'A writer of this owner with an unproved termination');
-  delete state.unprovedWriters;
-  // A writer of another owner whose process may be alive (here: the identity cannot be proved).
-  await record('native-publisher',{state:'running',pid:process.pid,identity:'foreign',ownerPid:2147483646});
-  assert.equal(await server.nativeWritersSettled(),false);
+  // A live publisher service of this owner counts only while this owner tracks it as serving.
+  const publisher=await record('native-publisher',{...live});
+  assert.equal(await server.nativeWritersSettled(),false,'Not tracked as serving (for example retired or unproved)');
+  serving=new Set([process.pid]);assert.equal(await server.nativeWritersSettled(),true);
+  await rm(publisher);
+  // A live one-shot helper is never exempt, nor a writer of another owner.
+  const helper=await record('native-checkout',{...live});assert.equal(await server.nativeWritersSettled(),false);await rm(helper);
+  await record('native-publisher',{...live,ownerPid:2147483646});assert.equal(await server.nativeWritersSettled(),false);
+});
+
+test('a check-in interrupted with its owner (intent still committed, request running) is settled the same way',async t=>{
+  const f=await unsentFixture(t,'absent','owner');assert.equal(f.workspace.publication(f.q.id).state,'commit_intent');
+  await reconcile(f);
+  assert.equal(f.workspace.request(f.q.id).state,'failed');assert.equal((f.workspace.request(f.q.id).result as any).reason,'not_sent');
+  assert.equal(f.workspace.activePublication(f.scope.target),undefined);
 });

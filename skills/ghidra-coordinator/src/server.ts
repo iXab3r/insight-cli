@@ -46,7 +46,7 @@ export async function retireReusedServer(directory:string,control:string,local:L
 function operationLabel(value:unknown){return typeof value==='string'&&/^[a-z][a-z-]{0,39}$/.test(value)?value:'other';}
 /** Shared interpretation of one native helper result, from a one-shot helper or a service. */
 /** JVM and native allocation failures: launch-time heap reservation, Java heap, native threads and commit limits. */
-const outOfMemoryText=/OutOfMemoryError|Could not reserve enough space|insufficient memory for the Java Runtime|Native memory allocation \(m?malloc\) failed|unable to create (new )?native thread|Cannot allocate memory/i;
+const outOfMemoryText=/OutOfMemoryError|Could not reserve enough space|insufficient memory for the Java Runtime|Native memory allocation \(m?malloc\) failed|unable to create (new )?native thread/i;
 /** Roles of the processes that can write native checkout journals: the one-shot helper and the publisher service. */
 const nativeWriterRoles=['native-checkout','native-publisher'];
 function interpret(result:Record<string,unknown>){
@@ -79,7 +79,7 @@ async function ports(count: number): Promise<number> {
 /** Own local startup; external profiles connect without taking ownership of their server. */
 export class GhidraServer {
   constructor(readonly directory: string, private readonly inputs: NativeInputs, private readonly c: CommandContext,
-    private readonly state: {initializing?: Promise<ServerBinding>; child?: ChildProcess; services?: NativeServices; servicesClosed?: boolean; unprovedWriters?: number} = {}) {}
+    private readonly state: {initializing?: Promise<ServerBinding>; child?: ChildProcess; services?: NativeServices; servicesClosed?: boolean} = {}) {}
   fork(c: CommandContext) {return new GhidraServer(this.directory,this.inputs,c,this.state);}
   private root() { return join(this.directory, 'server'); }
   private async run(label: string, main: string, args: string[], environment: Record<string,string> = {}, input?: string, acceptedCodes=[0],timeoutMilliseconds=120000): Promise<Record<string,unknown>> {
@@ -93,22 +93,23 @@ export class GhidraServer {
   private async memoryExhausted(error:unknown):Promise<never>{
     if(!(error instanceof CliError)||error.code==='tool.notSent')throw error;
     const result=object(error.result??{});if(result.memory==='exhausted')throw error;
-    let evidence=[result.diagnostic,result.stderr,result.reason].filter(value=>typeof value==='string').join(' ');
-    if(typeof result.diagnostics==='string')try{evidence+=' '+await readFile(join(result.diagnostics,'stderr.log'),'utf8');}catch{/* No retained output. */}
+    // Only this call's own output: the one-shot helper's stderr, or the service's output since this request was sent.
+    const evidence=[result.diagnostic,result.stderr,result.reason].filter(value=>typeof value==='string').join(' ');
     if(!outOfMemoryText.test(evidence))throw error;
     throw new CliError('The native helper ran out of memory; retry when the machine has free memory or fewer concurrent sessions. '+error.message,
       {code:error.code,cause:error,result:{...result,memory:'exhausted'}});
   }
   /**
    * True when no process that could still write a native checkout journal exists: every one-shot helper and publisher
-   * service ever launched for this profile has proved its exit, except live ones of this owner, which only serve
-   * callers holding their target's lane. A writer of this owner whose termination was not proved blocks forever.
+   * service launched for this profile has proved its exit, except publisher services this owner still tracks as
+   * serving. Those receive requests only from callers holding their target's lane, so none of them can be working on
+   * a request whose lane the caller holds. Profiles have one owner process; records of any other owner must be ended.
    */
   async nativeWritersSettled(){
-    if(this.state.unprovedWriters)return false;
+    const serving=this.state.services?.servingPids('publisher')??new Set<number>();
     for(const record of await listProcesses(this.c.appArguments.AppDataDirectory,{tool:'ghidra'})){
       if(!nativeWriterRoles.includes(record.role)||['exited','failed'].includes(record.state))continue;
-      if(record.ownerPid===process.pid&&record.state!=='unverified')continue;
+      if(record.role==='native-publisher'&&record.ownerPid===process.pid&&record.state==='running'&&record.pid!==undefined&&serving.has(record.pid))continue;
       return false;
     }
     return true;
@@ -176,10 +177,7 @@ export class GhidraServer {
     const root=join(this.root(),'native-calls',randomUUID());await mkdir(root,{recursive:true,mode:0o700});
     const input=join(root,'request.json');await durable(input,request);
     try{return await this.viaService('publisher','native-checkout','InsightNativeCheckout',input,binding,ghidraBudget(this.c.profile.values,'save'));}
-    catch(error){
-      if(error instanceof CliError&&error.code==='tool.termination.unverified')this.state.unprovedWriters=(this.state.unprovedWriters??0)+1;
-      return this.memoryExhausted(error);
-    }
+    catch(error){return this.memoryExhausted(error);}
   }
   async nativeMigration(binding:ServerBinding,request:Record<string,unknown>){
     return timed('native.call','migration.'+operationLabel(request.operation),()=>this.nativeMigrationCall(binding,request));

@@ -711,8 +711,15 @@ export class GhidraContexts {
     try{journal=object(JSON.parse(await readFile(join(checkout.root,'operations',request+'-update.json'),'utf8')));}
     catch(error){
       if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;
-      // The helper writes its intent before Update; without it and without a live writer, Update never ran.
-      return await this.journalAbsent(checkout,request,'update')?{state:'unsent' as const}:{state:'unknown' as const};
+      // The helper writes its intent before Update; without it and without a live writer, Update never ran. The
+      // checkout is still read back: it must hold exactly the recorded bytes at the recorded base and checkout.
+      if(!await this.journalAbsent(checkout,request,'update'))return {state:'unknown' as const};
+      const recorded=context.workingSnapshot?object(JSON.parse(await readFile(await this.workspace.artifacts.verify(context.workingSnapshot),'utf8'))):{};
+      const observed=await this.nativeOperation(checkout,'status');
+      if(observed.state!=='ready'||observed.checkedOut!==true||observed.recoverable!==false||observed.checkinActive!==false||observed.fileId!==checkout.fileId||
+        observed.checkoutId!==checkout.checkoutId||observed.baseVersion!==checkout.baseVersion||typeof recorded.fingerprint!=='string'||
+        object(observed.saved??{}).fingerprint!==recorded.fingerprint||!await this.journalAbsent(checkout,request,'update'))return {state:'unknown' as const};
+      return {state:'unsent' as const};
     }
     const q=object(journal.request),value=journal.result===undefined?undefined:object(journal.result),{owner}=await this.nativeOwner(checkout);
     if(q.request!==request||q.root!==checkout.root||q.fileId!==checkout.fileId||q.checkoutId!==checkout.checkoutId||stable(q.owner)!==stable(owner)||!value)return {state:'unknown' as const};
@@ -1727,15 +1734,20 @@ public class ${name} extends GhidraScript {
    */
   /**
    * A native Update or check-in that provably never reached the server is reported as not sent for that phase only:
-   * either it never reached a helper, or the helper ended (for example out of memory) before writing the operation's
-   * journal intent, which always precedes the server call, and no process that could still write it exists.
+   * either it never reached a helper, or the helper process ended without a result (crash, timeout, cancellation,
+   * memory exhaustion) before writing the operation's journal intent, which always precedes the server call, and no
+   * process that could still write it exists. A helper that answered keeps its own outcome (refusal, migration,
+   * binding, unknown), so a check that held the lane is never turned into a reopened one.
    */
   private async notSent<T>(phase:'update'|'checkin',checkout:NativeCheckout,request:string,action:()=>Promise<T>):Promise<T>{
     try{return await action();}
     catch(error){
-      const code=error instanceof CliError?error.code:undefined,memory=error instanceof CliError&&object(error.result??{}).memory==='exhausted';
-      if(code==='tool.notSent'||code!=='tool.termination.unverified'&&await this.journalAbsent(checkout,request,phase))
-        fail('notSent','Native '+phase+' was not sent; nothing changed on the server.'+(memory?' Its helper ran out of memory; retry when memory is available.':''),{phase,...(memory?{memory:'exhausted'}:{})});
+      if(!(error instanceof CliError))throw error;
+      const memory=object(error.result??{}).memory==='exhausted';
+      const ended=memory||error.code==='coordinator.malformed'||error.code.startsWith('tool.')&&error.code!=='tool.termination.unverified';
+      if(error.code==='tool.notSent'||ended&&await this.journalAbsent(checkout,request,phase))
+        fail('notSent','Native '+phase+' was not sent; nothing changed on the server.'+(memory?' Its helper ran out of memory; retry when memory is available.':''),
+          {phase,cause:{code:error.code,message:error.message},...(memory?{memory:'exhausted'}:{})});
       throw error;
     }
   }

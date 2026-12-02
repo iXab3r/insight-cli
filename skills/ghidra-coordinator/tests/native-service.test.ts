@@ -16,6 +16,7 @@ if(mode==='fail'){console.log(JSON.stringify({state:'failed'}));process.exit(1);
 console.log(JSON.stringify({state:'ready',pid:process.pid}));fs.appendFileSync(process.env.RECEIVED,'pid:'+process.pid+'\\n');let buffer='',chain=Promise.resolve();
 process.stdin.on('data',chunk=>{buffer+=chunk;let index;while((index=buffer.indexOf('\\n'))>=0){const line=buffer.slice(0,index);buffer=buffer.slice(index+1);
   const q=JSON.parse(line),r=JSON.parse(fs.readFileSync(q.request,'utf8'));fs.appendFileSync(process.env.RECEIVED,r.name+'\\n');
+  if(r.stderr)process.stderr.write(r.stderr+'\\n');if(r.die)process.exit(3);
   chain=chain.then(()=>new Promise(ok=>setTimeout(()=>{
     if(r.raw!==undefined)console.log(r.raw);
     else console.log(JSON.stringify({id:q.id,result:{...r.result,pid:process.pid,account:process.env.ACCOUNT,password:process.env.GHIDRA_SERVER_PASSWORD?'set':'unset'},...(r.closing?{closing:true}:{})}));
@@ -143,4 +144,11 @@ test('maintenance and new requests racing never drop a running service from trac
   const pids=(await readFile(f.received,'utf8')).split('\n').filter(line=>line.startsWith('pid:')).map(line=>Number(line.slice(4)));
   assert.ok(pids.length>=2);
   for(const pid of pids)assert.throws(()=>process.kill(pid,0),(error:NodeJS.ErrnoException)=>error.code==='ESRCH','Service '+pid+' outlived its pool');
+});
+
+test('a service that dies mid-request reports only that request\'s output',async t=>{
+  const f=await fixture(t);
+  await f.services.call('publisher','k',f.launch(),await f.request({stderr:'OutOfMemoryError from an earlier request',result:{}}),5000,signal);
+  await assert.rejects(f.services.call('publisher','k',f.launch(),await f.request({stderr:'this request output',die:true}),5000,signal),
+    (error:{code?:string;result?:{stderr?:string}})=>error.code==='tool.exit.code'&&/this request output/.test(error.result!.stderr!)&&!/earlier/.test(error.result!.stderr!));
 });
