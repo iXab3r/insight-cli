@@ -167,7 +167,7 @@ export class GhidraContexts {
    * refuses new holders; `locked`: a retirement request was refused because a command holds it; `gone`: the
    * recorded worker no longer exists (including PID reuse); `absent`: a worker without cool-down (GUI or older).
    */
-  private async lease(binding:ProcessBinding,action:'acquire'|'renew'|'release'|'status'|'retire',holder?:string,reason?:StopReason)
+  private async lease(binding:ProcessBinding,action:'acquire'|'renew'|'release'|'status'|'retire'|'park'|'unpark',holder?:string,reason?:StopReason)
     :Promise<{state:'held'|'idle'|'retiring'|'locked'|'gone'|'absent';holders?:number;idleForMs?:number;scripts?:number}>{
     if(!binding.leasePort)return {state:'absent'};
     if(await this.idleExit(binding)&&await this.workerGone(binding))return {state:'gone'};
@@ -1742,7 +1742,8 @@ public class ${name} extends GhidraScript {
     const {binding}=record;if(binding.kind!=='context'||binding.mode!=='headless'||!binding.leasePort)return false;
     if(await this.ranAgentCode(binding))return false;
     // A helper script abandoned by a timed-out command may still run on the program: such a worker is stopped instead.
-    try{if(((await this.lease(binding,'status')).scripts??0)!==0)return false;}catch{return false;}
+    // The worker refuses while one runs or waits and admits none until it is reopened; a worker without this is stopped.
+    try{if(!['held','idle'].includes((await this.lease(binding,'park')).state))return false;}catch{return false;}
     try{await record.http.call('/close_project');}catch{return false;}
     const locks=[join(binding.root,'view.lock'),join(binding.root,'view.lock~')];
     for(const deadline=Date.now()+this.parkWaitMs;Date.now()<deadline;await delay(100)){
@@ -1796,6 +1797,8 @@ public class ${name} extends GhidraScript {
       if(opened.path!==binding.program||opened.read_only===true)fail('binding','Native checkout did not reopen its saved writable program.');
       binding.baseRevision=context.baseRevision;binding.viewEpoch=context.viewEpoch??0;
       await durable(join(binding.root,'process.json'),binding);await durable(join(this.directory(),'context',context.id,'current.json'),binding);
+      // Helper scripts are admitted again; a worker that cannot confirm it is stopped by the handler below.
+      if(!['held','idle'].includes((await this.lease(binding,'unpark')).state))fail('binding','Resumed worker did not admit helper scripts again.');
       await rm(join(binding.root,'parked.json'),{force:true});
       const live=await this.verified(binding,target);
       await recordLifecycle(this.workspace,context.id,{at:new Date().toISOString(),event:'restore',reason:'saved_snapshot',pid:binding.pid});

@@ -11,7 +11,7 @@ public class InsightNativeView extends GhidraScript {
     public void run()throws Exception {
         JsonObject q=JsonParser.parseString(new String(Base64.getDecoder().decode(getScriptArgs()[0]),java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
         if(currentProgram==null||currentProgram.isChanged())throw new IllegalStateException("Saved program required");
-        String fingerprint=InsightNativeFingerprint.saved(currentProgram);
+        String fingerprint=saved();
         if(q.has("expected")&&!fingerprint.equals(q.get("expected").getAsString()))throw new IllegalStateException("Saved native view changed");
         Object value;
         switch(q.get("operation").getAsString()) {
@@ -27,8 +27,19 @@ public class InsightNativeView extends GhidraScript {
             default:throw new IllegalArgumentException();
         }
         // Still unchanged and still the same saved source as at the start.
-        if(!fingerprint.equals(InsightNativeFingerprint.saved(currentProgram)))throw new IllegalStateException("Native view changed while inspecting");
+        if(!fingerprint.equals(saved()))throw new IllegalStateException("Native view changed while inspecting");
         println("INSIGHT_NATIVE:"+new GsonBuilder().serializeNulls().create().toJson(Map.of("value",value)));
+    }
+    /**
+     * A worker started by an earlier package compiles this source against its own helper classes, which have
+     * no remembered fingerprint: there every call hashes, as before.
+     */
+    private String saved()throws Exception{
+        java.lang.reflect.Method remembered;
+        try{remembered=InsightNativeFingerprint.class.getMethod("saved",ghidra.program.model.listing.Program.class);}
+        catch(NoSuchMethodException earlier){return InsightNativeFingerprint.of(currentProgram);}
+        try{return (String)remembered.invoke(null,currentProgram);}
+        catch(java.lang.reflect.InvocationTargetException failure){if(failure.getCause() instanceof Exception cause)throw cause;throw failure;}
     }
     private Map<String,Object> saved(String fingerprint){
         var c=((ProgramDB)currentProgram).getChanges();

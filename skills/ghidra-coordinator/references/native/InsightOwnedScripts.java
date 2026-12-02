@@ -74,17 +74,18 @@ final class InsightOwnedScripts {
       if(!"POST".equals(exchange.getRequestMethod())||authorization==null||!MessageDigest.isEqual(expected,authorization.getBytes(StandardCharsets.UTF_8))){
         exchange.sendResponseHeaders(401,-1);return;
       }
-      byte[] body=exchange.getRequestBody().readNBytes(MAX_REQUEST_BYTES+1);
-      JsonObject q;String name,path,caller,text;
-      try{
-        if(body.length>MAX_REQUEST_BYTES)throw new IllegalArgumentException();
-        q=JsonParser.parseString(new String(body,StandardCharsets.UTF_8)).getAsJsonObject();
-        name=q.get("script").getAsString();path=q.get("program").getAsString();caller=q.get("helpers").getAsString();
-        text=q.has("args")?q.get("args").getAsString().trim():"";
-      }catch(RuntimeException malformed){exchange.sendResponseHeaders(400,-1);return;}
-      // From admission to release the worker cannot retire; a retiring worker admits nothing.
+      // From admission to release the worker cannot retire or park; a retiring or parked worker admits nothing.
+      // Admission precedes the body, so only admitted requests hold a listener thread while they are read.
       String refusal=InsightWorkerLease.admitScript();if(refusal!=null){reply(exchange,409,refused(refusal));return;}
       try{
+        byte[] body=exchange.getRequestBody().readNBytes(MAX_REQUEST_BYTES+1);
+        JsonObject q;String name,path,caller,text;
+        try{
+          if(body.length>MAX_REQUEST_BYTES)throw new IllegalArgumentException();
+          q=JsonParser.parseString(new String(body,StandardCharsets.UTF_8)).getAsJsonObject();
+          name=q.get("script").getAsString();path=q.get("program").getAsString();caller=q.get("helpers").getAsString();
+          text=q.has("args")?q.get("args").getAsString().trim():"";
+        }catch(RuntimeException malformed){exchange.sendResponseHeaders(400,-1);return;}
         EXECUTION.lock();
         try{
           // Everything up to execute() is a refusal: nothing ran.
@@ -114,9 +115,11 @@ final class InsightOwnedScripts {
             PrintStream capture=new PrintStream(captured,true,StandardCharsets.UTF_8);System.setOut(capture);System.setErr(capture);
             script.execute(state,new ConsoleTaskMonitor(),writer);result.put("success",true);
           }catch(Exception failure){result.put("success",false);result.put("error",describe(failure));}
+          // An Error is not a script failure: the caller sees a failed request whose effect is unknown.
+          catch(Throwable fatal){reply(exchange,500,Map.of("error",describe(fatal)));return;}
           finally{System.setOut(originalOut);System.setErr(originalErr);}
           writer.flush();
-          String output=console.toString(),process=captured.toString(StandardCharsets.UTF_8);
+          String output=console.toString(),process=captured.toString(StandardCharsets.UTF_8)+(captured.size()>=MAX_CAPTURED_BYTES?"\n[process output truncated]":"");
           result.put("console_output",process.isEmpty()?output:output+"\n--- CONSOLE OUTPUT ---\n"+process+"\n");
           reply(exchange,200,result);
         }finally{EXECUTION.unlock();}

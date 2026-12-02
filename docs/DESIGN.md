@@ -92,18 +92,23 @@ the deadlines instead of retiring. A leased worker also runs this package's fixe
 directory, so a save receipt, a native query or a documentation edit does not compile its source
 again for every call. Only the listed helper names, loaded from that helper directory, run there,
 for an already open program and for a caller whose helper sources are the ones those classes were
-compiled from (the identity is recorded beside the classes and read from disk by every caller).
-The lease admits each execution: a retiring worker admits none, a worker does not retire while one
-runs or waits, at most four are admitted, and they run one at a time; a worker with an execution
-left behind by a timed-out command is stopped, not parked. A request the listener cannot serve is
+compiled from (the classes are compiled from the very bytes that were hashed, the identity is
+recorded beside them and every caller reads its own from disk).
+The lease admits each execution: a retiring or parked worker admits none, a worker does not retire
+while one runs or waits, at most four are admitted, and they run one at a time. Parking is itself a
+lease request: it is refused while an execution runs or waits (that worker is stopped instead) and
+no execution is admitted until the project is reopened. A request the listener cannot serve is
 refused before it runs (409 with a reason). For a missing listener, other helper sources or a
 program it does not know, the coordinator uses the pinned inline provider as before; GUI and
-unleased workers always use that provider. A retiring or saturated worker receives nothing by that
-route either: the command fails as busy with nothing run. A lost reply is never retried, because
+unleased workers always use that provider, with the protection it always had: the command's hold,
+not an admission, covers such a script. A retiring, parked or saturated worker receives nothing by
+that route either: the command fails as busy with nothing run. A lost reply is never retried, because
 the script may have run. A worker hashes each saved state once: every Ghidra
 save writes a new buffer file and installs it as the program's source, so the fingerprint of one
 source object is remembered and a later inspection of the same saved view does not hash it again.
-The helper JVMs that prove bytes for Update, check-in and release always hash from disk. An explicit `retire` succeeds only without holds; it frees
+The remembered value assumes that nothing rewrites a source file in place under the worker.
+The helper JVMs that prove bytes for Update, check-in and release always hash from disk, and a
+worker started by an earlier package hashes on every call as before. An explicit `retire` succeeds only without holds; it frees
 capacity for another context (`capacity_evicted`, the worker idle for longest) and stops workers
 of a previous runtime (`runtime_changed`). The coordinator turns each self-stop into an ordinary
 stop receipt and releases the worker credential. Factory owner disposal detaches opened leased

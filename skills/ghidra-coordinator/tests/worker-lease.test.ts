@@ -191,7 +191,7 @@ test('a self-stopped worker whose PID now belongs to another process is gone, no
 
 test('a worker is parked only after its project lock is proved released on disk',async t=>{
   const f=await recoveryFixture(t),backend=f.backend() as unknown as {park:(record:unknown)=>Promise<boolean>;parkedMarker:(binding:unknown)=>Promise<boolean>;parkWaitMs:number;lease:(...args:unknown[])=>Promise<unknown>};
-  backend.parkWaitMs=300;let scripts=0;backend.lease=async(_binding,action)=>{assert.equal(action,'status');return {state:'held',scripts};};
+  backend.parkWaitMs=300;let scripts=0;backend.lease=async(_binding,action)=>{assert.equal(action,'park');return {state:scripts?'locked':'held'};};
   const root=join(f.workspace.directory,'park-root');await mkdir(root,{recursive:true});
   const binding={kind:'context',mode:'headless',leasePort:1,root,pid:process.pid,tokenSecret:'context-'+randomUUID()};
   const locks=async()=>{await writeFile(join(root,'view.lock'),'');await writeFile(join(root,'view.lock~'),'');};
@@ -206,7 +206,7 @@ test('a worker is parked only after its project lock is proved released on disk'
   scripts=1;
   assert.equal(await backend.park({binding,http:{call:async()=>{calls++;return {};}}}),false);
   backend.lease=async()=>{throw new Error('lease unreachable');};assert.equal(await backend.park({binding,http:{call:async()=>{calls++;return {};}}}),false);
-  backend.lease=async()=>({state:'held',scripts:0});
+  backend.lease=async()=>({state:'held'});
   // A worker that ran agent code is never parked (agent threads or objects may survive a project close).
   await writeFile(join(root,'agent-code.json'),JSON.stringify({schema:1,pid:binding.pid,tokenSecret:binding.tokenSecret}));
   assert.equal(await backend.park({binding,http:{call:async()=>{calls++;return {};}}}),false);await remove(join(root,'agent-code.json'));
@@ -228,8 +228,10 @@ async function parkedFixture(t:test.TestContext,pid:number){
 test('a parked worker reopens its project at the new base and serves again',async t=>{
   const {f,w,context,binding,backend}=await parkedFixture(t,process.pid);const paths:string[]=[];
   const port=Number(new URL(binding.endpoint).port),target=w.target(f.scope.target);
-  t.mock.method(globalThis,'fetch',async(input:string|URL)=>{
+  const leases:string[]=[];
+  t.mock.method(globalThis,'fetch',async(input:string|URL,init?:RequestInit)=>{
     const path=new URL(String(input)).pathname;paths.push(path);
+    if(path==='/insight/lease'){leases.push(String(JSON.parse(String(init?.body)).action));return Response.json({state:'held',pid:process.pid,holders:1,idleForMs:0});}
     const reply:Record<string,unknown>=path==='/mcp/schema'?{tools:[['/open_project',['path']],['/open_program',['path']],['/get_program_options',['program','group']],['/get_metadata',['program']]]
         .map(([p,params])=>({path:p,method:'GET',params:(params as string[]).map(name=>({name,source:'query'}))}))}:
       path==='/mcp/instance_info'?{pid:process.pid,tcp_port:port,project_path:join(f.checkout.root,'view')}:
@@ -241,6 +243,7 @@ test('a parked worker reopens its project at the new base and serves again',asyn
   (backend as unknown as {running:Map<string,unknown>}).running.set(binding.root,{binding,http:{call:async()=>{throw Error('cancelled command bridge');}}});
   await backend.resumeParked(f.scope);
   assert.deepEqual(paths.filter(p=>p.startsWith('/open')),['/open_project','/open_program']);
+  assert.ok(leases.includes('unpark'),'The reopened worker admits helper scripts again');
   const current=JSON.parse(await readFile(join(w.directory,'ghidra-native','context',context.id,'current.json'),'utf8'));
   assert.equal(current.viewEpoch,3,'The binding follows the new view, so the next command reuses this worker');
   assert.equal(w.context(f.scope).state,'ready');

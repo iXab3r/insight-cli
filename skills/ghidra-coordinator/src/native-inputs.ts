@@ -110,9 +110,10 @@ async function helperSources(){
   const sources = fileURLToPath(new URL('../../references/native/', import.meta.url));
   const names = [...(await readdir(sources)).filter(name => name.endsWith('.java')), '../InsightRepositoryProbe.java'].sort();
   if (!names.length) fail('configuration', 'Installed package omitted its native helper sources.');
-  const hashes = [];
-  for (const name of names) hashes.push(await sha(join(sources, name)));
-  return {sources,names,hashes};
+  // Each source is read once: the bytes that are hashed are the bytes that are compiled.
+  const hashes:string[] = [],contents:Buffer[]=[];
+  for (const name of names) {const bytes=await readFile(join(sources, name));contents.push(bytes);hashes.push(createHash('sha256').update(bytes).digest('hex'));}
+  return {names,hashes,contents};
 }
 const sourcesKey=(names:string[],hashes:string[])=>createHash('sha256').update(stable([names,hashes])).digest('hex');
 /**
@@ -123,7 +124,7 @@ const sourcesKey=(names:string[],hashes:string[])=>createHash('sha256').update(s
 export async function helperSourcesKey():Promise<string>{const {names,hashes}=await helperSources();return sourcesKey(names,hashes);}
 /** Compile packaged helper sources against the selected installation, never an author checkout. */
 export async function nativeHelpers(directory: string, inputs: NativeInputs,c?:RunContext): Promise<string> {
-  const {sources,names,hashes}=await helperSources();
+  const {names,hashes,contents}=await helperSources();
   const mergeSources=await nativeMergeSources(inputs.ghidraHome);
   const key = createHash('sha256').update(stable([inputs.fingerprint, names, hashes,mergeSources.map(({name,sha256})=>({name,sha256}))])).digest('hex');
   const parent = join(directory, 'native-helpers'); await mkdir(parent, {recursive: true, mode: 0o700});
@@ -134,8 +135,10 @@ export async function nativeHelpers(directory: string, inputs: NativeInputs,c?:R
   try {
     const patched:string[]=[];
     for(const item of mergeSources){const path=join(temporary,'sources',item.name);await mkdir(dirname(path),{recursive:true});await writeFile(path,item.source,{flag:'wx'});patched.push(path);}
+    const packaged:string[]=[];await mkdir(join(temporary,'package-sources'),{mode:0o700});
+    for(const [index,name] of names.entries()){const path=join(temporary,'package-sources',basename(name));await writeFile(path,contents[index]!,{flag:'wx'});packaged.push(path);}
     await writeFile(join(temporary,'native-merge-provenance.json'),stable(mergeSources.map(({source,...item})=>item)),{flag:'wx'});
-    const executable=join(dirname(inputs.java),'javac'+(process.platform==='win32'?'.exe':'')),args=['-proc:none','-cp',inputs.classpath,'-d',temporary,...names.map(name=>join(sources,name)),...patched];
+    const executable=join(dirname(inputs.java),'javac'+(process.platform==='win32'?'.exe':'')),args=['-proc:none','-cp',inputs.classpath,'-d',temporary,...packaged,...patched];
     if(c)await runTool(c,{tool:'ghidra',role:'compile-helpers',installation:inputs.fingerprint,executable,arguments:args,timeoutMs:60000,maxOutputBytes:262144});
     else await run(executable,await javaClasspathArguments(temporary,'ghidra',executable,args),{timeout:60000,maxBuffer:262144});
     // Recorded from the very hashes that name this directory: the worker compares a caller's sources with it.
