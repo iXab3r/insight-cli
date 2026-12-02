@@ -12,6 +12,7 @@ import {atomicWrite,readJson,toolRoot,withToolLock,prepareRunRoot} from './store
 import {processIdentity} from './identity.js';
 import {javaClasspathArguments} from './java-arguments.js';
 import {digest} from '../model.js';
+import {timed} from '../internal-timing.js';
 import type {ToolProcess} from './definition.js';
 export interface ProcessRecord extends ToolProcess {
  root:string;ownerPid:number;profileBinding:string;phase?:string;strongIdentity?:boolean;processGroup?:number;gated:boolean;
@@ -41,7 +42,8 @@ async function nativeChildren(record:ProcessRecord){
  }));
 }
 export async function launchProcess(directory:string,spec:ProcessSpec,executable:string,args:string[],options:SpawnOptions={},control:{id?:string;finalize?:boolean;onSpawn?:(child:TrackedChild)=>void|Promise<void>;signal?:AbortSignal}={}):Promise<TrackedChild>{
- return withToolLock(directory,spec.tool,async()=>{
+ // tool.launch minus tool.locked is the wait for the profile-wide tool lock.
+ return timed('tool.launch',spec.role,()=>withToolLock(directory,spec.tool,()=>timed('tool.locked',spec.role,async()=>{
   control.signal?.throwIfAborted();toolRoot(directory,spec.tool);if(!isAbsolute(executable))throw new CliError('Tool executable must be absolute.',{code:'tool.configuration'});
   const id=control.id??randomUUID();if(!/^[a-f0-9-]{36}$/.test(id))throw Error('Invalid process identity');
   const root=join(directory,'runtime/runs',id),path=join(directory,'runtime/processes',id+'.json');await prepareRunRoot(directory,id);
@@ -104,7 +106,7 @@ export async function launchProcess(directory:string,spec:ProcessSpec,executable
    const ended=didClose||child.exitCode!==null||child.signalCode!==null||!child.pid&&Boolean(childError);
    Object.assign(record,await readJson(path),{state:ended?'failed':'unverified',phase:'launch_failed',launchError:((failure()??error) as NodeJS.ErrnoException|undefined)?.code??'launch',...(ended?{endedAt:new Date().toISOString(),exitCode:child.exitCode,signal:child.signalCode,outcome:'launch_failed'}:{})});await atomicWrite(path,record);throw failure()??error;
   }finally{finishLaunch();}
- },control.signal);
+ }),control.signal));
 }
 export async function processStatus(directory:string,id:string,verify?:OwnershipVerifier):Promise<ProcessRecord>{
  if(!/^[a-f0-9-]{36}$/.test(id))throw new CliError('Invalid process identity.',{code:'tool.process.invalid'});

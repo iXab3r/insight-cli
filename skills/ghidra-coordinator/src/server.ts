@@ -13,6 +13,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fail, object, stable, text, digest } from './model.js';
 import { nativeHelpers,nativeJvmDirectories,nativeExtensionArguments, type NativeInputs } from './native-inputs.js';
 import {parseDomainJson} from './json.js';
+import {timed} from './internal-timing.js';
 
 export interface ServerBinding {
   mode: 'local' | 'external'; origin: string; repository: string;
@@ -38,6 +39,8 @@ export async function retireReusedServer(directory:string,control:string,local:L
   local.phase='stopped';delete local.pid;delete local.toolProcessId;
   await durable(join(directory,'server','local.json'),local);return true;
 }
+/** Native operation names are code-defined; anything else is reported as a fixed category. */
+function operationLabel(value:unknown){return typeof value==='string'&&/^[a-z][a-z-]{0,39}$/.test(value)?value:'other';}
 async function durable(path: string, value: unknown) {
   const temporary = path + '.new-' + randomUUID(), handle = await open(temporary, 'wx', 0o600);
   try { await handle.writeFile(stable(value)); await handle.sync(); } finally { await handle.close(); }
@@ -68,6 +71,10 @@ export class GhidraServer {
   fork(c: CommandContext) {return new GhidraServer(this.directory,this.inputs,c,this.state);}
   private root() { return join(this.directory, 'server'); }
   private async run(label: string, main: string, args: string[], environment: Record<string,string> = {}, input?: string, acceptedCodes=[0],timeoutMilliseconds=120000): Promise<Record<string,unknown>> {
+    // Each call is one cold helper JVM; its span attributes launch, Ghidra initialization and the native operation.
+    return timed('native.helper',label,()=>this.runHelper(label,main,args,environment,input,acceptedCodes,timeoutMilliseconds));
+  }
+  private async runHelper(label: string, main: string, args: string[], environment: Record<string,string>, input: string|undefined, acceptedCodes: number[], timeoutMilliseconds: number): Promise<Record<string,unknown>> {
     const root = join(this.root(), 'calls', label + '-' + randomUUID()); await mkdir(root, {recursive:true,mode:0o700});
     const classes = await nativeHelpers(this.directory,this.inputs,this.c);
     const output=await runTool(this.c,{tool:'ghidra',role:label,installation:this.inputs.fingerprint,executable:this.inputs.java,arguments:['-Djava.awt.headless=true','-Dghidra.home='+this.inputs.ghidraHome,
@@ -87,16 +94,25 @@ export class GhidraServer {
     return this.run('snapshot-fields','insight.nativecheckout.InsightSnapshotFields',[snapshot,selectors]);
   }
   async nativeCheckout(binding:ServerBinding,request:Record<string,unknown>){
+    return timed('native.call','checkout.'+operationLabel(request.operation),()=>this.nativeCheckoutCall(binding,request));
+  }
+  private async nativeCheckoutCall(binding:ServerBinding,request:Record<string,unknown>){
     const root=join(this.root(),'native-calls',randomUUID());await mkdir(root,{recursive:true,mode:0o700});
     const input=join(root,'request.json');await durable(input,request);
     return this.run('native-checkout','InsightNativeCheckout',[input],await this.credentials(binding,'publisher'),undefined,[0],ghidraBudget(this.c.profile.values,'save'));
   }
   async nativeMigration(binding:ServerBinding,request:Record<string,unknown>){
+    return timed('native.call','migration.'+operationLabel(request.operation),()=>this.nativeMigrationCall(binding,request));
+  }
+  private async nativeMigrationCall(binding:ServerBinding,request:Record<string,unknown>){
     const root=join(this.root(),'migration-calls',randomUUID());await mkdir(root,{recursive:true,mode:0o700});
     const input=join(root,'request.json');await durable(input,request);
     return this.run('native-migration','InsightNativeMigration',[input],['snapshot','snapshots','quiescence'].includes(String(request.operation))?{}:await this.credentials(binding,'publisher'),undefined,[0],ghidraBudget(this.c.profile.values,'save'));
   }
   async nativeRead(binding:ServerBinding,request:Record<string,unknown>){
+    return timed('native.call','read.'+operationLabel(request.operation),()=>this.nativeReadCall(binding,request));
+  }
+  private async nativeReadCall(binding:ServerBinding,request:Record<string,unknown>){
     const root=join(this.root(),'native-reads',randomUUID());await mkdir(root,{recursive:true,mode:0o700});
     const input=join(root,'request.json');await durable(input,{...request,repository:binding.repository});
     return this.run('native-read','InsightNativeRead',[input],await this.credentials(binding,'reader'),undefined,[0],ghidraBudget(this.c.profile.values,'save'));
@@ -184,7 +200,19 @@ export class GhidraServer {
       {...await this.credentials(binding,'reader'),INSIGHT_PUBLISHER_USER:binding.publisherUser,
         INSIGHT_PUBLISHER_PASSWORD:await this.c.secrets.require(binding.publisherSecret)});
   }
+  /**
+   * Repository roles of an owned local server are fixed at initialization and canonical ACL changes are refused,
+   * so one verification per authenticated server process suffices. Every native operation re-checks its role.
+   */
   private async authority(binding: ServerBinding) {
+    const local=binding.mode==='local'&&Number.isSafeInteger((binding as LocalServer).pid)?binding as LocalServer:undefined;
+    const receipt=join(this.root(),'authority.json');
+    const proof=local?{schema:1,instance:local.instance,pid:local.pid,repository:local.repository,readerUser:local.readerUser,publisherUser:local.publisherUser}:undefined;
+    if(proof)try{if(stable(JSON.parse(await readFile(receipt,'utf8')))===stable(proof))return;}catch{/* Absent or unreadable proof only means verification runs. */}
+    await timed('server.authority','verify',()=>this.verifyAuthority(binding));
+    if(proof)await durable(receipt,proof);
+  }
+  private async verifyAuthority(binding: ServerBinding) {
     for (const role of ['reader','publisher'] as const) {
       const result = await this.run('verify-' + role, 'InsightServerProbe', [binding.repository,role], await this.credentials(binding,role));
       if (result.repository !== binding.repository || result.role !== role || (role === 'reader' ? result.permission !== 0 : ![1,2].includes(Number(result.permission))))

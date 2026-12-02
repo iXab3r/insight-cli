@@ -138,6 +138,20 @@ test('successful native publication recovery retains independent marker and exac
   assert.deepEqual(f.calls.map(q=>q.operation),['verify','latest']);
 });
 
+test('a marker-verified publication seeds its exact-version view; other items and the head are still read',async t=>{
+  const f=await refusalFixture(t);f.state.verify={state:'verified',version:2,fileId:f.checkout.fileId,fingerprint:f.saved.fingerprint,checkouts:[{id:3,version:2}]};
+  f.state.shared.fingerprint=f.saved.fingerprint;
+  const backend=f.backend();Object.assign(backend,{dropNative:async()=>{}});
+  await new Research(f.workspace,async()=>backend).reconcileRequests(f.scope,backend);
+  assert.equal(f.workspace.publication(f.q.id).state,'verified');assert.deepEqual(f.calls.map(q=>q.operation),['verify']);
+  const view=(backend as unknown as {serverView:(target:string,version?:number,fileId?:string)=>Promise<{value:Record<string,unknown>}>}).serverView.bind(backend);
+  const cached=await view(f.scope.target,2,f.checkout.fileId);assert.equal(f.calls.length,1);assert.equal(cached.value.fingerprint,f.saved.fingerprint);
+  assert.equal(Object.hasOwn(cached.value,'checkouts'),false);
+  // A different item is read from the server with its own file ID, never from this version's view.
+  await view(f.scope.target,2,'another-file');assert.equal(f.calls.length,2);assert.equal(f.calls.at(-1)!.fileId,'another-file');
+  await view(f.scope.target);assert.equal(f.calls.at(-1)!.operation,'latest');assert.equal(Object.hasOwn(f.calls.at(-1)!,'version'),false);
+});
+
 test('generic rejection cannot thaw unknown publication and refusal commit is atomic on stale context',async t=>{
   const f=await refusalFixture(t),w=f.workspace;
   assert.throws(()=>w.rejectPublication(f.q.id,{}),/without proof/);

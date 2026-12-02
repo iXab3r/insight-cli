@@ -22,11 +22,22 @@ checks out the **current** shared revision. Changed contexts keep their original
 Opening a checkout lets Ghidra rewrite its saved buffers before any caller runs (the
 headless bridge saves inside `open_program`). Such a checkout reports itself modified and
 its bytes no longer equal the server base, although it holds no work. Before a worker's
-first launch, independent native status must prove the saved base bytes and checkout identity,
-with no recovery data or additional local files. Only after that proof may the coordinator
+first launch, a native observation independent of the worker must prove the saved base bytes and
+checkout identity, with no recovery data or additional local files. A checkout created by the same
+command uses the post-checkout observation that its creating helper (which never runs agent code)
+recorded after the checkout; an existing checkout needs a separate native status. Only after that proof may the coordinator
 capture the opened buffers as a no-work receipt. When they differ from the base, it records them under
 `ghidra-native/shared-views/<target>/opened/v<version>-<fingerprint>.json` as a proved
 no-work state of that version and file ID. Later edits are compared with that receipt.
+
+### Exact-version views
+
+A server version of one item is immutable. A reader view of an exact version and file ID,
+verified by the current runtime against the same server origin and repository, is kept under
+`ghidra-native/shared-views/<target>/versions/` and reused instead of reopening that version.
+Only its state, version, file ID and fingerprint are kept; checkout lists are always read live.
+Reads of the current head, refusal recovery and an item with a different file ID are never served
+from it. The publication verification that opens the new version by its history marker seeds it.
 
 Close and `gc` accept saved buffers that equal either the base or one of these recorded
 states, byte for byte. Only then may the native status report a modification. The release

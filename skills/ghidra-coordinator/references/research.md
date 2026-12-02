@@ -208,6 +208,13 @@ and cache refresh; executable bytes without an entry use bounded decode, undefin
 byte search and explicit continuation. The diagnostic does
 not run analyzers, define data, repair boundaries, save a snapshot or certify semantic completeness.
 
+`diagnostics timings [--command "ghidra open"] [--limit N]` summarizes the most recent retained
+attempts of the selected context per phase: `facade.queue` (context and target-lane waits),
+`native.call`/`native.helper` (each helper JVM), `worker.launch`/`worker.stop`, `tool.launch` minus
+`tool.locked` (wait for the profile-wide launch lock) and `tool.identity`. Nested phases overlap
+their parents; `unattributedMs` is root time not covered by a direct child. It neither starts nor
+probes Ghidra.
+
 `diagnostics lifecycle` reads retained start/restore/stop events and the current process receipt
 without starting or probing Ghidra. At most the latest 128 observations are retained. A stopped
 receipt can identify `explicit_close`, `view_replaced`, `mode_changed`, `startup_failed` or

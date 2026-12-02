@@ -174,7 +174,13 @@ export class Research {
     return this.ordered(reserved.context,async()=>{
       if(this.workspace.request(reserved.request.id).state==='applied')return opened(this.workspace.request(reserved.request.id).result);
       let backend:ResearchBackend;
-      try{backend=await this.backend();await this.sharedOrder(target,()=>this.reconcile({session:reserved.context.session,target},backend,true));}
+      try{
+        backend=await this.backend();
+        // Reconciliation acts only on a retained publication or this context's own unresolved requests. Without
+        // either it has nothing to do, so the open does not wait behind another context's merge in the target lane.
+        const selected={session:reserved.context.session,target};
+        if(this.workspace.activePublication(target)||this.workspace.unresolved(selected).length)await this.sharedOrder(target,()=>this.reconcile(selected,backend,true));
+      }
       catch(error){
         const request=this.workspace.request(reserved.request.id);
         if(request.state==='accepted')this.workspace.recordRequest(request.id,'failed',retained('blocked'));
@@ -425,7 +431,8 @@ export class Research {
     return this.ordered(selected,()=>resolution?this.sharedOrder(selected.target,action):action());
   }
   private async sharedOrder<T>(target:string,action:()=>Promise<T>):Promise<T> {
-    const key='shared:'+target,previous=this.tasks.get(key),task=(previous?previous.catch(()=>{}):Promise.resolve()).then(action);
+    // The wait is attributed separately: a target lane held by another context's merge is not this command's work.
+    const key='shared:'+target,previous=this.tasks.get(key),task=timed('facade.queue','shared',async()=>{await previous?.catch(()=>{});}).then(action);
     this.tasks.set(key,task);try{return await task;}finally{if(this.tasks.get(key)===task)this.tasks.delete(key);}
   }
   async reconcileRequests(selected:Scope,backend:ResearchBackend) {

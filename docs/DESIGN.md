@@ -76,7 +76,9 @@ The owner approved the benchmark diagnostic extension on 2026-10-20. ReadOnly
 function/instruction/reference/defined-data observations. It does not run analysis or equate
 `ready`, counts, a complete sample or a heuristic assessment with semantic completeness.
 ReadOnly `ghidra diagnostics lifecycle` reads retained start/restore/stop observations without
-starting or probing Ghidra. Unknown historical causes stay unknown; owner disposal does not
+starting or probing Ghidra. ReadOnly `ghidra diagnostics timings` summarizes the retained spans of
+recent command attempts of one context per phase (target-lane wait, each native helper JVM, worker
+launch/stop, launch-lock wait and process identity probes) without starting Ghidra. Unknown historical causes stay unknown; owner disposal does not
 establish a Factory idle timeout. Factory retains IPC/lifecycle ownership and the idle policy.
 Internal correlated spans retain validated session/target IDs and allowlisted failure categories,
 including HTTP phase/status and network cause codes without raw exception text or request data.
@@ -543,7 +545,9 @@ human/JSON and JSON-RPC. Profile AppData owns SQLite/WAL, worker receipts, stage
 Passwords and per-publisher bridge tokens are injected from Factory secrets into owned process
 environments, never profile JSON. Publisher HTTP/UDS endpoints require that private token; status
 returns only a secret-key reference. Reader processes receive no publisher credential or token.
-Readers and publisher use distinct server accounts. Investigator CLI operations expose inspection
+Readers and publisher use distinct server accounts. For the owned local server, the actual reader and publisher
+role check runs once per authenticated server process and is recorded in `server/authority.json`;
+a restarted server is checked again, and every native operation still verifies its own role. Investigator CLI operations expose inspection
 and proposal submission only. Ghidra Server ACLs must restrict readers; advisory locks do not
 prevent direct writes made with a separate privileged account under the same OS identity.
 Native read-only proxies may accept transient in-memory comments. The canonical boundary is
