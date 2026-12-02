@@ -71,7 +71,8 @@ export function acquireAuditWriter(db:DatabaseSync,directory:string,admissionMs=
   }
  }finally{
   if(registered)try{unlinkSync(marker);}catch{/* Removed by a peer as abandoned. */}
-  db.exec('PRAGMA busy_timeout=3000');
+  // The admitted writer's commit waits for readers as long as its admission did.
+  db.exec('PRAGMA busy_timeout='+Math.max(3000,Math.ceil(admissionMs)));
  }
 }
 export function liveAuditBytes(db:DatabaseSync){return (Number(db.prepare('PRAGMA page_count').get()?.page_count)-Number(db.prepare('PRAGMA freelist_count').get()?.freelist_count))*Number(db.prepare('PRAGMA page_size').get()?.page_size);}

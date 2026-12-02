@@ -66,7 +66,7 @@ export class AuditStore {
  readonly path:string;
  private readonly initialPolicy:AuditPolicy;
  private readonly admissionMs:number;
- /** `admissionMs` bounds the wait for the shared writer lock (default three seconds). */
+ /** `admissionMs` bounds each wait of a write for the database: its opening reads, the shared writer lock and its commit (default three seconds). */
  constructor(readonly directory:string,limits:{events:number;days:number;databaseBytes?:number}=auditLimits,options:{admissionMs?:number}={}){
   this.path=join(directory,'activity.sqlite');this.initialPolicy=auditPolicy(limits);this.admissionMs=options.admissionMs??auditAdmissionMs;
   if(!Number.isSafeInteger(this.admissionMs)||this.admissionMs<1||this.admissionMs>60000)throw new Error('Invalid audit admission wait.');
@@ -78,7 +78,9 @@ export class AuditStore {
   if(!file&&!write)return;
   let db:DatabaseSync|undefined;
   try{
-   db=new DatabaseSync(this.path,{readOnly:!write});db.exec('PRAGMA busy_timeout=3000;');
+   // A writer's reads before admission wait as long as its admission does: another writer's durable commit can
+   // hold the database for longer than SQLite's short default under disk load.
+   db=new DatabaseSync(this.path,{readOnly:!write});db.exec('PRAGMA busy_timeout='+(write?Math.max(3000,this.admissionMs):3000)+';');
    db.exec('BEGIN');
    const version=Number(db.prepare('PRAGMA user_version').get()?.user_version),app=Number(db.prepare('PRAGMA application_id').get()?.application_id),foreign=version===0&&app===0&&Boolean(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").get());
    db.exec('END');if(foreign)unavailable();
