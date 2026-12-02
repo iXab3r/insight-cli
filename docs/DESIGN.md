@@ -19,8 +19,11 @@ with native regression evidence, rather than replacement coordinator merge rules
 The service owns isolated working copies, binding/authorization, durable intent, native
 execution, conflict transport, publication readback, recovery and disposal. Ghidra Server
 stores shared revisions/checkouts; the service worker invokes the native client merger.
-Agents work on independent copies, publish through the shared repository, then release/drop
-verified copies. Continued work takes a fresh checkout. Conflicts and uncertain publication
+Agents work on independent copies and publish through the shared repository. Native check-in
+keeps the checkout; after verified publication the context continues in it at the published
+version when the check-in's own observation proves it unchanged (backups proved disposable by its
+journals are removed first). `merge --close`, or a continuation that cannot be proved, releases and
+drops the verified copy, and continued work then takes a fresh checkout. Conflicts and uncertain publication
 retain local work; [collection](GHIDRA-STORAGE-COLLECTION.md) cannot delete them merely because they are old. Factory retains
 host/IPC ownership. The [native prototype and integration plan](NATIVE-MERGE-PROTOTYPE.md)
 records implementation status and evidence; this accepted direction does not claim that the
@@ -78,11 +81,18 @@ function/instruction/reference/defined-data observations. It does not run analys
 ReadOnly `ghidra diagnostics lifecycle` reads retained start/restore/stop observations without
 starting or probing Ghidra. ReadOnly `ghidra diagnostics timings` summarizes the retained spans of
 recent command attempts of one context per phase (target-lane wait, each native helper JVM, worker
-launch/stop, launch-lock wait and process identity probes) without starting Ghidra. Headless context workers carry an authenticated loopback idle lease: each command renews it at
-first use, every minute while running and at its end; once unrenewed for `contextIdleMinutes`
-(default 15) the worker refuses further renewal and exits by itself, writing `idle-exit.json`.
-Factory owner disposal detaches such opened workers instead of stopping them; the next owner adopts
-them through its inventory. Starting, GUI and lease-less workers still stop with the owner.
+launch/stop, launch-lock wait and process identity probes) without starting Ghidra. Headless context workers carry an authenticated loopback idle lease. A command acquires a hold at
+first use, renews it every minute and releases it when it ends; a held worker never retires, and a
+hold whose owner died expires after three minutes. Without holds the worker retires once
+`contextIdleMinutes` (default 15) have passed since the last release. Retirement and every lease
+request are serialized in the worker: once retiring it refuses all requests, writes
+`idle-exit.json` and exits, so no command is admitted to a retiring worker. A host suspend shifts
+the deadlines instead of retiring. An explicit `retire` succeeds only without holds; it frees
+capacity for another context (`capacity_evicted`, the worker idle for longest) and stops workers
+of a previous runtime (`runtime_changed`). The coordinator turns each self-stop into an ordinary
+stop receipt and releases the worker credential. Factory owner disposal detaches opened leased
+workers instead of stopping them; the next owner adopts them through its inventory, never adopting
+a retiring one. Starting, GUI and lease-less workers still stop with the owner.
 Unknown historical causes stay unknown; owner disposal does not
 establish a Factory idle timeout. Factory retains IPC/lifecycle ownership and the idle policy.
 Internal correlated spans retain validated session/target IDs and allowlisted failure categories,

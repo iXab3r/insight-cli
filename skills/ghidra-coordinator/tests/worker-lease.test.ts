@@ -1,50 +1,173 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer,type IncomingMessage,type ServerResponse} from 'node:http';
-import {withWorkerLeases,holdWorkerLease,dropWorkerLease} from '../src/worker-lease.js';
+import {mkdir,readFile,writeFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {randomUUID} from 'node:crypto';
+import {withWorkerLeases,holdWorkerLease,dropWorkerLease,inWorkerLeaseScope,workerLeaseHeld} from '../src/worker-lease.js';
 import {recoveryFixture} from './scoped-recovery-fixture.js';
 
-test('a command renews held worker leases once more when it ends and not after a drop',async()=>{
-  const renewed:string[]=[];
+const dead=2147483646;
+type Lease=(binding:Record<string,unknown>,action:string,holder?:string,reason?:string)=>Promise<{state:string;holders?:number;idleForMs?:number}>;
+interface Internals{lease:Lease;holdLease:(binding:Record<string,unknown>)=>Promise<string>;settleRetired:(binding:Record<string,unknown>)=>Promise<string|undefined>;
+  evictIdle:(requesting:string)=>Promise<void>;detachable:(record:{binding:Record<string,unknown>})=>Promise<boolean>;
+  running:Map<string,{binding:Record<string,unknown>}>;capacity:{slots:Set<string>}}
+
+test('a command releases each held worker once when it ends, and replaced or dropped holds are not released twice',async()=>{
+  const events:string[]=[];
+  const lease=(name:string)=>({renew:async()=>{events.push('renew '+name);},release:async()=>{events.push('release '+name);}});
+  assert.equal(inWorkerLeaseScope(),false);
   await withWorkerLeases(async()=>{
-    holdWorkerLease('a',async()=>{renewed.push('a');});holdWorkerLease('b',async()=>{renewed.push('b');});
-    holdWorkerLease('a',async()=>{renewed.push('a2');});dropWorkerLease('b');
+    assert.equal(inWorkerLeaseScope(),true);
+    holdWorkerLease('a',lease('a1'));holdWorkerLease('b',lease('b'));holdWorkerLease('a',lease('a2'));dropWorkerLease('b');
+    assert.equal(workerLeaseHeld('a'),true);assert.equal(workerLeaseHeld('b'),false);
   });
-  assert.deepEqual(renewed,['a2']);
-  // Outside a command nothing is retained and a failing renewal never fails the command.
-  holdWorkerLease('outside',async()=>{throw Error('never called');});
-  assert.equal(await withWorkerLeases(async()=>{holdWorkerLease('x',async()=>{throw Error('renewal failed');});return 7;}),7);
+  assert.deepEqual(events.sort(),['release a1','release a2']);
+  // Outside a command nothing is retained; a failing release never fails the command.
+  holdWorkerLease('outside',lease('never'));
+  assert.equal(await withWorkerLeases(async()=>{holdWorkerLease('x',{renew:async()=>{},release:async()=>{throw Error('release failed');}});return 7;}),7);
 });
 
-async function leaseServer(t:test.TestContext,handler:(request:IncomingMessage,response:ServerResponse)=>void){
-  const server=createServer(handler);await new Promise<void>(ok=>server.listen(0,'127.0.0.1',ok));t.after(()=>new Promise<void>(ok=>server.close(()=>ok())));
+async function leaseServer(t:test.TestContext,handler:(request:Record<string,unknown>,response:ServerResponse,raw:IncomingMessage)=>void){
+  const server=createServer((raw,response)=>{let body='';raw.on('data',chunk=>{body+=chunk;});raw.on('end',()=>handler(JSON.parse(body||'{}'),response,raw));});
+  await new Promise<void>(ok=>server.listen(0,'127.0.0.1',ok));t.after(()=>new Promise<void>(ok=>server.close(()=>ok())));
   const address=server.address();if(!address||typeof address==='string')throw Error('No port');return address.port;
 }
-test('lease renewal distinguishes held, retiring, foreign and lease-less workers',async t=>{
-  const f=await recoveryFixture(t),backend=f.backend() as unknown as {renewLease:(binding:Record<string,unknown>)=>Promise<string>};
-  const binding={pid:process.pid,root:'unused',tokenSecret:'context-token'};
-  let reply:{status:number;body:Record<string,unknown>}={status:200,body:{state:'held',pid:process.pid}},authorization:string|undefined;
-  const leasePort=await leaseServer(t,(request,response)=>{authorization=request.headers.authorization;response.writeHead(reply.status,{'Content-Type':'application/json'});response.end(JSON.stringify(reply.body));});
-  assert.equal(await backend.renewLease(binding),'absent');
-  assert.equal(await backend.renewLease({...binding,leasePort}),'held');assert.equal(authorization,'Bearer synthetic-private-token');
-  reply={status:409,body:{state:'retiring',pid:process.pid}};assert.equal(await backend.renewLease({...binding,leasePort}),'retiring');
-  reply={status:200,body:{state:'held',pid:process.pid+1}};await assert.rejects(backend.renewLease({...binding,leasePort}),/different process/);
-  // A closed listener of a process that is gone is a completed retirement.
-  const probe=createServer();await new Promise<void>(ok=>probe.listen(0,'127.0.0.1',ok));
-  const address=probe.address(),closed=address&&typeof address!=='string'?address.port:0;await new Promise<void>(ok=>probe.close(()=>ok()));
-  assert.equal(await backend.renewLease({...binding,pid:2147483646,leasePort:closed}),'retiring');
+const reply=(response:ServerResponse,status:number,body:Record<string,unknown>)=>{response.writeHead(status,{'Content-Type':'application/json'});response.end(JSON.stringify(body));};
+async function closedPort(){const probe=createServer();await new Promise<void>(ok=>probe.listen(0,'127.0.0.1',ok));const address=probe.address();await new Promise<void>(ok=>probe.close(()=>ok()));return address&&typeof address!=='string'?address.port:0;}
+
+test('lease requests distinguish held, idle, retiring, locked, gone, foreign and lease-less workers',async t=>{
+  const f=await recoveryFixture(t),backend=f.backend() as unknown as Internals,root=join(f.workspace.directory,'lease-root');await mkdir(root,{recursive:true});
+  const binding={pid:process.pid,root,tokenSecret:'context-token'};
+  let next:{status:number;body:Record<string,unknown>}={status:200,body:{state:'held',pid:process.pid,holders:1,idleForMs:0}};const seen:Record<string,unknown>[]=[];let authorization:string|undefined;
+  const leasePort=await leaseServer(t,(request,response,raw)=>{seen.push(request);authorization=raw.headers.authorization;reply(response,next.status,next.body);});
+  assert.deepEqual(await backend.lease(binding,'acquire'),{state:'absent'});
+  const holder=randomUUID();
+  assert.equal((await backend.lease({...binding,leasePort},'acquire',holder)).state,'held');
+  assert.deepEqual(seen.at(-1),{action:'acquire',holder});assert.equal(authorization,'Bearer synthetic-private-token');
+  next={status:200,body:{state:'idle',pid:process.pid,holders:0,idleForMs:4200}};assert.deepEqual(await backend.lease({...binding,leasePort},'status'),{state:'idle',holders:0,idleForMs:4200});
+  next={status:409,body:{state:'retiring',pid:process.pid}};assert.equal((await backend.lease({...binding,leasePort},'renew',holder)).state,'retiring');
+  next={status:423,body:{state:'held',pid:process.pid,holders:2}};assert.deepEqual(await backend.lease({...binding,leasePort},'retire',undefined,'capacity_evicted'),{state:'locked',holders:2});
+  assert.deepEqual(seen.at(-1),{action:'retire',reason:'capacity_evicted'});
+  // A live process that answers as someone else is never treated as this worker.
+  next={status:200,body:{state:'held',pid:process.pid+1}};await assert.rejects(backend.lease({...binding,leasePort},'status'),/different process/);
+  next={status:404,body:{}};await assert.rejects(backend.lease({...binding,leasePort},'status'),/different process/);
+  // A closed listener of a process that is gone, or a retirement receipt of a gone process, is final without asking.
+  assert.equal((await backend.lease({...binding,pid:dead,leasePort:await closedPort()},'acquire',holder)).state,'gone');
+  await writeFile(join(root,'idle-exit.json'),JSON.stringify({schema:1,pid:dead,at:new Date().toISOString(),idleMs:60000,reason:'idle_timeout'}));
+  const before=seen.length;assert.equal((await backend.lease({...binding,pid:dead,leasePort},'acquire',holder)).state,'gone');assert.equal(seen.length,before);
+});
+
+test('a command holds a worker once, renews nothing outside a command and releases at its end',async t=>{
+  const f=await recoveryFixture(t),backend=f.backend() as unknown as Internals,root=join(f.workspace.directory,'hold-root');await mkdir(root,{recursive:true});
+  const actions:string[]=[];
+  const leasePort=await leaseServer(t,(request,response)=>{actions.push(String(request.action));reply(response,200,{state:request.action==='release'?'idle':'held',pid:process.pid,holders:1,idleForMs:0});});
+  const binding={pid:process.pid,root,tokenSecret:'context-token',leasePort};
+  assert.equal(await backend.holdLease(binding),'held');assert.deepEqual(actions,[]);
+  await withWorkerLeases(async()=>{assert.equal(await backend.holdLease(binding),'held');assert.equal(await backend.holdLease(binding),'held');});
+  assert.deepEqual(actions,['acquire','release']);
+});
+
+test('a worker that stopped by itself becomes an ordinary stop with its reason and released credential',async t=>{
+  const f=await recoveryFixture(t),backend=f.backend() as unknown as Internals,context=f.workspace.context(f.scope).id;
+  const root=join(f.workspace.directory,'ghidra-native','context',context,'w-retired');await mkdir(root,{recursive:true});
+  const binding={kind:'context',mode:'headless',context,target:f.scope.target,pid:dead,root,tokenSecret:'context-'+randomUUID(),leasePort:1};
+  await writeFile(join(root,'process.json'),JSON.stringify(binding));
+  assert.equal(await backend.settleRetired(binding),undefined,'No receipt: not settled as a self-stop');
+  const at=new Date().toISOString();await writeFile(join(root,'idle-exit.json'),JSON.stringify({schema:1,pid:dead,at,idleMs:900000,reason:'capacity_evicted'}));
+  backend.capacity.slots.add(context);backend.running.set(root,{binding});
+  assert.equal(await backend.settleRetired(binding),'capacity_evicted');
+  assert.deepEqual(JSON.parse(await readFile(join(root,'stopped.json'),'utf8')),{pid:dead,tokenSecret:binding.tokenSecret,at,reason:'capacity_evicted'});
+  assert.ok(f.deleted.includes(binding.tokenSecret));assert.equal(backend.capacity.slots.has(context),false);assert.equal(backend.running.has(root),false);
+  const lifecycle=JSON.parse(await readFile(join(f.workspace.directory,'diagnostics','lifecycle',context+'.json'),'utf8'));
+  assert.deepEqual(lifecycle.at(-1),{at,event:'stop',reason:'capacity_evicted',pid:dead});
+  // Settling again neither duplicates the lifecycle event nor fails.
+  assert.equal(await backend.settleRetired(binding),'capacity_evicted');
+  assert.equal(JSON.parse(await readFile(join(f.workspace.directory,'diagnostics','lifecycle',context+'.json'),'utf8')).length,lifecycle.length);
+});
+
+test('capacity eviction retires only the longest-idle unheld worker',async t=>{
+  const f=await recoveryFixture(t),backend=f.backend() as unknown as Internals;const retired:string[]=[];
+  const worker=async(name:string,state:'idle'|'held',idleForMs:number)=>{
+    const root=join(f.workspace.directory,'evict-'+name);await mkdir(root,{recursive:true});
+    const leasePort=await leaseServer(t,(request,response)=>{
+      if(request.action==='retire'){if(state==='held')return reply(response,423,{state,pid:process.pid,holders:1});retired.push(name);return reply(response,200,{state:'retiring',pid:process.pid,holders:0,idleForMs});}
+      reply(response,200,{state,pid:process.pid,holders:state==='held'?1:0,idleForMs});
+    });
+    const binding={kind:'context',mode:'headless',context:'c_'+name,pid:process.pid,root,tokenSecret:'context-'+randomUUID(),leasePort};
+    backend.running.set(root,{binding});backend.capacity.slots.add(binding.context);return binding;
+  };
+  await worker('recent',"idle",1000);await worker('busy','held',0);await worker('oldest','idle',90000);
+  const statusOnly=backend.lease.bind(backend);
+  (backend as unknown as {lease:Lease}).lease=async(binding,action,holder,reason)=>{const result=await statusOnly(binding,action,holder,reason);
+    // The process is gone once retirement is accepted, as after a real exit.
+    if(action==='retire'&&result.state==='retiring')binding.pid=dead;return result;};
+  await backend.evictIdle('c_requesting');
+  assert.deepEqual(retired,['oldest']);assert.equal(backend.capacity.slots.has('c_oldest'),false);assert.equal(backend.capacity.slots.has('c_busy'),true);assert.equal(backend.capacity.slots.has('c_recent'),true);
 });
 
 test('owner disposal detaches only opened headless context workers that carry an idle lease',async t=>{
-  const f=await recoveryFixture(t),backend=f.backend() as unknown as {detachable:(record:{binding:Record<string,unknown>})=>Promise<boolean>};
-  const {mkdir,writeFile}=await import('node:fs/promises'),{join}=await import('node:path');
+  const f=await recoveryFixture(t),backend=f.backend() as unknown as Internals;
   const context=f.workspace.context(f.scope).id,parent=join(f.workspace.directory,'ghidra-native','context',context);await mkdir(parent,{recursive:true});
   const binding={kind:'context',mode:'headless',context,pid:process.pid,root:join(parent,'w-live'),tokenSecret:'context-live',leasePort:1,idleMs:900000};
   await writeFile(join(parent,'current.json'),JSON.stringify(binding));
   assert.equal(await backend.detachable({binding}),true);
-  for(const changed of [{leasePort:undefined},{mode:'gui'},{kind:'shared'},{pid:2147483646},{tokenSecret:'context-other'}])
+  for(const changed of [{leasePort:undefined},{mode:'gui'},{kind:'shared'},{pid:dead},{tokenSecret:'context-other'}])
     assert.equal(await backend.detachable({binding:{...binding,...changed}}),false,JSON.stringify(changed));
   // A worker whose open has not completed (no matching current receipt) still stops with its owner.
   await writeFile(join(parent,'current.json'),JSON.stringify({...binding,root:join(parent,'w-previous')}));
   assert.equal(await backend.detachable({binding}),false);
+});
+
+test('the first launch after a creation uses the creating observation instead of another status',async t=>{
+  const f=await recoveryFixture(t),w=f.workspace,context=w.context(f.scope);
+  const pristineLocal=await f.localReceipt('a'.repeat(64));
+  w.saveContext(f.scope,context.generation,{complexChanges:[],scalars:[],workingSnapshot:pristineLocal});
+  const backend=f.backend() as unknown as {pristineNative:(c:unknown,checkout:unknown,discard?:unknown,created?:Record<string,unknown>)=>Promise<Record<string,unknown>|undefined>};
+  const created={state:'ready',checkedOut:true,modified:false,recoverable:false,fileId:f.checkout.fileId,checkoutId:f.checkout.checkoutId,baseVersion:f.checkout.baseVersion,
+    projectFiles:[f.checkout.path.slice(1)],saved:{fileId:f.checkout.fileId,version:f.checkout.baseVersion,fingerprint:'a'.repeat(64)}};
+  const before=f.calls.length,proof=await backend.pristineNative(w.context(f.scope),f.checkout,undefined,created);
+  assert.deepEqual(proof,{fingerprint:'a'.repeat(64),fileId:f.checkout.fileId,checkoutId:f.checkout.checkoutId,baseVersion:f.checkout.baseVersion});
+  assert.equal(f.calls.length,before,'No native status helper was started');
+  // A modified creation observation is never a pristine proof.
+  assert.equal(await backend.pristineNative(w.context(f.scope),f.checkout,undefined,{...created,modified:true}),undefined);
+});
+
+async function continuationFixture(t:test.TestContext){
+  const f=await recoveryFixture(t),w=f.workspace,context=w.context(f.scope);
+  const published=await f.sharedReceipt(2,'d'.repeat(64)),program=f.checkout.path.slice(1);
+  w.saveContext(f.scope,context.generation,{nativeCheckout:{...f.checkout,state:'verified',baseVersion:2},baseRevision:2,baseSnapshot:published,complexChanges:[],scalars:[]});
+  const observed={state:'checked_in',checkedOut:true,modified:false,recoverable:false,fileId:f.checkout.fileId,checkoutId:f.checkout.checkoutId,baseVersion:2,projectFiles:[program],
+    saved:{fileId:f.checkout.fileId,version:2,fingerprint:'d'.repeat(64)}};
+  const backend=f.backend() as unknown as {continueNative:(scope:unknown,observed:Record<string,unknown>)=>Promise<boolean>;continuedObservation:(checkout:unknown)=>Promise<Record<string,unknown>|undefined>};
+  return {f,w,program,observed,backend};
+}
+test('a verified publication continues in its kept checkout at the published version',async t=>{
+  const {f,w,observed,backend}=await continuationFixture(t);
+  assert.equal(await backend.continueNative(f.scope,observed),true);
+  const context=w.context(f.scope),checkout=context.nativeCheckout!;
+  assert.equal(checkout.state,'active');assert.equal(checkout.baseVersion,2);assert.equal(checkout.checkoutId,f.checkout.checkoutId);
+  const receipt=JSON.parse(await readFile(await w.artifacts.verify(context.workingSnapshot!),'utf8'));assert.equal(receipt.fingerprint,'d'.repeat(64));assert.equal(receipt.version,2);
+  // The check-in observation is the pre-launch proof for exactly this checkout and version.
+  const proof=await backend.continuedObservation(checkout);assert.equal(proof!.state,'ready');assert.equal(proof!.baseVersion,2);
+  assert.equal(await backend.continuedObservation({...checkout,baseVersion:3}),undefined);
+  assert.ok(!f.calls.some(q=>q.operation!=='status'),'No further native operation');
+});
+for(const [name,patch] of Object.entries({modified:{modified:true},recoverable:{recoverable:true},'other checkout':{checkoutId:99},'other version':{baseVersion:3},
+  'other bytes':{saved:{fileId:'owned-file',version:2,fingerprint:'e'.repeat(64)}},'foreign file':{projectFiles:['other.bin']},'not checked in':{state:'empty'}}))
+  test('an unproved kept checkout is not continued: '+name,async t=>{
+    const {f,w,observed,backend}=await continuationFixture(t),before=w.context(f.scope);
+    assert.equal(await backend.continueNative(f.scope,{...observed,...patch}),false);
+    assert.deepEqual(w.context(f.scope),before,'Disposal stays possible exactly as before');
+  });
+test('backups proved disposable by the checkout journals are pruned before continuing',async t=>{
+  const {f,w,program,observed,backend}=await continuationFixture(t);
+  f.server.nativeCheckout=(async(_b:unknown,q:Record<string,unknown>)=>{f.calls.push(q);
+    assert.equal(q.operation,'prune-backups');assert.equal(q.verifiedVersion,2);return {...observed,state:'pruned',pruned:[program+'.keep'],projectFiles:[program]};}) as typeof f.server.nativeCheckout;
+  assert.equal(await backend.continueNative(f.scope,{...observed,projectFiles:[program,program+'.keep']}),true);
+  assert.equal(w.context(f.scope).nativeCheckout!.state,'active');assert.deepEqual(f.calls.map(q=>q.operation),['prune-backups']);
+  // A backup that is still present after pruning keeps the old disposal path.
+  const second=await continuationFixture(t);
+  second.f.server.nativeCheckout=(async()=>({...second.observed,state:'pruned',pruned:[],projectFiles:[second.program,second.program+'.keep']})) as typeof second.f.server.nativeCheckout;
+  assert.equal(await second.backend.continueNative(second.f.scope,{...second.observed,projectFiles:[second.program,second.program+'.keep']}),false);
 });

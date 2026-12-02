@@ -57,7 +57,7 @@ is not successful completion; recovery and publication receipts remain authorita
 | `ghidra functions get/decompile/rename` | Inspect and update a function |
 | `ghidra comments get/set` | Read and change a scoped comment |
 | `ghidra refresh` | Receive shared changes while preserving local work |
-| `ghidra merge` | Publish supported local changes with precondition/outcome checks |
+| `ghidra merge [--close]` | Publish supported local changes with precondition/outcome checks; the context stays open at the published version unless `--close` |
 | `sessions status <session> --target <id>` | Inspect context/publication status without replaying a write |
 
 Research operations require both `--session` and `--target`, including when a session has only

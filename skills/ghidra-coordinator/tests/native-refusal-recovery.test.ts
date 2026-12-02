@@ -176,3 +176,15 @@ for(const drift of ['history','checkout','journal'])test(`refusal remains unknow
   assert.equal(f.workspace.request(f.q.id).state,'unknown');assert.equal(f.workspace.publication(f.q.id).state,'unknown');assert.equal(f.workspace.model(f.scope.target).state,'unknown');
   assert.ok(f.calls.every(q=>q.operation!=='checkin'));
 });
+
+test('exact-version views keep only the current repository and runtime and at most 64 entries',async t=>{
+  const f=await refusalFixture(t),backend=f.backend() as unknown as {rememberVersion:(target:string,binding:Record<string,unknown>,value:Record<string,unknown>)=>Promise<void>};
+  const {readdir:list,mkdir:make,writeFile:write}=await import('node:fs/promises');
+  const binding={origin:f.checkout.origin,repository:f.checkout.repository},directory=join(f.workspace.directory,'ghidra-native','shared-views',f.scope.target,'versions');
+  await make(directory,{recursive:true});
+  const foreign=join(directory,'v1-'+'f'.repeat(32)+'.json');
+  await write(foreign,JSON.stringify({identity:{schema:1,origin:binding.origin,repository:'another',path:f.checkout.path,runtimeFingerprint:'e'.repeat(64),fileId:f.checkout.fileId,version:1},value:{}}));
+  for(let version=1;version<=70;version++)await backend.rememberVersion(f.scope.target,binding,{state:'verified',version,fileId:f.checkout.fileId,fingerprint:'a'.repeat(64)});
+  const names=await list(directory);assert.equal(names.length,64);assert.equal(names.includes('v1-'+'f'.repeat(32)+'.json'),false);
+  assert.ok(names.some(name=>name.startsWith('v70-')));
+});

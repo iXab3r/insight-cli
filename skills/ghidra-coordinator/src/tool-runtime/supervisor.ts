@@ -153,7 +153,8 @@ export async function terminateProcess(directory:string,id:string,force:boolean,
   const identity=await processIdentity(record.pid);if(!identity||identity.birth!==record.identity)throw new CliError('Process identity changed before signalling.',{code:'tool.process.unverified'});
   try{if(process.platform!=='win32'&&record.processGroup===record.pid&&identity.group===record.pid)process.kill(-record.pid,force?'SIGKILL':'SIGTERM');else process.kill(record.pid,force?'SIGKILL':'SIGTERM');}
   catch(error){if((error as NodeJS.ErrnoException).code!=='ESRCH')throw error;}
-  for(let i=0;i<100;i++){if(!await processIdentity(record.pid))break;await delay(50);}
+  // Time-bounded: termination latency, not probe latency, decides how long a signalled process may take to exit.
+  for(const deadline=Date.now()+30000;Date.now()<deadline;await delay(50))if(!await processIdentity(record.pid))break;
   if(await processIdentity(record.pid))throw new CliError('Owned process did not stop; its record is retained.',{code:'tool.process.busy'});
  }
  await owned.get(ownedKey(directory,id))?.closed;

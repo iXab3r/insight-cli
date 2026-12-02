@@ -47,8 +47,13 @@ original working copy/base. Status reports the native conflict description. The 
 Types, signatures, structures and other analysis edits use Ghidra's stock resolvers and native
 checkout change sets. Divergence alone is not a category conflict. `ghidra merge` performs native
 Update, then journaled check-in. Independent read-only history/exact-version buffer verification
-precedes release/drop of the successful native project. Continued work receives a fresh checkout;
-worker/owner restart before publication reopens the same project without packed-snapshot import.
+precedes any further step. By default the context then stays open: check-in keeps the checkout, and
+the context continues in it at the published version, so an agent can merge repeatedly during one
+long session without reopening. Backups that Update left and its journals prove disposable are
+removed. `ghidra merge --close` (or a kept checkout that cannot be proved unchanged) releases and
+drops the project instead; continued work then receives a fresh checkout. The worker restarts after
+each merge and reopens the same project; worker/owner restart before publication reopens the same
+project without packed-snapshot import.
 
 Ordinary saves retain the native DB and lightweight saved-view receipts. Full packed exports are
 for initial import and explicit consumers such as export, cross-program comparison and VT.
@@ -216,16 +221,19 @@ their parents; `unattributedMs` is root time not covered by a direct child. It n
 probes Ghidra.
 
 An opened headless context worker stays warm across commands and outlives the CLI owner process.
-It stops by itself after `contextIdleMinutes` (profile setting, default 15, range 1–1440) without a
-command, counted from the end of the last command that used it; a long-running command keeps it
-alive. Acknowledged work is already saved, so the next command reopens the context transparently
-(`idle_timeout` in lifecycle). Use `ghidra close` to stop a worker immediately. GUI workers and
-workers started by older builds do not cool down and still stop with their owner.
+Each command holds the worker while it runs, so a held worker never stops. Without a command it
+stops by itself after `contextIdleMinutes` (profile setting, default 15, range 1–1440), counted from
+the end of the last command that used it. Acknowledged work is already saved, so the next command
+reopens the context transparently. When `maxContexts` is reached, opening another context stops
+the worker idle for longest instead of failing; a worker built for a previous runtime is stopped
+when its context or a new owner meets it. Lifecycle records these as `idle_timeout`,
+`capacity_evicted` and `runtime_changed`. Use `ghidra close` to stop a worker immediately. GUI
+workers and workers started by older builds do not cool down and still stop with their owner.
 
 `diagnostics lifecycle` reads retained start/restore/stop events and the current process receipt
 without starting or probing Ghidra. At most the latest 128 observations are retained. A stopped
 receipt can identify `explicit_close`, `view_replaced`, `mode_changed`, `startup_failed`,
-`owner_dispose` or `idle_timeout`; historical receipts without reasons remain `unknown`. Owner disposal does not
+`owner_dispose`, `idle_timeout`, `capacity_evicted` or `runtime_changed`; historical receipts without reasons remain `unknown`. Owner disposal does not
 establish whether Factory exited due to idle, explicit stop, a signal or another cause. A current
 receipt without a matching stop receipt reports `unobserved`, not a claim that the PID is live.
 

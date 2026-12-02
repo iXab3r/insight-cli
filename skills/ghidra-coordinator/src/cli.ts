@@ -360,8 +360,8 @@ export function createDefinition(options: Options = {}): CliDefinition {
           {permission:'Destructive',options:[...scoped,{flags:'--request-id <id>',description:'Original unresolved request ID from sessions status',required:true},{flags:'--acknowledge-unknown-effects',description:'Acknowledge that the abandoned effect remains unknown; no script is replayed'}]}),
         command('refresh','Receive safe shared changes while retaining local conflicts',({options:o},c)=>owner.selected(c).research.refresh(scope(o),o.requestId===undefined?undefined:id(o.requestId)),
           {permission:Permission.Update,options:[...scoped,request]}),
-        command('merge','Publish the complete selected context or retain every conflict',({options:o},c)=>owner.selected(c).research.merge(scope(o),o.requestId===undefined?undefined:id(o.requestId)),
-          {permission:Permission.Update,options:[...scoped,request]}),
+        command('merge','Publish the complete selected context or retain every conflict; the context stays open at the published version',({options:o},c)=>owner.selected(c).research.merge(scope(o),o.requestId===undefined?undefined:id(o.requestId),Boolean(o.close)),
+          {permission:Permission.Update,options:[...scoped,request,{flags:'--close',description:'Release the working copy after publishing instead of continuing in it'}]}),
         command('open [input]','Start independent work or continue a context',async({args,options:o},c)=>{
           if(Boolean(args.input)===Boolean(o.target))fail('invalid','Supply exactly one input path or --target.');
           return owner.openCommand(c,async selected=>{

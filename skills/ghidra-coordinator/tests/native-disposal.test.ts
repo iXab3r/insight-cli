@@ -307,10 +307,10 @@ for(const ownership of ['proved','unknown'] as const)test('empty merge refusal a
   f.state.fingerprint=privateWork;f.state.modified=true;f.state.release='unknown';if(ownership==='unknown')f.state.status={checkedOut:false};
   return {state:'empty',revision:1,snapshot:c.workingSnapshot!,sharedSnapshot:c.baseSnapshot!,receivedChanges:0,nativeMergeInvocations:0};
  };
- await assert.rejects(research.merge(f.context,'refused-empty'));
+ await assert.rejects(research.merge(f.context,'refused-empty',true));
  const request=f.workspace.scopedRequest(f.context,'refused-empty')!;
  assert.equal(request.state,ownership==='proved'?'failed':'unknown');assert.equal((request.result as {state:string}).state,ownership==='proved'?'retained':'unknown');
- await assert.rejects(research.merge(f.context,'refused-empty'),(error:unknown)=>{
+ await assert.rejects(research.merge(f.context,'refused-empty',true),(error:unknown)=>{
   if(ownership==='proved')assert.deepEqual((error as {result:unknown}).result,request.result);
   else assert.equal((error as {code:string}).code,'coordinator.unknown');
   return true;
@@ -336,18 +336,18 @@ for(const invalid of ['missing proof','wrong source','wrong checkout','inactive 
    ...(invalid==='missing proof'?{}:{retention:{schema:1,source:invalid==='wrong source'?'unverified':'native-release-status',checkout:{...checkout,checkoutId:invalid==='wrong checkout'?9:checkout.checkoutId}}})});
  };
  f.backend.finishEmptyNative=refuse;f.backend.publishNative=refuse;
- await assert.rejects(research.merge(f.context,'unproved-empty'));assert.equal(f.workspace.scopedRequest(f.context,'unproved-empty')!.state,'unknown');
+ await assert.rejects(research.merge(f.context,'unproved-empty',true));assert.equal(f.workspace.scopedRequest(f.context,'unproved-empty')!.state,'unknown');
  if(invalid==='publication exists')assert.equal(f.workspace.activePublication(f.context.target)!.state,'unknown');
- await assert.rejects(research.merge(f.context,'unproved-empty'));assert.equal(updates,1);
+ await assert.rejects(research.merge(f.context,'unproved-empty',true));assert.equal(updates,1);
 });
 
 for(const refusal of [null,undefined,'unstructured refusal'])test('an unstructured disposal failure preserves unknown safety: '+String(refusal),async t=>{
  const f=await fixture(t),research=new Research(f.workspace,async()=>f.backend);let updates=0;
  f.backend.updateNative=async()=>{updates++;const c=f.workspace.context(f.context);return {state:'empty',revision:1,snapshot:c.workingSnapshot!,sharedSnapshot:c.baseSnapshot!,receivedChanges:0,nativeMergeInvocations:0};};
  f.backend.finishEmptyNative=async()=>{throw refusal;};
- await assert.rejects(research.merge(f.context,'unstructured-refusal'),error=>error===refusal);
+ await assert.rejects(research.merge(f.context,'unstructured-refusal',true),error=>error===refusal);
  assert.equal(f.workspace.scopedRequest(f.context,'unstructured-refusal')!.state,'unknown');
- await assert.rejects(research.merge(f.context,'unstructured-refusal'));assert.equal(updates,1);
+ await assert.rejects(research.merge(f.context,'unstructured-refusal',true));assert.equal(updates,1);
 });
 
 for(const savedFingerprint of [base,opened])for(const ownership of ['proved','unknown'] as const)test('interrupted pre-upgrade empty disposal reconciles a '+ownership+' refusal from '+(savedFingerprint===base?'base':'legacy opened')+' buffers without Update/check-in replay',async t=>{
@@ -356,7 +356,7 @@ for(const savedFingerprint of [base,opened])for(const ownership of ['proved','un
  const c=f.workspace.context(f.context);f.patch({nativeCheckout:{...f.checkout,state:'verified',...(savedFingerprint===opened?{opened}:{})},workingSnapshot:c.baseSnapshot});
  await f.updateJournal(request.id,savedFingerprint);
  f.state.fingerprint=privateWork;f.state.modified=true;f.state.release='unknown';if(ownership==='unknown')f.state.status={checkedOut:false};
- await assert.rejects(research.merge(f.context,'legacy-empty'));
+ await assert.rejects(research.merge(f.context,'legacy-empty',true));
  assert.equal(f.workspace.request(request.id).state,ownership==='proved'?'failed':'unknown');
  if(ownership==='proved'){
   assert.equal(await f.fingerprint(),privateWork);assert.equal(f.workspace.context(c).nativeCheckout!.state,'active');
@@ -372,10 +372,10 @@ test('an already released legacy opened checkout completes its old empty-merge r
  await f.updateJournal(request.id,opened);
  // The native boundary represents an independently established completed release receipt.
  f.state.status={checkedOut:false};
- const result=await research.merge(f.context,'legacy-released');assert.equal((result as {state:string}).state,'empty');
+ const result=await research.merge(f.context,'legacy-released',true);assert.equal((result as {state:string}).state,'empty');
  assert.equal(f.workspace.request(request.id).state,'applied');assert.equal(f.workspace.context(c).nativeCheckout!.state,'dropped');
  const release=f.calls.find(call=>call.operation==='release')!;assert.equal(release.parameters.openedVerified,false);
- assert.deepEqual(await research.merge(f.context,'legacy-released'),result);
+ assert.deepEqual(await research.merge(f.context,'legacy-released',true),result);
  assert.ok(!f.calls.some(call=>['update','checkin'].includes(call.operation)));
 });
 
@@ -406,7 +406,7 @@ for(const phase of ['before','after'] as const)test('process exit '+phase+' reta
  }else await research.open(f.context.target,f.context.session,{autoAnalyze:false},'inspect-retention');
  assert.equal(f.workspace.request(request.id).state,'failed');assert.equal(f.workspace.context(f.context).nativeCheckout!.state,'active');assert.equal(await f.fingerprint(),privateWork);
  const outcome=f.workspace.request(request.id).result;
- await assert.rejects(research.merge(f.context,'interrupted-retention'),error=>{assert.deepEqual((error as {result:unknown}).result,outcome);return true;});
+ await assert.rejects(research.merge(f.context,'interrupted-retention',true),error=>{assert.deepEqual((error as {result:unknown}).result,outcome);return true;});
  assert.equal((await f.backend.fields(f.workspace.context(f.context).workingSnapshot!,[{address:'1000',field:'comment.eol'}]))['1000@comment.eol']!.value,'private comment');
  assert.ok(!f.calls.some(c=>['update','checkin','drop'].includes(c.operation)));
 });
@@ -417,7 +417,7 @@ test('requestless retention cannot create the old active-context/unfinished-merg
  f.state.fingerprint=privateWork;f.state.modified=true;f.state.release='unknown';
  await assert.rejects(f.backend.finishEmptyNative(f.context),/release remains unproved/);
  assert.equal(f.workspace.context(f.context).nativeCheckout!.state,'verified');assert.equal(f.workspace.request(request.id).state,'running');
- await assert.rejects(research.merge(f.context,'unbound-retention'));
+ await assert.rejects(research.merge(f.context,'unbound-retention',true));
  assert.equal(f.workspace.request(request.id).state,'failed');assert.equal(f.workspace.context(f.context).nativeCheckout!.state,'active');assert.equal(await f.fingerprint(),privateWork);
  await research.open(f.context.target,f.context.session,{autoAnalyze:false},'unbound-inspection');
 });
@@ -433,7 +433,7 @@ test('retaining private bytes after verified publication never changes its appli
  await assert.rejects(f.backend.dropNative(f.context),/private work is retained/);
  assert.equal(f.workspace.context(f.context).nativeCheckout!.state,'active');assert.equal(await f.fingerprint(),privateWork);
  assert.equal(f.workspace.request(request.id).state,'applied');assert.deepEqual(f.workspace.request(request.id).result,published);assert.equal(f.workspace.publication(publication.id).state,'verified');
- assert.deepEqual(await research.merge(f.context,'published-retention'),published);assert.ok(!f.calls.some(c=>['update','checkin','drop'].includes(c.operation)));
+ assert.deepEqual(await research.merge(f.context,'published-retention',true),published);assert.ok(!f.calls.some(c=>['update','checkin','drop'].includes(c.operation)));
 });
 
 for(const invalid of ['wrong request context','wrong operation','missing Update','wrong Update identity','check-in journal','publication exists'] as const)test('atomic retention refuses '+invalid+' before changing context or request',async t=>{

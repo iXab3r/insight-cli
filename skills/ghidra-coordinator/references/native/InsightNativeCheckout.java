@@ -374,6 +374,17 @@ public final class InsightNativeCheckout {
                 release.put("state","released");write(releaseFile,release);out.put("state","released");
             }else if(operation.equals("drop")){
                 require(false,"Verified release receipt differs");
+            }else if(operation.equals("prune-backups")){
+                // A checkout kept after its verified publication: Update/discard backups proved by this checkout's own
+                // journals hold no unpublished work. Anything else, including the program, is retained.
+                require(file.isCheckedOut()&&file.getCheckoutStatus().getCheckoutVersion()==q.get("verifiedVersion").getAsInt()&&!file.modifiedSinceCheckout()&&!file.canRecover(),
+                    "Backup pruning requires the verified unchanged checkout");
+                List<String> pruned=new ArrayList<>();
+                for(var entry:backups(project,operations,q,owner).entrySet()){
+                    DomainFile backup=project.getProjectData().getFile("/"+entry.getKey());
+                    if(backup!=null&&!backup.isVersioned()&&!backup.isCheckedOut()&&saved(backup,owner).get("fingerprint").equals(entry.getValue())){backup.delete();pruned.add(entry.getKey());}
+                }
+                out.put("state","pruned");out.put("pruned",pruned);
             }else if(operation.equals("inspect")||operation.equals("fields")||operation.equals("export")){
                 require(saved(file,owner).get("fingerprint").equals(text(q,"fingerprint")),"Saved native view changed");
                 ProgramDB p=(ProgramDB)file.getDomainObject(CONSUMER,false,false,MONITOR);

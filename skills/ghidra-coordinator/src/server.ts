@@ -6,7 +6,7 @@ import {runTool} from './tool-runtime/run.js';
 import type { CommandContext } from '@eyeauras/cli-factory';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import {type ChildProcess } from 'node:child_process';
-import { readFile, mkdir, open, rename, readdir, stat, chmod, realpath } from 'node:fs/promises';
+import { readFile, mkdir, open, rename, readdir, stat, chmod, realpath, rm } from 'node:fs/promises';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -29,6 +29,8 @@ const live = (pid: number) => {
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false; throw error; }
 };
 /** A proven different process birth retires only the saved receipt, never the PID. */
+/** A stopped or retired server's role proof never applies to another launch. */
+async function forgetAuthority(directory:string){await rm(join(directory,'server','authority.json'),{force:true});}
 export async function retireReusedServer(directory:string,control:string,local:LocalServer){
   if(!local.pid||!local.toolProcessId)return false;
   const row=await processStatus(control,local.toolProcessId);
@@ -37,7 +39,7 @@ export async function retireReusedServer(directory:string,control:string,local:L
   if(!observed?.strong||observed.birth===row.identity)return false;
   await durable(join(directory,'server','retired-local-'+randomUUID()+'.json'),{schema:1,reason:'Original server birth is no longer alive; reused PID was not signaled.',local:{...local},process:row,observedBirth:observed.birth});
   local.phase='stopped';delete local.pid;delete local.toolProcessId;
-  await durable(join(directory,'server','local.json'),local);return true;
+  await durable(join(directory,'server','local.json'),local);await forgetAuthority(directory);return true;
 }
 /** Native operation names are code-defined; anything else is reported as a fixed category. */
 function operationLabel(value:unknown){return typeof value==='string'&&/^[a-z][a-z-]{0,39}$/.test(value)?value:'other';}
@@ -207,7 +209,8 @@ export class GhidraServer {
   private async authority(binding: ServerBinding) {
     const local=binding.mode==='local'&&Number.isSafeInteger((binding as LocalServer).pid)?binding as LocalServer:undefined;
     const receipt=join(this.root(),'authority.json');
-    const proof=local?{schema:1,instance:local.instance,pid:local.pid,repository:local.repository,readerUser:local.readerUser,publisherUser:local.publisherUser}:undefined;
+    // The launch identity (supervisor record) distinguishes a restarted server even when its PID is reused.
+    const proof=local?.toolProcessId?{schema:2,instance:local.instance,pid:local.pid,toolProcessId:local.toolProcessId,repository:local.repository,readerUser:local.readerUser,publisherUser:local.publisherUser}:undefined;
     if(proof)try{if(stable(JSON.parse(await readFile(receipt,'utf8')))===stable(proof))return;}catch{/* Absent or unreadable proof only means verification runs. */}
     await timed('server.authority','verify',()=>this.verifyAuthority(binding));
     if(proof)await durable(receipt,proof);
@@ -325,7 +328,7 @@ export class GhidraServer {
     }
   }
   private identity(local:LocalServer){return serverIdentity(local,this.c);}
-  async stop(){await stopLocalServer(this.directory,this.c);this.state.child=undefined;this.state.initializing=undefined;}
+  async stop(){await stopLocalServer(this.directory,this.c);this.state.child=undefined;this.state.initializing=undefined;await forgetAuthority(this.directory);}
 }
 
 export async function serverIdentity(local:LocalServer,c:CommandContext):Promise<Record<string,unknown>>{

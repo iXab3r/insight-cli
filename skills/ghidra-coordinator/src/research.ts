@@ -29,7 +29,9 @@ export interface ResearchBackend {
   abandonMissing?(scope:Scope,check:boolean):Promise<void>;
   updateNative?(scope:Scope,request:string):Promise<{state:'ready'|'empty';revision:number;snapshot:Artifact;sharedSnapshot:Artifact;receivedChanges:number;nativeMergeInvocations:number}|{state:'conflict';revision:number;conflict:string}>;
   recoverUpdate?(scope:Scope,request:string):Promise<{state:'ready'|'empty';revision:number;snapshot:Artifact;sharedSnapshot:Artifact;receivedChanges:number;nativeMergeInvocations:number}|{state:'conflict';revision:number;conflict:string}|{state:'unknown'}>;
-  publishNative?(publication:Publication):Promise<{state:'published';revision:number;snapshot?:Artifact}|{state:'conflict';applied:0;conflict?:string}>;
+  publishNative?(publication:Publication):Promise<{state:'published';revision:number;snapshot?:Artifact;observation?:Record<string,unknown>}|{state:'conflict';applied:0;conflict?:string}>;
+  /** Keep a verified publication's checkout as the context's working copy at the published version; false keeps disposal. */
+  continueNative?(scope:Scope,observation:Record<string,unknown>):Promise<boolean>;
   dropNative?(scope:Scope,request?:string):Promise<void>;
   finishEmptyNative?(scope:Scope,request?:string):Promise<void>;
   recoverEmptyNative?(scope:Scope,request:string):Promise<{state:'verified';revision:number}|{state:'unknown'}>;
@@ -613,7 +615,11 @@ export class Research {
       }
     }
   }
-  async merge(selected:Scope,callerId?:string) {
+  /**
+   * `close` releases the working copy after publication; otherwise the context continues at the published version.
+   * It only chooses what follows a publication, so it is not part of the request identity.
+   */
+  async merge(selected:Scope,callerId?:string,close=false) {
     const reserved=this.workspace.reserveRequest(selected,'ghidra.merge',{},callerId);
     return this.ordered(selected,()=>this.sharedOrder(selected.target,async()=>{
       let request=this.workspace.request(reserved.request.id),backend:ResearchBackend|undefined;
@@ -637,7 +643,8 @@ export class Research {
           this.workspace.recordRequest(request.id,'failed',result);fail('conflict','Native conflict preserves the original working copy and checkout.',result);
         }
         if(update.state==='empty'){
-          await backend.finishEmptyNative(selected,request.id);const current=this.workspace.context(selected);
+          // Nothing to publish: a continuing context keeps its checkout exactly as Update left it.
+          if(close||!backend.continueNative)await backend.finishEmptyNative(selected,request.id);const current=this.workspace.context(selected);
           const result={...selected,state:count(context)?'merged':'empty',applied:0,pendingChanges:0,sharedRevision:revision(update.revision),engine:'ghidra-native'};
           this.workspace.completeSavedRequest(selected,request.id,current.generation,{},result);return result;
         }
@@ -654,6 +661,9 @@ export class Research {
         }
         const result={...selected,state:'merged',sharedRevision:revision(published.revision),applied:count(context),pendingChanges:0,engine:'ghidra-native'};
         this.workspace.finishPublication(publication.id,published.revision,result,published.snapshot);
+        // The publication is applied. Continuing is an optimization: when the kept checkout cannot be proved
+        // unchanged at the published version it is disposed exactly as before, and the next open checks out anew.
+        if(!close&&backend.continueNative&&published.observation)try{if(await backend.continueNative(selected,published.observation))return result;}catch{/* Disposal below. */}
         await backend.dropNative(selected);return result;
       }catch(error){
         const state=this.workspace.request(request.id).state;

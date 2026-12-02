@@ -16,18 +16,19 @@ test('owned local server roles are verified once per authenticated server proces
   const server=new GhidraServer(root,{} as never,c as never) as unknown as {run:(...args:unknown[])=>Promise<unknown>;authority:(binding:unknown)=>Promise<void>};
   const runs:string[]=[];let permission:(role:string)=>number=role=>role==='reader'?0:1;
   server.run=async(label,_main,args)=>{runs.push(String(label));const role=String((args as string[])[1]);return {repository:'insight_owned',role,permission:permission(role)};};
-  const local={mode:'local',instance:'server_'+randomUUID(),pid:101,port:1,identityPort:4,origin:'ghidra://127.0.0.1:1',repository:'insight_owned',
+  const local={mode:'local',instance:'server_'+randomUUID(),pid:101,toolProcessId:randomUUID(),port:1,identityPort:4,origin:'ghidra://127.0.0.1:1',repository:'insight_owned',
     readerUser:'reader',publisherUser:'publisher',readerSecret:'r',publisherSecret:'p'};
   await server.authority(local);await server.authority(local);
   assert.deepEqual(runs,['verify-reader','verify-publisher']);
-  // Another server process (restart or reused profile) is verified again.
+  // Another server process is verified again, including a restart that reuses the PID.
   await server.authority({...local,pid:102});assert.equal(runs.length,4);
+  await server.authority({...local,pid:102,toolProcessId:randomUUID()});assert.equal(runs.length,6);
   // External servers keep per-owner verification only.
-  await server.authority({...local,mode:'external',pid:undefined});await server.authority({...local,mode:'external',pid:undefined});assert.equal(runs.length,8);
+  await server.authority({...local,mode:'external',pid:undefined});await server.authority({...local,mode:'external',pid:undefined});assert.equal(runs.length,10);
   // A refused verification records nothing; the next call verifies again.
-  permission=()=>2;await assert.rejects(server.authority({...local,pid:103}),/permissions/);
+  permission=()=>2;await assert.rejects(server.authority({...local,pid:103}),/permissions/);assert.equal(runs.length,11);
   assert.doesNotMatch(await readFile(join(root,'server','authority.json'),'utf8'),/"pid":103/);
-  permission=(role:string)=>role==='reader'?0:1;await server.authority({...local,pid:103});assert.equal(runs.length,11);
+  permission=(role:string)=>role==='reader'?0:1;await server.authority({...local,pid:103});assert.equal(runs.length,13);
 });
 
 test('open of a quiet context does not wait behind another context holding the target lane',async t=>{
@@ -43,4 +44,24 @@ test('open of a quiet context does not wait behind another context holding the t
     const opened=await Promise.race([research.open(target.id,'new',{autoAnalyze:false}),new Promise((_,reject)=>setTimeout(()=>reject(Error('open waited for the target lane')),5000))]) as {session:string;state:string};
     assert.equal(opened.state,'ready');assert.notEqual(opened.session,first.session);
   }finally{release();await lane;}
+});
+
+test('merge continues in the published checkout by default, releases it with --close and falls back to release when continuation fails',async t=>{
+  const {createCliFixture}=await import('@eyeauras/cli-factory/testing'),{createInsightCli}=await import('../src/cli.js');
+  const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']}]});
+  let backend!:SessionBackend;const calls={continued:0,dropped:0};let continuation:'yes'|'no'|'throw'='yes';
+  const app=f.createApplication(runtime=>createInsightCli({runtime,backend:workspace=>{
+    backend=new SessionBackend(workspace);const publish=backend.publishNative!.bind(backend),drop=backend.dropNative!.bind(backend);
+    Object.assign(backend,{
+      publishNative:async(publication:never)=>({...await publish(publication),observation:{state:'checked_in'}}),
+      continueNative:async()=>{calls.continued++;if(continuation==='throw')throw Error('Kept checkout unreadable');return continuation==='yes';},
+      dropNative:async(...args:Parameters<typeof drop>)=>{calls.dropped++;return drop(...args);},
+    });return backend;}}));
+  const input=join(f.root,'merge.exe');await writeFile(input,'owned merge fixture');
+  const scope=await f.json(app,['ghidra','open',input,'--session','new']) as {session:string;target:string},selectors=['--session',scope.session,'--target',scope.target];
+  const edit=(text:string)=>f.json(app,['ghidra','comments','set',...selectors,'--address','1000','--kind','eol','--text',text]);
+  await edit('one');assert.equal((await f.json(app,['ghidra','merge',...selectors]) as {state:string}).state,'merged');assert.deepEqual(calls,{continued:1,dropped:0});
+  await edit('two');await f.json(app,['ghidra','merge',...selectors,'--close']);assert.deepEqual(calls,{continued:1,dropped:1});
+  continuation='no';await edit('three');await f.json(app,['ghidra','merge',...selectors]);assert.deepEqual(calls,{continued:2,dropped:2});
+  continuation='throw';await edit('four');assert.equal((await f.json(app,['ghidra','merge',...selectors]) as {state:string}).state,'merged');assert.deepEqual(calls,{continued:3,dropped:3});
 });
