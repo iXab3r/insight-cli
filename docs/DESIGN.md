@@ -98,7 +98,10 @@ The lease admits each execution: a retiring or parked worker admits none, a work
 while one runs or waits, at most four are admitted, and they run one at a time. Parking is itself a
 lease request made under the parking command's own hold: it is refused while an execution runs or
 waits (that worker is stopped instead), and no execution is admitted until that command reopens
-the project or its hold ends, so an interrupted command cannot leave a worker refusing helpers.
+the project or its hold ends, so an interrupted command cannot leave a worker refusing helpers. The coordinator writes its
+`parked.json` marker before it closes the project and takes a hold before it reopens it: a command
+interrupted at any point leaves a worker that the next command reopens or stops, and a worker never
+retires under its reopening save.
 The listener's threads are shared with heartbeats; a local client that can reach the loopback port
 can still delay them, as it could delay the single lease thread before. A request the listener cannot serve is
 refused before it runs (409 with a reason). For a missing listener, other helper sources or a

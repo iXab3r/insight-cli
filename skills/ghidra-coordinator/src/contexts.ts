@@ -693,7 +693,7 @@ export class GhidraContexts {
     await this.open(scope,request);let context=this.workspace.context(scope);
     const record=await this.selected(scope);await this.capture(record);
     // Park the warm worker instead of stopping its JVM; without a proved project release, stop it as before.
-    if(!await this.park(record))await this.stopRecord(record,true,true,'view_replaced');
+    if(!await this.park(record)){await this.stopRecord(record,true,true,'view_replaced');await rm(join(record.binding.root,'parked.json'),{force:true});}
     const checkout=context.nativeCheckout!;
     const value=await this.notSent('update',checkout,request,()=>this.nativeOperation(checkout,'update',{request}));
     return this.applyNativeUpdate(scope,request,value,checkout.baseVersion);
@@ -1747,16 +1747,14 @@ public class ${name} extends GhidraScript {
     // or its hold ends; a worker without this request (an earlier build) or a command without a hold is stopped instead.
     const holder=workerLeaseHolder(binding.root);if(!holder)return false;
     try{if((await this.lease(binding,'park_held',holder)).state!=='held')return false;}catch{return false;}
-    // A worker that is not parked after all admits helper scripts again (it is stopped by the caller in any case).
-    const abandon=async()=>{await this.lease(binding,'unpark').catch(()=>{});return false;};
-    try{await record.http.call('/close_project');}catch{return abandon();}
+    // The marker precedes the close: whatever interrupts this command afterwards, the next one finds a worker whose
+    // project may be closed and reopens or stops it. Without a proved release the caller stops the worker now.
+    await durable(join(binding.root,'parked.json'),{schema:1,pid:binding.pid,tokenSecret:binding.tokenSecret,at:new Date().toISOString()});
+    try{await record.http.call('/close_project');}catch{return false;}
     const locks=[join(binding.root,'view.lock'),join(binding.root,'view.lock~')];
-    for(const deadline=Date.now()+this.parkWaitMs;Date.now()<deadline;await delay(100)){
-      if(!(await Promise.all(locks.map(exists))).some(Boolean)){
-        await durable(join(binding.root,'parked.json'),{schema:1,pid:binding.pid,tokenSecret:binding.tokenSecret,at:new Date().toISOString()});return true;
-      }
-    }
-    return abandon();
+    for(const deadline=Date.now()+this.parkWaitMs;Date.now()<deadline;await delay(100))
+      if(!(await Promise.all(locks.map(exists))).some(Boolean))return true;
+    return false;
   }
   /** This worker process executed agent-supplied script code. */
   private async ranAgentCode(binding:ProcessBinding){
@@ -1796,6 +1794,8 @@ public class ${name} extends GhidraScript {
     // Always a fresh bridge on this (uncancelled) fork's signal; a cached record may carry the command's own.
     const record:Running={...(this.running.get(binding.root)??{}),binding,http:await this.bridge(binding,token)};
     try{
+      // Reopening saves: the worker must not retire under it, also when a replayed request resumes it.
+      if(await this.holdLease(binding)!=='held')fail('busy','Parked context worker is retiring.');
       const project=object(await record.http.call('/open_project',{path:join(binding.root,'view.gpr')}));
       if(project.success===false)fail('launch','Native working project could not be reopened.');
       const opened=object(await record.http.call('/open_program',{path:binding.program}));

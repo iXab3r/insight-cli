@@ -203,11 +203,15 @@ test('a worker is parked only after its project lock is proved released on disk'
   await locks();
   assert.equal(await park({binding,http:{call:async(path:string)=>{calls++;assert.equal(path,'/close_project');await remove(join(root,'view.lock'));await remove(join(root,'view.lock~'));return {success:true};}}}),true);
   assert.equal(await backend.parkedMarker(binding),true);assert.equal(await backend.parkedMarker({...binding,pid:process.pid+1}),false);
-  // The bridge reports success even when closing failed: a remaining lock is never a parked worker.
+  // The bridge reports success even when closing failed: a remaining lock is never a parked worker. The marker,
+  // written before the close, stays so that this worker is reopened or stopped even if the command ends here.
   await remove(join(root,'parked.json'));await locks();
-  actions.length=0;assert.equal(await park({binding,http:{call:async()=>({success:true})}}),false);assert.equal(await backend.parkedMarker(binding),false);
-  assert.deepEqual(actions,['park_held','unpark'],'A worker that is not parked after all admits helper scripts again');
-  actions.length=0;assert.equal(await park({binding,http:{call:async()=>{throw Error('close interrupted');}}}),false);assert.deepEqual(actions,['park_held','unpark']);
+  actions.length=0;assert.equal(await park({binding,http:{call:async()=>({success:true})}}),false);assert.equal(await backend.parkedMarker(binding),true);
+  assert.deepEqual(actions,['park_held']);
+  // An interrupted close may have closed the project: the marker already exists when the close is sent.
+  await remove(join(root,'parked.json'));
+  assert.equal(await park({binding,http:{call:async()=>{assert.equal(await backend.parkedMarker(binding),true);throw Error('close interrupted');}}}),false);
+  assert.equal(await backend.parkedMarker(binding),true);await remove(join(root,'parked.json'));
   // A helper script that a timed-out command abandoned may still use the program: the project is not closed under it.
   scripts=1;
   assert.equal(await park({binding,http:{call:async()=>{calls++;return {};}}}),false);
@@ -247,9 +251,11 @@ test('a parked worker reopens its project at the new base and serves again',asyn
   });
   // A cached record from the (cancelled) command must not be reused for the reopen.
   (backend as unknown as {running:Map<string,unknown>}).running.set(binding.root,{binding,http:{call:async()=>{throw Error('cancelled command bridge');}}});
-  await backend.resumeParked(f.scope);
+  // Reopening saves, so the resuming command holds the worker first (a replayed request has no earlier hold).
+  await withWorkerLeases(()=>backend.resumeParked(f.scope));
   assert.deepEqual(paths.filter(p=>p.startsWith('/open')),['/open_project','/open_program']);
-  assert.ok(leases.includes('unpark'),'The reopened worker admits helper scripts again');
+  assert.equal(leases[0],'acquire');assert.ok(paths.indexOf('/insight/lease')<paths.indexOf('/open_project'));
+  assert.ok(leases.includes('unpark'),'The reopened worker admits helper scripts again');assert.equal(leases.at(-1),'release');
   const current=JSON.parse(await readFile(join(w.directory,'ghidra-native','context',context.id,'current.json'),'utf8'));
   assert.equal(current.viewEpoch,3,'The binding follows the new view, so the next command reuses this worker');
   assert.equal(w.context(f.scope).state,'ready');
