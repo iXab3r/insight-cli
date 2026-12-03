@@ -32,11 +32,13 @@ export function timingReport(db:DatabaseSync,project:string,selected?:string[]) 
   }
   // Version history identifies the originating request, including comparisons
   // and explicit reopenings between author submission and independent review.
+  // Unary + drops the TEXT column affinity without changing the request value;
+  // SQLite can then seek both parts of the JSON expression index.
   const history=db.prepare(`SELECT e.kind,json_extract(e.data,'$.task') AS task,
       json_extract(v.data,'$.review.approved') AS approved
     FROM function_versions v CROSS JOIN events e
     WHERE v.project=? AND v.id=? AND v.version>? AND e.project=v.project
-      AND json_extract(e.data,'$.request')=v.request AND e.kind IN ('reconstruction.submitted','review.submitted')
+      AND json_extract(e.data,'$.request')=+v.request AND e.kind IN ('reconstruction.submitted','review.submitted')
     ORDER BY v.version`);
   function decisions(task:Task,id:string){
     const found:Verdict[]=[];

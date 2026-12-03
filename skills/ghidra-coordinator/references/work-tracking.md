@@ -25,7 +25,7 @@ On `work.taskCancelled` stop that task and run its `result.retry` (`next --funct
 `next`; on other `stale*` errors read a
 fresh `brief`/`handoff`. Every retry with changed input needs a new request ID.
 
-Read generated leaf help. Mutations require Factory Update and a unique request ID (local
+Read generated leaf help. Task and package mutations require Factory Update and a unique request ID (local
 dashboard/export/backup outputs instead require a new destination). After a
 lost response reuse the same ID with identical captured inputs: the saved receipt is replayed,
 and changed intent fails. `result` is the saved mutation. Dashboard refresh is deferred by default;
@@ -183,7 +183,8 @@ returns `histories`; every outcome is retained and none authorizes a new mutatio
 Start with `work context` to read the CLI version, profile and Work schema. Add
 `--project ID` to see the bound target, binary SHA, epoch and revision. Register missing
 definitions with `import` before assigning them. An older work database requires an Update
-command such as `work migrate`. Read-only access never migrates it. Standalone
+command such as `work migrate`. On an existing schema-2 profile the first writable open
+reconciles under-reserved assignments and creates timing indexes once. Read-only access never migrates it. Standalone
 `verify-backup` reads the supplied backup without opening the active ledger.
 
 `work timing --project ID` reports the latest ten reconstruction tasks. Use
