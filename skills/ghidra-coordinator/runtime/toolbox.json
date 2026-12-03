@@ -18,6 +18,7 @@
       "title": "Insight RE",
       "path": "skills/insight-re/SKILL.md",
       "resources": {
+        "references/work-tracking.md": "references/work-tracking.md",
         "references/recovery.md": "references/recovery.md",
         "references/artifacts.md": "references/artifacts.md",
         "references/agent-execution.md": "references/agent-execution.md",

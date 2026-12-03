@@ -1,3 +1,4 @@
+import {workCommands} from './work/commands.js';
 import {ghidraBudget} from './budgets.js';
 import {captureCommands} from './capture.js';
 import {binaryCommands} from './binary.js';
@@ -305,6 +306,7 @@ export function createDefinition(options: Options = {}): CliDefinition {
     },
     builtins:[skillCommand()],
     commands:[
+      ...workCommands((c,action)=>owner.openCommand(c,({workspace})=>action(workspace))),
       ...artifactsCommands(),
       ...diagnosticsCommands(c=>owner.selected(c).workspace),
       ...llvmCommands(c=>owner.selected(c).workspace),

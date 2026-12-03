@@ -41,6 +41,10 @@ When no convention exists, one research folder with short notes and relative lin
 simple default. For parallel work assign separate files or slices within the chosen layout
 and one owner for each shared index or summary.
 
+If the owner asks for a shared reconstruction ledger, use the opt-in `work` command group.
+Read [work tracking](references/work-tracking.md) for fenced assignments, provenance and
+strict proof limits. Pass a saved handoff to each agent; native sessions remain independent.
+
 ## Choose useful tools
 
 Respect project tool choices; otherwise start with the simplest tool that can answer the
