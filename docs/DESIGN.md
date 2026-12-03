@@ -1,15 +1,19 @@
 # insight-cli design
 
-## Agreed product model
+This is the architecture of the current CLI. Agent-facing usage lives in the packaged
+[skill references](../skills/ghidra-coordinator/references); concrete command walkthroughs are in
+[CLI scenarios](CLI-SCENARIOS.md).
 
-The owner agreed this model in the development discussion on 2026-10-14. The public executable
+## Product model
+
+The public executable
 is `insight-cli`; Ghidra functionality belongs under `insight-cli ghidra ...`. The agent-facing
 surface is our CLI/API. The service owns underlying instances, routing, isolation, lifecycle,
 change capture and merge orchestration. Callers provide research intelligence and assignments.
 
 ### Native merge ownership
 
-The owner reaffirmed this boundary on 2026-10-26: Ghidra owns the semantics of merging
+Ghidra owns the semantics of merging
 analysis. Native merge/refresh uses Ghidra's multi-user engine, real checkout ancestry and
 native change sets. insight-cli must not grow its legacy scalar merger into an alternative
 object merger, maintain a competing resolver/category list or choose winners for unresolved
@@ -25,15 +29,13 @@ version when the check-in's own observation proves it unchanged (backups proved 
 journals are removed first). `merge --close`, or a continuation that cannot be proved, releases and
 drops the verified copy, and continued work then takes a fresh checkout. Conflicts and uncertain publication
 retain local work; [collection](GHIDRA-STORAGE-COLLECTION.md) cannot delete them merely because they are old. Factory retains
-host/IPC ownership. The [native prototype and integration plan](NATIVE-MERGE-PROTOTYPE.md)
-records implementation status and evidence; this accepted direction does not claim that the
-historical prototype alone establishes production integration. The
-[primary native CLI integration](NATIVE-CLI-INTEGRATION.md) records current routing,
-checkout/save/Update/check-in lifecycle, migration admission and exact acceptance.
+host/IPC ownership. The
+[native CLI integration](NATIVE-CLI-INTEGRATION.md) describes routing,
+checkout/save/Update/check-in lifecycle and migration admission.
 
-### RE workflow and saved materials
+### RE workflow, saved materials and the Work ledger
 
-The owner chose a simple RE-skill workflow above the tool applications. The packaged
+A simple RE-skill workflow sits above the tool applications. The packaged
 `insight-re` skill guides questions, assignments, tool choice, ordinary research files and
 review. Agents can use any external CLI/MCP/script directly; an insight-cli adapter is not
 required. `insight-cli ghidra` provides isolation and merge/refresh for several clients;
@@ -51,16 +53,11 @@ under configured profile analysis storage, and return an ordinary path plus file
 They neither execute tools nor publish Ghidra changes. The
 [artifact reference](../skills/ghidra-coordinator/references/artifacts.md) owns save semantics.
 
-This section records the implemented contract. The last combined M0–M5 and selected P0–P3
-acceptance passed on its recorded build; the [full report](verification/full-facade-current.json)
-identifies 33 native groups, 118 offline tests, the installed artifact and limits. The later
-[production-EXE walkthrough](AGENT-CLI-WALKTHROUGH.md) keeps separate focused evidence for
-the import timeout and open-error improvements. The
-[original M0–M5 report](verification/full-facade.json) retains its historical source identity.
-The earlier `insight-ghidra` implementation remains a scoped-comment regression fixture for
-publication mechanisms, with its historical behavior recorded below. The agreed walkthroughs
-are in [CLI scenarios](CLI-SCENARIOS.md); [the milestone plan](PLAN.md) and
-[work items](WORK-ITEMS.md) retain the delivery contract and checkpoint history.
+When several agents reconstruct one program together, the opt-in `insight-cli work` ledger
+coordinates them: a project per target, function inventories, fenced task leases, submitted
+packages, evidence and independent review. It launches no agents or tools and stores its state
+in profile-owned SQLite. See [Work ledger](WORK.md) for the model and
+[work tracking](../skills/ghidra-coordinator/references/work-tracking.md) for the agent contract.
 
 ### Activity audit
 
@@ -74,7 +71,7 @@ mutation replay is introduced.
 
 ### Navigation observations and lifecycle diagnostics
 
-The owner approved the benchmark diagnostic extension on 2026-10-20. ReadOnly
+ReadOnly
 `ghidra analysis navigation` separates the initial facade analysis policy from bounded current
 function/instruction/reference/defined-data observations. It does not run analysis or equate
 `ready`, counts, a complete sample or a heuristic assessment with semantic completeness.
@@ -133,7 +130,7 @@ interpretation. Diagnostic data resides in configured profile workspace storage.
 
 ### Persistent frontend and compact inspection
 
-The owner approved the narrow V1 on 2026-10-20. The packaged `persistent` module is a bounded
+The packaged `persistent` module is a bounded
 client of Factory's existing `--json-rpc`/`cli.execute` stream: one child, ordered calls, original
 typed results/errors, explicit close, no reconnect or replay. It creates no host, profile store
 or IPC protocol. Factory dependencies and lifecycle remain unchanged. Connection creation
@@ -151,7 +148,6 @@ are retained in runtime provenance; the endpoint shares native auth and threadin
 
 ### Raw-byte code-reference candidates
 
-The owner approved narrow V1 on 2026-10-20 after independent API critique.
 `ghidra analysis code-references` is a ReadOnly x86-64 candidate scanner for explicit E8 rel32,
 RIP LEA, GPR MOV 88/89/8A/8B and FF /2 pointer-slot forms. It tests every start in initialized
 executable default-space memory and validates selected exact targets with native pseudo decode.
@@ -170,7 +166,7 @@ defines exact forms, prefix exclusions, coverage, bounds and cursor interpretati
 
 ### Sparse function-entry inspection
 
-After independent API approval on 2026-10-20, `functions inspect` has an explicit
+`functions inspect` has an explicit
 `--resolve-address containing-or-preceding --max-entry-distance <bytes>` mode. It accepts
 1–20 default-space hexadecimal addresses, prioritizes exact entries and recorded containment,
 then considers only the nearest preceding known entry in the same initialized executable
@@ -182,33 +178,33 @@ table scan, function creation, Listing repair or save. An ordered before/after v
 lookup and deduplicated inspection; returned entries are checked against the selected facts.
 Each original selector retains resolution metadata and selected entry regardless of projected
 fields or read failure. Aliases share native work but consume the existing text budget in
-original selector order. Current paging, hashes and owner-save rules remain. See
-[sparse entries](SPARSE-FUNCTION-ENTRIES.md) for the contract and disposable verification.
+original selector order. Current paging, hashes and owner-save rules remain. See the
+[sparse-navigation reference](../skills/ghidra-coordinator/references/sparse-navigation.md).
 
 ### Sparse PE runtime-region evidence
 
-After independent API review, `functions inspect --resolve-address containing-or-pe-runtime`
+`functions inspect --resolve-address containing-or-pe-runtime`
 compares recorded Ghidra functions with fully validated current mapped PE32+/AMD64 runtime ranges.
 Unavailable/malformed/incomplete table reads retain DB facts and prevent automatic selection;
 conflicts and missing runtime entries retain evidence without creating functions. A runtime region
 never proves instruction boundaries or whole-function semantic membership. The precompiled
 ReadOnly endpoint has batch byte/deadline bounds, ordered failed-dispatch view guards and no cache,
-analysis, save or Factory changes. See [V1 contract](SPARSE-FUNCTION-BOUNDARIES.md) for selection,
-coverage, limitations and disposable matched-workload verification.
+analysis, save or Factory changes. The [sparse-navigation reference](../skills/ghidra-coordinator/references/sparse-navigation.md) covers selection,
+coverage and limitations.
 
 ### Raw string anchors
 
-After independent API approval, `ghidra strings anchors` searches one literal using explicit
+`ghidra strings anchors` searches one literal using explicit
 ASCII/UTF-16LE encodings within an inclusive range of initialized default-space bytes.
 Adjacent blocks merge; holes do not. Raw address/encoding pairs remain separate from bounded
 NUL-delimited candidate context and its decoding/completeness. An authenticated precompiled
 ReadOnly service, ordered native view guards and a stateless untrusted cursor provide bounded
 paging without analysis, definitions, save or Factory changes. See the
-[V1 contract](SPARSE-STRING-ANCHORS.md) for exact recovery, budgets and benchmark method.
+[sparse-navigation reference](../skills/ghidra-coordinator/references/sparse-navigation.md) for budgets and interpretation.
 
 ### Profile analysis storage
 
-The owner changed AppData-only placement in issue #76. Factory still owns profiles/settings,
+Factory owns profiles/settings,
 permissions, secret-store identity and IPC. `storage show`, `configure`, `migrate --dry-run`, `migrate`,
 `resume`, `rollback` and `cleanup` manage the non-secret `analysisDirectory` setting through
 Factory ProfileStore, without another profile parser or host. Migration/configuration also
@@ -266,24 +262,19 @@ npm installation does not register skills or rewrite project guidance. Other hos
 to register ordinary skill folders. This resource contract does not replace Factory's wider
 skill policy issue #29 or prove native/agent acceptance of newly planned tools.
 
-### Full delivery scope agreed on 2026-10-14
+### Ghidra functionality and runtime scope
 
-The owner chose one implementation pass covering the whole M0–M5 plan, with acceptance of the
-combined result. Milestones are internal checkpoints; completing the research slice alone does
-not complete delivery. The baseline is the pinned GhidraMCP 7.0.0 functionality, including server
+The baseline is the pinned GhidraMCP 7.0.0 functionality, including server
 management and GUI/debugger operations. [Coverage](GHIDRA-COVERAGE.md) inventories the actual source
 catalog and bridge controls. Logical equivalents can replace underlying routing, checkout/check-in,
 save/close and discovery operations; callers need not receive a literal backend passthrough.
 
 Ordinary work uses owned headless instances. GUI-only operations use managed isolated GUI instances
-for the appropriate contexts when needed. Combined native acceptance targets macOS; portable
-CLI/CI remains required. Earlier selected headless Windows/Linux P2 checks retain their own
-identity; full GUI/P3 native acceptance on those OSes remains deferred. Static PE research and
-native macOS debugger fixtures are distinct acceptance cases; this does not claim macOS can execute
-every imported EXE format. Saved analysis/trace state is recoverable; a crashed live debuggee is not
+for the appropriate contexts when needed. Static PE research does not imply that the host can
+execute every imported EXE format. Saved analysis/trace state is recoverable; a crashed live debuggee is not
 silently resumed from a prior CPU execution state.
 
-The owner authorized full managed runtime delivery on 2026-10-16. `ghidra download/install/status/doctor/uninstall`
+`ghidra download/install/status/doctor/uninstall`
 own the complete pinned Ghidra/JDK/native/bridge/server software slice. External launcher/directory
 selection and legacy profile paths remain supported. The [runtime contract](../skills/ghidra-coordinator/references/managed-runtime.md)
 defines archive/offline handling, installation activation, process guards and preserved research.
@@ -297,20 +288,17 @@ gates, credentials and host lifecycle. Managed resources live in configured prof
 infrastructure does not grant administrative control over unrelated external repositories.
 
 Two catalog operations exchange documentation with an independently configured archive service.
-The owner confirmed inclusion of their facade/configuration/contract verification while keeping
-that service an external dependency; developing/provisioning a new archive product is excluded.
+That service stays an external dependency; insight-cli does not provision one.
 Server administration,
 debugger actions, exports and archive exchange have immediate operation-specific effects rather
 than being ordinary program-DB edits awaiting merge.
 
 ### Shared targets and sessions
 
-The owner requested shared delivery/execution helpers for additional RE tools and retained tool
-distributions in our GitHub Releases. [Tool runtime](TOOL-RUNTIME.md) now records the delivered
-CORE, mirror policy and completed TR-01–TR-10 slice. Ghidra retains its research/publication
-semantics; ILSpy consumes shared immutable targets without requiring a Ghidra context or merge.
-[Combined acceptance](verification/tool-runtime.json) uses the globally installed packed candidate.
-Factory still owns parsing, permissions, profiles, secrets and IPC; CORE adds no second host.
+Additional RE tools share delivery/execution helpers and tool distributions mirrored in our
+GitHub Releases; [tool runtime](TOOL-RUNTIME.md) describes that CORE and its mirror policy.
+Ghidra retains its research/publication semantics; other tools such as ILSpy consume shared
+immutable targets without requiring a Ghidra context or merge. Factory still owns parsing, permissions, profiles, secrets and IPC; CORE adds no second host.
 
 | Entity | Responsibility |
 | --- | --- |
@@ -373,13 +361,12 @@ If native opening fails after its intent is reserved, the failure returns the re
 target and optional caller request ID, with follow-up commands to inspect status and continue.
 An unresolved open retry exits nonzero and preserves the original intent; it never reimports
 merely to obtain a successful response. Initial import/analysis defaults to a bounded one-hour native job budget; profile
-`initialImportSeconds` can change that execution policy without changing immutable load settings. [First-import recovery](INITIAL-IMPORT-RECOVERY.md) uses private completion receipts,
-independently verified staging and conditional canonical promotion; it also handles retained
-legacy failures without resetting a profile. The earlier
-[production-EXE walkthrough](AGENT-CLI-WALKTHROUGH.md) keeps its original timeout-fix evidence.
+`initialImportSeconds` can change that execution policy without changing immutable load settings. Interrupted
+first-import recovery uses private completion receipts, independently verified staging and conditional
+canonical promotion, without resetting a profile; see the
+[recovery reference](../skills/ghidra-coordinator/references/recovery.md).
 Separate target/session management can remain available, but is not required setup for each
-research task. The combined native/installed acceptance covers opening and ordinary research/edit commands
-together with the full inventoried facade.
+research task.
 
 Program-scoped research calls identify the session and target rather than changing a global
 active program. The facade resolves backend bindings and captures changes automatically;
@@ -390,7 +377,7 @@ specified for each operation. The prototype's comment-only scope is not the faca
 
 ### Explicit scope across multiple inputs
 
-The owner agreed the two-input walkthrough: a session may open another input without replacing
+A session may open another input without replacing
 its existing context. Opening `helper.exe` in A's session creates or continues the context for
 that target, while A's work on `client.exe` remains independently available:
 
@@ -453,9 +440,8 @@ is visible to subsequent reads in that context. An acknowledged `state: applied`
 edit is recorded for recovery; `sharedState: pending` means it has not yet been published.
 This is a required facade behavior, not a durability claim about the existing prototype.
 
-The owner selected explicit `merge` and `refresh` for this pass. Automatic publication and incoming
-refresh strategies were deferred in M0–M5. The owner's subsequent P3 request adds explicit per-context `sync-policy`: publication after an edit/save
-and incoming refresh before an edit; default behavior stays manual. See
+`merge` and `refresh` are explicit by default. An explicit per-context `sync-policy` can publish
+after an edit/save and refresh before an edit; the default stays manual. See
 [extensions and sync](../skills/ghidra-coordinator/references/extensions-and-sync.md). If any selected local change conflicts, merge publishes nothing
 and preserves all local work. This is a publication gate, not a claim that separate backend calls
 are atomic: incomplete stages remain recoverable and never receive a successful publication result.
@@ -465,67 +451,6 @@ dependencies. An unresolved decision rejects the whole Update and preserves the 
 saved native copy, checkout ID and base. There is no partial scalar receive or coordinator
 category whitelist. Native conflict choice/resume transport remains separate work; whole-version
 force replacement and replaying arbitrary scripts are not merge implementations.
-
-### Agreed scalar conflict resolution
-
-This subsection retains the historical scalar contract and examples for legacy regression
-fixtures. It is superseded in the primary CLI by [native merge ownership](#native-merge-ownership).
-The scalar resolution flags below cannot resolve native conflicts; do not extend this historical
-algorithm or use its examples as the native implementation contract.
-
-For supported scalar fields, conflict detection compares original, local and shared values.
-A change on only one side can be preserved; equal resulting values do not conflict. Different
-changes on both sides retain all three values as an explicit conflict. The service does not
-choose a semantic winner. A failed merge returns a conflict result and a nonzero CLI exit status;
-the conflicting local value remains available in the session.
-
-The agent resolves a comment conflict through the ordinary setter, explicitly identifying the
-shared value it considered. It can choose the existing shared text, its own text, or a new text:
-
-```text
-insight-cli ghidra comments set \
-  --session s_b --target t_client \
-  --address 0x140001000 --kind eol \
-  --text "Loads settings from a file; falls back to embedded defaults" \
-  --resolve-conflict \
-  --expect-shared "Loads settings from a file" \
-  --json
-```
-
-```json
-{
-  "session": "s_b",
-  "target": "t_client",
-  "state": "applied",
-  "conflict": "resolved",
-  "sharedState": "pending"
-}
-```
-
-This acknowledges the observed shared value as the new comparison base for that field and
-records the selected local value; it does not publish the choice. `--resolve-conflict` is an
-explicit decision, not a side effect of ordinary editing. `--expect-shared` is required for this
-form. If the shared value differs at resolution time, the command fails with `state: conflict`,
-`reason: shared_changed`, and the expected, current shared and retained local values. It preserves
-the local work and unresolved conflict. If the shared value changes after resolution, the next
-merge compares it with the acknowledged base and checks for a new conflict.
-
-```text
-insight-cli ghidra merge --session s_b --target t_client --json
-```
-
-```json
-{
-  "session": "s_b",
-  "target": "t_client",
-  "state": "merged",
-  "applied": 1,
-  "pendingChanges": 0
-}
-```
-
-These historical examples cover one non-null scalar comment. They do not define mergeable
-fields or a resolver list for the native engine.
 
 ### Request identity and lost responses
 
@@ -568,20 +493,18 @@ Session pause/finish commands and additional lifecycle states are deferred until
 demonstrates a need. Optional caller request identity does not require a separate job/operation
 object in the ordinary research workflow.
 
-## Current prototype implementation
+## Implementation
 
-This section records the retained comment-publication regression fixture. Its exclusive
-checkout/scalar flow is historical, separate from the [primary native CLI](NATIVE-CLI-INTEGRATION.md).
+### Package and Factory
 
-One public agent repository ships real TypeScript/Node CLIs and version-matched skills. Each
-executable helper has one canonical source under `skills/<product>` as an npm workspace.
-No speculative product packages are generated. The prepared Factory 0.5.2 build supplies the command tree, output,
-profiles, secrets, permissions and RPC. Reusable IPC/package identity is implemented in Factory
-under its issue #50, as agreed with the owner in #49; no product-specific host exists here.
+The repository ships one TypeScript/Node CLI with version-matched skills. Its canonical source is
+the npm workspace `skills/ghidra-coordinator` (package `@eyeauras/insight-cli`). The prepared
+Factory build supplies the command tree, output, profiles, secrets, permissions and RPC, and owns
+IPC/package identity; no product-specific host exists here.
 
-### Ownership
+### Native services and credentials
 
-Stable applicationId insight-ghidra selects the Factory owner. Package-scoped artifact and
+Package-scoped artifact and
 installed-runtime fingerprints reject incompatible builds. The same definition serves help,
 human/JSON and JSON-RPC. Profile AppData owns SQLite/WAL, worker receipts, stages/backups/logs.
 Passwords and per-publisher bridge tokens are injected from Factory secrets into owned process
@@ -600,6 +523,8 @@ waits too long or is cancelled was never sent: it runs as a one-shot helper or e
 A request that leaves the JVM in doubt (an `Error`, a failed cleanup) ends that service. Idle
 services stop before exclusive maintenance, storage migration and profile changes; a busy one
 refuses them. Three consecutive start failures leave one-shot helpers in charge for five minutes.
+
+### Parking workers for native Update and check-in
 
 Native Update and check-in need the checkout project closed. Instead of stopping the worker's JVM,
 the coordinator parks it: it records `parked.json`, the worker closes its project, and only a
@@ -631,68 +556,31 @@ left marked by an ended owner may or may not hold its project: its next open, or
 it only from a recorded proved close and otherwise stops it, and never treats the marker as a
 released checkout. For the owned local server, the actual reader and publisher
 role check runs once per authenticated server process and is recorded in `server/authority.json`;
-a restarted server is checked again, and every native operation still verifies its own role. Investigator CLI operations expose inspection
-and proposal submission only. Ghidra Server ACLs must restrict readers; advisory locks do not
+a restarted server is checked again, and every native operation still verifies its own role.
+Ghidra Server ACLs must restrict readers; advisory locks do not
 prevent direct writes made with a separate privileged account under the same OS identity.
-Native read-only proxies may accept transient in-memory comments. The canonical boundary is
-server-enforced checkout/check-in denial, plus private authentication on publisher endpoints.
-Investigator CLI leaves expose inspection/proposals; reader memory never becomes the publication base.
-
-### Commands and permissions
-
-| Leaf | Gate |
-| --- | --- |
-| targets register | Update |
-| targets list/show | ReadOnly |
-| workers start/stop | Update |
-| workers list | ReadOnly |
-| inspect | ReadOnly |
-| findings submit | Update |
-| findings list/show | ReadOnly |
-| integrate/recover | Update |
-| status | ReadOnly |
-| skill (local builtin) | no service prerequisites |
-
-Update defaults off. Factory owns standard configuration/auth/permission commands. Handlers return
-values; unsuccessful integration throws CliError with the retained batch as result. Partial,
-conflicting and uncertain outcomes are failures across every output transport. Querying that
-batch is a successful read. There is no implicit grant, secret fallback or runtime data override.
-
-### Durable comment lane
-
-Immutable target identity includes profile/server/repository/program/SHA/language/compiler/base.
-The lane key is profile/server/repository/program. A unique target per lane prevents cross-build
-transfer. Independent actual PID/endpoint/project/path/SHA bindings identify each worker.
-Unique request/finding IDs and canonical content hashes provide idempotent durable submission.
-SQLite WAL/FULL and transactions persist acceptance and every state transition. A partial unique
-index prevents another active batch for a target, including unresolved/failed publication stages.
-In-memory per-lane tasks share an executing call within the elected Factory owner; different
-programs may publish concurrently. Existing acknowledged proposals are never silently dropped.
-
-Fresh exclusive checkout -> all before-value/baseline checks -> all comments applied and read back
--> save -> persisted check-in intent -> check-in with batch marker -> history + new independent
-reader + checkout-release proof -> published_verified. Conflicts retain both proposals and current
-values; fresh proposals explicitly reference the quarantined finding. Native DB merging is not
-performed. Multiple calls are a recoverable stage, not an atomic transaction.
-
-After persisted intent, any failure/kill leaves an uncertain lane. Recovery reads history/readback
-and never replays check-in. A live prior PID blocks recovery without TTL expiry; PID reuse fails
-conservatively. Pre-intent abandonment requires stopped identified writer, retained stage backup
-and verified checkout release. Cleanup never terminates every checkout or kills by port/basename.
-Profile invalidation must preserve unresolved journals rather than deleting AppData underneath work.
+The canonical boundary is server-enforced checkout/check-in denial, plus private authentication
+on publisher endpoints; reader memory never becomes the publication base.
 
 ### Verification and distribution
 
-Default CI executes only synthetic/offline boundaries; npm dependency acquisition is a separate
-setup step. Unit fault injection proves state semantics; actual process kill tests prove durable
-SQLite recovery. Real Ghidra write acceptance is a separate local-only disposable-fixture runner,
-not Factory's ReadOnly service proof and not CI. Report limits at the tested revision/environment.
+Default tests execute only synthetic/offline boundaries and are platform-agnostic: no test skips
+or changes its assertions by operating system. npm dependency acquisition is a separate setup step.
+Unit fault injection proves state semantics; actual process kill tests prove durable
+SQLite recovery. Real Ghidra write acceptance is a separate local-only disposable-fixture runner
+([Gherkin acceptance](ACCEPTANCE-AUTOMATION.md)), not CI. Report limits at the tested revision/environment.
 
 Core and MCP SDK use MIT; SQLite is provided by Node. Ghidra, JDK and GhidraMCP have their own retained license notices; the runtime manager delivers
 the pinned distributions. Ghidra debugger Python wheels are isolated from the SDK, with a host debugger. The official prepared IPC dependency is pinned to an immutable
 GitHub tarball URL with source/license/hash provenance; npm installs it automatically. The vendor
 copy remains an offline mirror, and IPC is not separately published by this consumer.
 Packing prepares Factory's manifest after compilation and includes skill/resources; installation
-never edits an agent's personal settings. The owner separately authorized registry publication and
-global-install verification on 2026-10-16 under `@eyeauras/insight-cli`; the command/application ID
-remains `insight-cli`. See [npm distribution](NPM-RELEASE.md).
+never edits an agent's personal settings. The package is published as `@eyeauras/insight-cli`;
+the command/application ID remains `insight-cli`. See [release CI](RELEASE-CI.md).
+
+## Legacy fixtures
+
+`src/prototype-cli.ts` (application `insight-ghidra`, publishing through `Coordinator.integrate`)
+is the earlier exclusive-checkout comment publisher. The scalar merge/refresh functions
+(`src/merge.ts`) are a separate legacy engine with their own regression tests. Both are kept only
+as regression fixtures; they are not the public API and not a pattern for native behavior.

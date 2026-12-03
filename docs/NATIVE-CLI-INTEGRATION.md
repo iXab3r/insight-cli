@@ -2,8 +2,8 @@
 
 The primary `Research` / `GhidraContexts` path uses real Ghidra Server checkouts and
 native Update/check-in. `scalarMerge`, `scalarRefresh`, detached candidates and the
-raw snapshot publisher are absent from this command path. The historical engine and
-[lifecycle prototype](NATIVE-CHECKOUT-LIFECYCLE.md) remain separate evidence.
+raw snapshot publisher are absent from this command path; see
+[native merge ownership](DESIGN.md#native-merge-ownership).
 
 ## Working context and authority
 
@@ -30,7 +30,8 @@ save, reopen, merge and refresh do not export another full program.
 
 ## Native refresh and publication
 
-`ghidra refresh` saves and stops the private worker, then a service-only native client
+`ghidra refresh` saves the private worker and closes its project (parking the worker when it
+can, otherwise stopping it), then a service-only native client
 opens that exact project and calls `DomainFile.merge(false, monitor)`. Ghidra owns
 resolver selection, object identity/dependency handling and merge semantics. A dirty
 Update advances the original checkout/base without publishing. A clean Update uses
@@ -58,8 +59,8 @@ repository history, and only that settles the outcome. The checkout is kept for 
 continue in, or released and its project deleted through `ProjectManager.deleteProject`.
 Release/drop receipts make cleanup independently recoverable.
 
-A checkout that Ghidra reports unmodified is released and dropped without creating a new
-repository version. A conflict or unknown publication
+A merge with nothing to publish (Ghidra reports the checkout unmodified) creates no repository
+version; the context keeps its checkout, and `merge --close` releases and drops it instead. A conflict or unknown publication
 never authorizes project deletion. The service never retries check-in from an unknown
 result: it reconciles the request journal and repository history. An interrupted
 Update needs its native completion journal plus the matching checkout identity and base;
@@ -94,30 +95,19 @@ unsupported for native contexts. Memory layout/language operations remain subjec
 to Ghidra's exclusive-access rules.
 
 Closing an unchanged context releases its checkout, and [`ghidra gc`](GHIDRA-STORAGE-COLLECTION.md)
-collects redundant copies. Existing-profile migration and `ec2-native` data are excluded
-from this acceptance. Empty diagnostic
+collects redundant copies. Empty diagnostic
 containers, journals and server history remain; deleting the successful private native
 project does not delete the shared analysis.
 
 ## Verification boundary
 
-`scripts/proof-native-cli.mjs --ack-disposable` executes the actual primary command
-definition and default native backend. `--installed --faults` packs/installs the same
-CLI in an isolated directory and runs independent client processes through Factory
-IPC. The wrapper supplies only disposable profile/secret-store locations; it does not
-inject a backend or replace merge operations.
-
-The [integration report](verification/native-cli-integration.json) identifies the original
-isolated-package source/package hashes, native outputs and limits. The subsequent
-[global delivery report](verification/native-global-cli-delivery.json) records local 0.5.9,
-the real global entrypoint with disposable environment/profile, complete installed/archive
-identity and its own new native execution. These are separate evidence revisions.
-Cases include independent agent
+Native behavior is exercised by the `@native @facade` Gherkin scenario and the Ghidra Server
+business workflows (see [Gherkin acceptance](ACCEPTANCE-AUTOMATION.md)): independent agent
 edits to functions/types, type creation/deletion, worker and owner restart, dirty/clean
 Update, check-in/readback/drop, repeated publication, native conflict preservation and
-owner loss after native check-in without replay. The raw-binary fixture checks that
-its functions are inside initialized memory. Earlier malformed fixture and environment
-failures remain diagnostics, not acceptance.
+owner loss after native check-in without replay. They run the installed CLI through Factory
+IPC with disposable profile/secret-store locations; nothing injects a backend or replaces
+merge operations.
 
 The packaged headless adapter uses the same pinned upstream entry/display seams and
 separately documented memory-comment compatibility correction as the prototype.

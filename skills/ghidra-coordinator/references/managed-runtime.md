@@ -135,8 +135,7 @@ bottles with native components (macOS 14+, ARM64 or x64); no installed Homebrew 
 and Windows x64 use the official Ghidra zip and Temurin archive. The installed `runtime/tool-catalog.json` pins mirror assets; repository
 `scripts/tool-distributions/` recipes retain upstream provenance. Published tool releases include
 original licenses/notices and required source/build companions, independent of CLI releases.
-Unsupported platforms fail explicitly and may use compatible external profile paths. Native
-acceptance for this delivery is macOS ARM64; catalog availability is not Windows/Linux native proof.
+Unsupported platforms fail explicitly and may use compatible external profile paths.
 
 The host provides Node/npm, OS frameworks, display/keychain access and debugger authorization.
 On macOS 15+ ARM64 the managed debugger below supplies private LLDB/Python; Apple developer

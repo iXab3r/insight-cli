@@ -69,7 +69,7 @@ test('module consumption pins all files, ignores caller directory after install,
  await assert.rejects(service.install(directory,inspected.sha256));await chmod(join(managed.root,'data','owned'),0o600);await writeFile(join(managed.root,'data','owned'),'modified installed');await assert.rejects(managedExtensions(service.directory));
  await service.enable('OwnedModule',false);assert.deepEqual(await managedExtensions(service.directory),[]);await assert.rejects(service.enable('OwnedModule',true));
  await writeFile(join(directory,'extension.properties'),'name=OwnedModule\nversion=12.0\n');await assert.rejects(inspectExtension(directory));
- if(process.platform!=='win32'){await writeFile(join(directory,'extension.properties'),'name=OwnedModule\nversion=12.1.2\n');await symlink(join(root,'outside'),join(directory,'data','link'));await assert.rejects(inspectExtension(directory));}
+ await writeFile(join(directory,'extension.properties'),'name=OwnedModule\nversion=12.1.2\n');await mkdir(join(root,'outside'));await symlink(join(root,'outside'),join(directory,'data','link'),'junction');await assert.rejects(inspectExtension(directory));
  assert.equal(extensionState(service.directory).modules[0]!.enabled,false);
 });
 

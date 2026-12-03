@@ -52,17 +52,8 @@ Keep unrelated profiles outside the write scope and pass the assigned `--profile
 Do not grant broad external network access merely to reach a local socket.
 
 An inaccessible profile means readiness is unknown. Inspect access failures; stopping a shared
-owner does not grant access to it. Existing restricted-host evaluation has not established a
-complete facade workflow yet; a successful metadata call or filesystem grant alone is insufficient.
-
-## Behavioral acceptance
-
-Give a fresh agent an input and business question without commands/tool names. Verify startup
-metadata, implicit skill selection, intended public-tool use, correct findings, saved ordinary
-project files and cleanup. Ghidra edits additionally require merge and independent readback.
-Repeat cold-runtime and prepared-runtime cases; retain failures and distinguish an external-tool
-fallback from acceptance of the intended adapter. Package/skill existence is structural evidence,
-not proof that a model completed research.
+owner does not grant access to it. A successful metadata call or filesystem grant alone does not
+show that research commands will work.
 
 The project bundle is a symlink. A plain `find` does not follow it and can misleadingly
 show no files. Use the host skill inventory, a named `.../<skill>/SKILL.md` path, or

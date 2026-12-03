@@ -1,22 +1,15 @@
-# Shared tool runtime: contract and delivery plan
+# Shared tool runtime
 
-Status: implemented and native-accepted on macOS ARM64 (2026-10-17). All TR-01–TR-10
-items are delivered. [Acceptance procedure/results](TOOL-RUNTIME-ACCEPTANCE.md) and the
-[receipt](verification/tool-runtime.json) record the exact
-packed/global-installed build and Gherkin result; [distribution acceptance](verification/tool-distributions.json)
-records four immutable mirror releases, 70 assets and independent readback. The previous
-[Ghidra runtime](MANAGED-GHIDRA-RUNTIME.md) remains historical evidence. Npm registry publication
-is separate from this implementation/acceptance. [Adding tools](ADDING-TOOLS.md) describes the
-minimal adapter and release recipe workflow.
+This is the contract of CORE, the internal runtime shared by every managed tool. Use
+[adding tools](ADDING-TOOLS.md) for the adapter and release recipe workflow.
 
-## Ownership and first consumers
+## Ownership
 
 CORE means an internal `tool-runtime` module in the existing insight-cli npm workspace.
 Factory continues to own command parsing, output, profiles, secrets, permissions and the
 CLI/IPC owner. No second daemon, public SDK, plugin loader, generator or Factory fork is needed.
-Extract mechanisms from the current Ghidra implementation and validate them against two
-consumers: Ghidra (multiple persistent processes and server) and ILSpy (one-shot CLI).
-Adding the remaining tools from the candidate list is outside this first slice.
+Ghidra (several persistent processes and a server) and ILSpy (a one-shot CLI) are the reference
+consumers; every other tool uses the same mechanisms.
 
 | Common runtime owns | Tool adapter owns |
 | --- | --- |
@@ -153,38 +146,13 @@ remain reported prerequisites where redistribution/automatic installation is una
 - Retain runtime version, installation/process identity and timings for diagnosis. This does not add
   an evidence database, automatic research capture, a new finding format or an OS security sandbox.
 
-## Ordered work and acceptance
-
-[Delivery epic #6](https://github.com/iXab3r/insight-cli/issues/6) is the execution tracker. Each item is a native GitHub sub-issue with
-dependencies and concrete acceptance. Implement one item at a time; the next starts after the
-previous item's affected checks pass. Documentation of a contract does not close an implementation
-item. Each implementation PR references its issue and records exact tested source/artifact identity.
-
-| Order | Item | Deliverable and acceptance |
-| --- | --- | --- |
-| [TR-01](https://github.com/iXab3r/insight-cli/issues/7) | CORE definitions and shared lifecycle registration | Typed component/tool/installation/process contracts, adapter hooks, Factory command registration and common error/result rules. Ghidra and one-shot fixtures demonstrate the same authoring surface; no custom CLI renderer or host. |
-| [TR-02](https://github.com/iXab3r/insight-cli/issues/8) | Mirrored tool release workflow | Reviewed recipes, provenance/licenses/source companions, draft/upload/readback/publish/recovery, immutable release verification and non-latest tags. Mirror exact Ghidra/JDK/macOS components and ILSpy/runtime inputs; a fresh download matches pinned digests. |
-| [TR-03](https://github.com/iXab3r/insight-cli/issues/9) | Shared download/cache/archive helpers | Extract current verified acquisition and local archive handling; remove Ghidra-specific registry authorization from common code. Offline, corrupt/truncated archive, traversal/link/size bounds, cancellation and concurrent clients pass offline checks. Normal runtime acquisition uses only our pinned releases. |
-| [TR-04](https://github.com/iXab3r/insight-cli/issues/10) | Shared installation/dependency/selection lifecycle | Staging, probes, activation, external paths and safe uninstall with installation-use reservations. Concurrent install/uninstall/launch, interrupted activation, missing dependency and external-file retention pass; previous working selection survives failure. |
-| [TR-05](https://github.com/iXab3r/insight-cli/issues/11) | One-shot execution helper | argv/env/cwd, bounded output, timing, exit codes, timeout/cancellation and tracked execution. Tests use real disposable child processes; secrets are excluded from output and detached descendants have defined behavior. |
-| [TR-06](https://github.com/iXab3r/insight-cli/issues/12) | Persistent process supervision | Durable inventory, readiness/identity hooks, scoped stop/kill, owner-crash reconciliation and process-tree policy. Exercise startup crash windows, PID reuse, unresponsive tool, foreign process refusal and multi-client ordering on supported OSes. |
-| [TR-07](https://github.com/iXab3r/insight-cli/issues/13) | Migrate Ghidra delivery | Route existing lifecycle commands through CORE and mirrored catalog. Preserve managed/external selection, caches where valid, repositories, sessions and pending work. Installed CLI completes real headless import/decompile with upstream acquisition blocked. |
-| [TR-08](https://github.com/iXab3r/insight-cli/issues/14) | Migrate Ghidra server/context/debugger processes | Use shared supervision for all owned Ghidra roles while retaining tool-aware save, authentication and recovery. Real concurrent contexts/server/GUI, stop/kill, failed readiness and owner/backend crashes preserve acknowledged changes and unknown publication guards. |
-| [TR-09](https://github.com/iXab3r/insight-cli/issues/15) | ILSpy first additional tool | Deliver pinned ILSpy and runtime, lifecycle commands and focused decompile/IL/type/resource operations through the public CLI/API. Real fixture assembly, external executable, offline reuse, parallel CLI callers and saved ordinary output work without a global dotnet installation. Compare authoring code against Ghidra and remove duplicated mechanisms. |
-| [TR-10](https://github.com/iXab3r/insight-cli/issues/16) | Combined global-install gate and author guide | Exact packed/global-installed build: real EXE plus .NET assembly, several CLI clients, process inventory/stop/kill, failures, offline/local/external delivery and uninstall preserving research. Add the minimal new-tool recipe/hooks guide and timings. Keep portable CI and macOS native evidence distinct; unsupported Windows/Linux capabilities remain explicit. |
-
-TR-01 through TR-10 execute in listed order. TR-02 gathers both consumer inventories before CORE
-is expanded for them; it does not require the research API to exist yet. The TR-09 command
-contract below was fixed before its implementation.
-The first completed slice ends after TR-10; additional candidate tools receive separate tasks.
-
 ## Sources
 
 - [GitHub release limits](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases).
 - [Immutable releases and draft-first publication](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases).
 - [Ghidra distribution notices](https://github.com/NationalSecurityAgency/ghidra/blob/master/NOTICE).
 
-## ILSpy command contract (TR-09)
+## ILSpy command contract
 
 ILSpy consumes the same immutable targets as Ghidra. It does not create a Ghidra context,
 require a session or merge a decompilation. Supply exactly one file or `--target ID`.
@@ -268,13 +236,10 @@ native ProcMon mutex serializes its upstream singleton across profiles and
 refuses existing native instances before launching a collector. Native tests
 cover borrowed-subject preservation and exclusion separately from the earlier
 five lifetime cases. File-version probes use a minimal .NET property reader,
-with no PowerShell module autoload. The [seven native cases](verification/toolbox-windows-job.json)
-passed completion, timeout, launcher/owner loss, overflow, singleton exclusion and
-borrowed-subject birth mismatch.
+with no PowerShell module autoload. Native cases cover completion, timeout, launcher/owner
+loss, overflow, singleton exclusion and borrowed-subject birth mismatch.
 
-ProcMon's [private HKCU proof](verification/toolbox-procmon-isolation.json) and
-[public CLI Gherkin proof](verification/toolbox-procmon.json) passed on Windows x64.
-Its first-party native shim redirects HKCU to an application hive under the owned
+ProcMon runs on Windows x64. Its first-party native shim redirects HKCU to an application hive under the owned
 run directory before the new collector's entry point. Pinned MIT Detours source,
 license, reproducible native DLL and provenance are packaged; consumers need no compiler.
 A temporary process-owned NT directory alias supports Unicode profile paths without

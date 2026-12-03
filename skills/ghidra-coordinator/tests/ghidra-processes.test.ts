@@ -8,9 +8,8 @@ import type {ProcessRecord} from '../src/tool-runtime/supervisor.js';
 import {verifyGhidraProcess} from '../src/ghidra-processes.js';
 
 test('authenticated debugger ownership accepts the profile alias and rejects replaced child links',async t=>{
- if(process.platform==='win32'){t.skip('Directory-link privileges are not a Windows unit prerequisite');return;}
  const temporary=await mkdtemp(join(tmpdir(),'debugger-owner-alias-'));t.after(()=>rm(temporary,{recursive:true,force:true}));
- const actual=join(await realpath(temporary),'actual'),alias=join(temporary,'alias');await mkdir(actual);await symlink(actual,alias,'dir');
+ const actual=join(await realpath(temporary),'actual'),alias=join(temporary,'alias');await mkdir(actual);await symlink(actual,alias,'junction');
  const suffix='workspace/ghidra-native/context/fixture',root=join(actual,suffix),rawRoot=join(alias,suffix);await mkdir(root,{recursive:true});
  const receipt=join(root,'debugger.json');await writeFile(join(root,'process.json'),JSON.stringify({root,pid:300,tokenSecret:'fixture-secret'}));await writeFile(receipt,JSON.stringify({id:'fixture-debugger',root,ownerToken:'fixture-secret',guiPid:300,supervisorPid:400,childPid:500,identityPort:1234}));
  let reads=0;
@@ -19,5 +18,5 @@ test('authenticated debugger ownership accepts the profile alias and rejects rep
  assert.equal(await verifyGhidraProcess(record,c),true);
  assert.equal(await verifyGhidraProcess({...record,metadata:{debuggerReceipt:join(rawRoot,'debugger.json'),contextRoot:rawRoot}},c),true);assert.equal(reads,2);
  assert.equal(await verifyGhidraProcess({...record,pid:501},c),false);
- await symlink(root,join(actual,'redirect'),'dir');assert.equal(await verifyGhidraProcess({...record,metadata:{debuggerReceipt:join(alias,'redirect/debugger.json'),contextRoot:root}},c),false);assert.equal(reads,3,'A replaced child path must reject before authenticated I/O');
+ await symlink(root,join(actual,'redirect'),'junction');assert.equal(await verifyGhidraProcess({...record,metadata:{debuggerReceipt:join(alias,'redirect/debugger.json'),contextRoot:root}},c),false);assert.equal(reads,3,'A replaced child path must reject before authenticated I/O');
 });

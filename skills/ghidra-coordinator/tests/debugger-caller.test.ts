@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,writeFile,readFile,symlink,rm,realpath} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,readFile,symlink,rm,realpath} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {randomUUID} from 'node:crypto';
@@ -34,7 +34,7 @@ test('caller wait accepts only verified receipt bytes and leaves native executio
 });
 test('caller goals reject redirected or oversized files before reading native state',async()=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'insight-caller-'))),other=join(root,'other.json');
- try{await writeFile(other,JSON.stringify(goal()));if(process.platform!=='win32'){await symlink(other,join(root,'caller-goal.json'));await assert.rejects(readCallerGoal(root),/owned regular file/);await rm(join(root,'caller-goal.json'));}
+ try{await writeFile(other,JSON.stringify(goal()));await mkdir(join(root,'redirected'));await symlink(join(root,'redirected'),join(root,'caller-goal.json'),'junction');await assert.rejects(readCallerGoal(root),/owned regular file/);await rm(join(root,'caller-goal.json'));
   await writeFile(join(root,'caller-goal.json'),' '.repeat(16385));await assert.rejects(readCallerGoal(root),/owned regular file/);
  }finally{await rm(root,{recursive:true,force:true});}
 });

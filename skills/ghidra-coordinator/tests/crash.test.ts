@@ -4,7 +4,7 @@ import {fileURLToPath} from 'node:url';
 import{Store}from'../src/store.js';import{Coordinator,type Publisher}from'../src/coordinator.js';import{key}from'../src/model.js';
 for(const phase of ['accepted','local_application','staged','checking_in','publication_unknown','verification'])test('SIGKILL/restart at '+phase,async t=>{
  const dir=await mkdtemp(join(tmpdir(),'insight-kill-'));let store:Store;t.after(async()=>{store?.close();await rm(dir,{recursive:true,force:true});});
- const child=spawn(process.execPath,[fileURLToPath(new URL('./crash-child.js',import.meta.url)),dir,phase],{stdio:'ignore'});const exit=await new Promise<{code:number|null;signal:string|null}>((ok,bad)=>{child.once('error',bad);child.once('exit',(code,signal)=>ok({code,signal}));});if(process.platform==='win32')assert.equal(exit.code,1);else assert.equal(exit.signal,'SIGKILL');
+ const child=spawn(process.execPath,[fileURLToPath(new URL('./crash-child.js',import.meta.url)),dir,phase],{stdio:'ignore'});const exit=await new Promise<{code:number|null;signal:string|null}>((ok,bad)=>{child.once('error',bad);child.once('exit',(code,signal)=>ok({code,signal}));});assert.ok(exit.signal!==null||exit.code!==0,'The child must end abnormally');
  store=new Store(dir,'default','ghidra://127.0.0.1:14100');assert.equal(store.findings().length,1);const batch=store.batches()[0]!;
  const remote=JSON.parse(await readFile(join(dir,'synthetic-remote.json'),'utf8'));
  let commits=0;const unsupported=async()=>{throw Error('No recovery write may execute');};

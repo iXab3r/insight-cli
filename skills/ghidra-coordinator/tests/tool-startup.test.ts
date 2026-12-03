@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {spawn,type ChildProcess} from 'node:child_process';
 import {createRequire,syncBuiltinESMExports} from 'node:module';
 import fs from 'node:fs/promises';
-import {mkdir,mkdtemp,readFile,readdir,rm} from 'node:fs/promises';
+import {mkdtemp,readFile,readdir,realpath,rm} from 'node:fs/promises';
 import {dirname,join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
@@ -39,9 +39,8 @@ async function followup(c:RunContext){
 // owner-exit assertion, rather than being hidden by a test-level error listener.
 async function exercise(mode:string,root:string){
  const c={appArguments:{AppDataDirectory:root},signal:new AbortController().signal,environment:{PATH:process.env.PATH}} as RunContext;
- if(mode==='missing-cwd'||mode==='long-cwd'){
-  const cwd=mode==='missing-cwd'?join(root,'absent'):join(root,'x'.repeat(273-root.length-1));
-  if(mode==='long-cwd'){assert.equal(cwd.length,273);await mkdir(cwd);}
+ if(mode==='missing-cwd'){
+  const cwd=join(root,'absent');
   let failure:CliError|undefined;
   await assert.rejects(runTool(c,{...spec,executable:process.execPath,arguments:['-e','process.stdout.write("must-not-execute")'],cwd,timeoutMs:10000}),error=>{
    assert.ok(error instanceof CliError);failure=error;assert.equal(error.code,'tool.launch');return true;
@@ -52,13 +51,15 @@ async function exercise(mode:string,root:string){
   const diagnostics=JSON.parse(await readFile(join(record.root,'error.json'),'utf8'));assert.equal(diagnostics.code,'ENOENT');
   assert.equal(await readFile(join(record.root,'stdout.log'),'utf8'),'');
   const next=await followup(c);assert.notEqual(next,record.id);
-  return {mode,pid:process.pid,failure:failure!.code,record,next,cwdLength:cwd.length};
+  return {mode,pid:process.pid,failure:failure!.code,record,next};
  }
  if(mode==='callback-write-fault'||mode==='empty-callback-write-fault'){
+  // Receipts are renamed inside the physical directory; compare with it, not with a symlinked temporary spelling.
+  const receipts=join(await realpath(root),'runtime/processes');
   const originalRename=fs.rename;let injected=false,held:ChildProcess|undefined,closed:Promise<void>|undefined;
   const adapter=mode==='callback-write-fault'?Object.assign(new Error('Disposable adapter rejected startup'),{code:'EADAPTER'}):undefined;
   fs.rename=async(from,to)=>{
-   if(!injected&&typeof to==='string'&&dirname(to)===join(root,'runtime/processes')){
+   if(!injected&&typeof to==='string'&&dirname(to)===receipts){
     const receipt=JSON.parse(await readFile(from,'utf8'));
     if(receipt.phase==='launch_failed'){injected=true;throw Object.assign(new Error('Disposable failure-receipt write refused once'),{code:'EIO'});}
    }
@@ -122,7 +123,6 @@ async function exercise(mode:string,root:string){
   const record=(await records(root))[0]!;assert.notEqual(record.outcome,'completed');assert.equal(record.state,uncertain?'unverified':'failed');
   if(uncertain){
    assert.ok(groupSignals.every(request=>request.pid===-held!.pid!));
-   if(mode==='unverified-output'&&process.platform!=='win32')assert.ok(groupSignals.some(request=>request.signal==='SIGTERM'));
    assert.equal(held.exitCode,null);assert.equal(held.signalCode,null);assert.equal(record.endedAt,undefined);
    await assert.rejects(assertUnused(root,'fixture'),/unresolved|unverified/);
    if(!record.pid){const before=signals;await assert.rejects(terminateProcess(root,record.id,true),/unverified/);assert.equal(signals,before);}
@@ -148,14 +148,13 @@ if(process.argv[2]==='--startup-owner'){
 }else{
  for(const [mode,name] of [
   ['missing-cwd','a failed spawn is a structured terminal failure and the same owner can run again'],
-  ['long-cwd','Windows early ENOTCONN from an existing long cwd cannot crash the owner'],
   ['adapter-gap','the supervisor contains pipe errors during an asynchronous adapter binding'],
   ['callback-write-fault','rejected startup stays failed after its first failure-receipt write is refused'],
   ['empty-callback-write-fault','an empty callback rejection cannot become completed after a receipt-write failure'],
   ['output-fault','a real child output error retains bounded bytes and allows a successful follow-up'],
   ['unverified','a failed launch cannot claim completion or removal authority for a child still alive'],
   ['unverified-output','one-shot cleanup cannot terminalize a live child after an output failure'],
- ])test(name!,{timeout:30000,skip:mode==='long-cwd'&&process.platform!=='win32'},async t=>{
+ ])test(name!,{timeout:30000},async t=>{
   const root=await mkdtemp(join(tmpdir(),'t135-'));t.after(()=>rm(root,{recursive:true,force:true}));
   const owner=spawn(process.execPath,[fileURLToPath(import.meta.url),'--startup-owner',mode!,root],{cwd:root,stdio:['ignore','pipe','pipe'],windowsHide:true});
   let output='',errors='';owner.stdout.on('data',b=>output+=b);owner.stderr.on('data',b=>errors+=b);

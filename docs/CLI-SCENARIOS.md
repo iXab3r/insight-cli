@@ -4,26 +4,17 @@ For CLI self-diagnosis, use `audit list --failures`, `audit show <operationId>` 
 `audit export --output new-audit.json`. The [activity audit](ACTIVITY-AUDIT.md) explains
 GC actions, request/trace correlation, retention, privacy and explicit coverage gaps.
 
-The [business acceptance hierarchy](BUSINESS-SCENARIOS.md) fixes 25 agent-outcome
-scenarios, including several CLIs on the same EXE and required prepared-base acceleration
-with three Ghidra workers. Its executable Gherkin workflows and frozen benchmark are described in
-[business acceptance](BUSINESS-ACCEPTANCE.md);
-the command examples below and historical technical evidence retain their own scope.
+The [business acceptance hierarchy](BUSINESS-SCENARIOS.md) defines agent-outcome scenarios,
+including several CLIs on the same EXE; its executable Gherkin workflows are described in
+[business acceptance](BUSINESS-ACCEPTANCE.md).
 
-[Interrupted first-import recovery](INITIAL-IMPORT-RECOVERY.md) uses the existing scoped open
-or original request ID. Private analysis receipts and verified staging preserve the same
-profile/session/target without replaying a canonical check-in.
+Interrupted first-import recovery uses the existing scoped open or original request ID. Private
+analysis receipts and verified staging preserve the same profile/session/target without replaying
+a canonical check-in; see the [recovery reference](../skills/ghidra-coordinator/references/recovery.md).
 
-For an observed installed-CLI investigation on a production EXE, see the
-[7-Zip walkthrough](AGENT-CLI-WALKTHROUGH.md), including the initial-import timeout fix and
-nonzero unresolved-open retry behavior. The examples below remain illustrative.
-
-These are the intended `insight-cli` commands and illustrative responses agreed during product
-design. The public research/edit and merge/refresh contracts have implementation checkpoints;
-combined current-build acceptance passed; see [the full report](verification/full-facade-current.json)
-and [reproduction gate](FINAL-ACCEPTANCE.md). The scenarios specify
-observable behavior; exact schemas and remaining edge cases are tracked in [the plan](PLAN.md).
-The [design](DESIGN.md#agreed-product-model) owns the model. Factory supplies the same command
+These are `insight-cli` commands with illustrative responses. They specify observable behavior;
+exact output comes from the command's generated help and JSON. The
+[design](DESIGN.md#product-model) owns the model. Factory supplies the same command
 tree for CLI help, human/JSON output and API execution; no separate product RPC methods are invented.
 
 ## Fast first import and observable progress
@@ -65,8 +56,7 @@ one input. Input-opening calls may derive target identity from the supplied path
 results echo both identifiers. Counts describe the selected context. Missing selectors fail
 with a nonzero exit status rather than guessing an active input.
 
-The original complete delivery selected explicit merge/refresh. Subsequent P3 adds opt-in
-per-context synchronization; manual remains the default. See [extensions and sync](../skills/ghidra-coordinator/references/extensions-and-sync.md).
+Merge and refresh are explicit. Opt-in per-context synchronization exists; manual remains the default. See [extensions and sync](../skills/ghidra-coordinator/references/extensions-and-sync.md).
 Target source bytes are immutable; publishing analysis does not patch the EXE.
 
 ## Research one input
@@ -402,9 +392,7 @@ stateless cursor. A paged scan matches an unpaged scan without missing tail/over
 Adjacent executable initialized blocks admit a crossing decode; gaps and ineligible memory do
 not. Candidate/byte/result/deadline stops preserve the first unchecked start. Scope/selector
 conflicts fail before dispatch; a restored process invalidates the old cursor. Saved snapshot,
-generation and request journal remain unchanged during research reads. The disposable generated
-PE proof is `scripts/proof-code-references.mjs`; its matched script/API workload uses identical
-scanner code and inputs and reports wall time separately from native scan time.
+generation and request journal remain unchanged during research reads.
 
 ### Sparse interior-address inspection
 
@@ -416,7 +404,7 @@ returns the selected entry and `resolution.kind=preceding-entry-candidate`, dist
 `recordedBodyContainsAddress=false`. That is navigation evidence, not established membership.
 The same guarded call can resolve 20 addresses with mixed policy misses. Shared entries are
 read once; original result rows still consume the shared text budget. See the
-[sparse entry contract](SPARSE-FUNCTION-ENTRIES.md).
+[sparse-navigation reference](../skills/ghidra-coordinator/references/sparse-navigation.md).
 
 ### Raw literal discovery in a sparse database
 
@@ -427,8 +415,7 @@ odd-address UTF-16. Adjacent initialized blocks admit crossing hits; holes/unini
 do not. Missing/invalid context preserves hits. Page byte/candidate/result/deadline stops keep
 the first unchecked pair in a stateless cursor. Old views fail before dispatch; changed views,
 lost replies and malformed facts fail without replay. CLI/RPC share ReadOnly behavior and do
-not change saved context or request journal. [Contract](SPARSE-STRING-ANCHORS.md) and
-`scripts/proof-string-anchors.mjs` define recovery and the matched persistent before/after proof.
+not change saved context or request journal. See the [sparse-navigation reference](../skills/ghidra-coordinator/references/sparse-navigation.md).
 
 ### Inspect current PE runtime regions in a sparse program
 
@@ -441,4 +428,18 @@ insight-cli ghidra functions inspect --session S --target T --functions 18010000
 The whole current mapped PE32+/AMD64 Exception Directory is validated before any runtime entry
 is accepted. DB conflicts/missing entries retain evidence; unavailable/incomplete/malformed
 metadata prevents automatic selection. Runtime regions do not prove semantic whole-function
-bounds or instruction starts; leaves can have no record. See [contract](SPARSE-FUNCTION-BOUNDARIES.md).
+bounds or instruction starts; leaves can have no record. See the [sparse-navigation reference](../skills/ghidra-coordinator/references/sparse-navigation.md).
+
+## Share a reconstruction between agents
+
+Two agents reconstruct functions of one binary through `insight-cli work`. Observable outcomes:
+
+- `work next` gives each worker a nonoverlapping leased slice; a stale or expired lease fails
+  instead of overwriting another worker's result.
+- The author of a package cannot review it; `next --kind review` assigns it to another worker.
+- A lost reply retried with the same request ID and identical input returns the saved receipt;
+  changed input under that ID fails.
+- A package with declared unknowns stays `partial` after approval; `work certify` refuses strict
+  1:1 acceptance.
+
+Commands and input formats: [work tracking reference](../skills/ghidra-coordinator/references/work-tracking.md).

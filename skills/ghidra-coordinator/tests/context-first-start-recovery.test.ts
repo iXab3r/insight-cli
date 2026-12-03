@@ -62,7 +62,7 @@ test('a root link or malformed ready receipt cannot hide a first-start worker',a
   await writeFile(path,JSON.stringify(binding));const ready=join(f.checkout.root,'..','current.json');
   for(const bytes of ['{','{}']){await writeFile(ready,bytes);await assert.rejects(backend.open(f.scope));assert.equal(await readFile(path,'utf8'),JSON.stringify(binding));}
   await unlink(ready);const foreign=join(f.root,'foreign');await mkdir(foreign);
-  await symlink(foreign,join(f.checkout.root,'..','linked'),process.platform==='win32'?'junction':'dir');
+  await symlink(foreign,join(f.checkout.root,'..','linked'),'junction');
   await assert.rejects(backend.closed(f.scope),/root moved/);assert.equal(f.calls.length,0);assert.deepEqual(f.deleted,[]);
 });
 

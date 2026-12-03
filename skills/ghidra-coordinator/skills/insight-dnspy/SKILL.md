@@ -5,12 +5,8 @@ description: Debug a managed Windows EXE at an IL breakpoint and read primitive 
 
 # Insight dnSpyEx 0.8.2
 
-If local help/status reports AppData or IPC access denied, retry that **read-only probe**
-with the agent host's normal permission escalation, then use that route for later authorized
-CLI calls too. An explicit **no command was sent** denial is known undispatched and can be
-retried through that route. Keep HOME, profile and owner state; see
-[host execution permissions](references/agent-execution.md). A lost mutation reply needs
-request/status recovery, never blind retry.
+AppData/IPC access denied: follow [host execution permissions](references/agent-execution.md).
+A lost mutation reply needs request/status recovery, never a blind retry.
 
 Keep the project's RE and evidence format. Debugging executes the supplied application
 in a new owned process; its ordinary file/network side effects still apply. Use only

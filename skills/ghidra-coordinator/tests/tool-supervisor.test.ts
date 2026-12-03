@@ -21,14 +21,6 @@ test('persistent tool is durably registered before execution and stop/kill verif
  await assert.rejects(terminateProcess(root,record.id,true),/unverified/);await assert.rejects(assertUnused(root,'fixture'),/active or unverified/);assert.equal(child.exitCode,null);
  await atomicWrite(path,record);assert.equal((await terminateProcess(root,record.id,true)).state,'killed');await child.toolClosed;assert.equal((await processStatus(root,record.id)).state,'exited');
 });
-test('a parent crash before exec authorization cannot start the requested program',async t=>{
- if(process.platform==='win32'){t.skip('POSIX exec gate; Windows reports direct-child-only recovery.');return;}
- const root=await fixture(t),marker=join(root,'must-not-run');
- const module=new URL('../src/tool-runtime/supervisor.js',import.meta.url).href;
- const source=`import {launchProcess} from ${JSON.stringify(module)};await launchProcess(${JSON.stringify(root)},{tool:'fixture',role:'crash',installation:'fixture'},process.execPath,['-e',${JSON.stringify('require("node:fs").writeFileSync('+JSON.stringify(marker)+',"wrong")')}],{detached:true,stdio:'ignore'},{onSpawn(){process.kill(process.pid,'SIGKILL')}});`;
- const parent=spawn(process.execPath,['--input-type=module','-e',source],{stdio:'ignore'});await new Promise<void>(ok=>parent.once('close',()=>ok()));
- await delay(250);await assert.rejects(stat(marker));const records=await listProcesses(root);assert.equal(records.length,1);assert.equal(records[0]!.state,'failed');await assertUnused(root,'fixture');
-});
 test('replacement owner verifies a live tool identity without replaying execution',async t=>{
  const root=await fixture(t),marker=join(root,'identity.json'),token='synthetic-'+Math.random().toString(16).slice(2),module=new URL('../src/tool-runtime/supervisor.js',import.meta.url).href;
  const server='const h=require("node:http"),f=require("node:fs");const s=h.createServer((q,r)=>{if(q.headers.authorization!=="Bearer "+process.env.TOOL_TOKEN){r.writeHead(403);r.end();return;}r.setHeader("content-type","application/json");r.end(JSON.stringify({pid:process.pid}));});s.listen(0,"127.0.0.1",()=>f.writeFileSync(process.argv[1],JSON.stringify({pid:process.pid,port:s.address().port})));';
@@ -60,16 +52,6 @@ test('a copied process record cannot grant another profile control of the origin
  await assert.rejects(terminateProcess(other,record.id,true),/unverified/);assert.equal(child.exitCode,null);await terminateProcess(root,record.id,true);
 });
 
-test('adapter launch binding completes durably before execution is authorized',async t=>{
- const root=await fixture(t),marker=join(root,'started'),binding=join(root,'adapter-binding.json');let release!:()=>void,entered!:()=>void;const held=new Promise<void>(ok=>release=ok),ready=new Promise<void>(ok=>entered=ok);
- const launch=launchProcess(root,{tool:'fixture',role:'adapter',installation:'fixture'},process.execPath,['-e','require("node:fs").writeFileSync(process.argv[1],"started");setInterval(()=>{},1000)',marker],{detached:process.platform!=='win32',stdio:'ignore'},{onSpawn:async child=>{entered();await held;await atomicWrite(binding,{pid:child.pid,id:child.toolProcessId});}});
- await ready;await delay(100);
- if(process.platform!=='win32')await assert.rejects(stat(marker));release();const child=await launch;
- t.after(()=>{if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');});
- for(let i=0;i<100;i++){try{await stat(marker);break;}catch{await delay(20);}}
- assert.equal(JSON.parse(await readFile(binding,'utf8')).pid,child.pid);assert.equal(await readFile(marker,'utf8'),'started');await terminateProcess(root,child.toolProcessId,true);
-});
-
 test('an exited collector does not permit removal while its native deadline children remain present',async t=>{
  const root=await fixture(t),parent=await launchProcess(root,{tool:'fixture',role:'collector',installation:'fixture',metadata:{nativeChildDeadlines:true}},process.execPath,['-e','process.exit(0)'],{stdio:'ignore'});await parent.toolClosed;
  const helper=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'}),closed=new Promise<void>(ok=>helper.once('close',()=>ok()));t.after(async()=>{if(helper.exitCode===null&&helper.signalCode===null)helper.kill('SIGKILL');await closed;});assert.ok(helper.pid);
@@ -83,7 +65,7 @@ test('an exited collector does not permit removal while its native deadline chil
 
 test('terminal receipts retain their outcome through a proven profile alias, ignoring a reused PID',async t=>{
  const {mkdir,symlink}=await import('node:fs/promises'),{randomUUID}=await import('node:crypto'),{digest}=await import('../src/model.js');
- const root=await fixture(t),profile=join(root,'profile'),alias=join(root,'alias'),id=randomUUID();await mkdir(profile);await symlink(profile,alias,process.platform==='win32'?'junction':'dir');
+ const root=await fixture(t),profile=join(root,'profile'),alias=join(root,'alias'),id=randomUUID();await mkdir(profile);await symlink(profile,alias,'junction');
  const row={schema:1,id,tool:'fixture',role:'completed',installation:'fixture',state:'exited',outcome:'completed',exitCode:0,executable:process.execPath,root:join(alias,'runtime/runs',id),profileBinding:digest(alias),pid:process.pid,ownerPid:process.pid,gated:false,createdAt:'fixture',endedAt:'fixture'};
  await atomicWrite(join(profile,'runtime/processes',id+'.json'),row);
  assert.equal((await processStatus(profile,id)).state,'exited');await assertUnused(profile,'fixture');

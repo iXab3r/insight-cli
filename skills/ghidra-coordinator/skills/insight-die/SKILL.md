@@ -5,12 +5,8 @@ description: Classify unknown executable or container inputs by format, architec
 
 # Insight Detect It Easy 0.8.2
 
-If local help/status reports AppData or IPC access denied, retry that **read-only probe**
-with the agent host's normal permission escalation, then use that route for later authorized
-CLI calls too. An explicit **no command was sent** denial is known undispatched and can be
-retried through that route. Keep HOME, profile and owner state; see
-[host execution permissions](references/agent-execution.md). A lost mutation reply needs
-request/status recovery, never blind retry.
+AppData/IPC access denied: follow [host execution permissions](references/agent-execution.md).
+A lost mutation reply needs request/status recovery, never a blind retry.
 
 Follow the project's RE instructions and evidence format. DiE provides quick static triage;
 it does not execute, unpack or decompile the input. Use the classification to choose a focused

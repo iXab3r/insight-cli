@@ -1,4 +1,4 @@
-// P0/P1 behavior acceptance against owned real Ghidra projects; no external RE environment is adopted.
+// Native API-gap behavior acceptance against owned real Ghidra projects; no external RE environment is adopted.
 import assert from 'node:assert/strict';
 import {createCliFixture} from '@eyeauras/cli-factory/testing';
 import {createInsightCli} from '../skills/ghidra-coordinator/dist/src/cli.js';
@@ -29,7 +29,7 @@ async function compile(triple,name,machine){const obj=join(input,name+'.obj'),ex
 const x64=await compile('x86_64-pc-windows-msvc','x64','x64');
 const select=s=>['--session',s.session,'--target',s.target];
 async function run(s,path,args=[]){const command=['ghidra',...path.split(' '),...select(s),...args];const result=await f.run(app,[...command,'--json']);if(result.exitCode!==0){await writeFile(join(f.root,'failure.json'),JSON.stringify({command,stdout:result.stdout,stderr:result.stderr}),{mode:0o600});throw Error('Native case failed '+path+': '+result.stderr);}return JSON.parse(result.stdout);}
-function passed(name){cases.push(name);console.log('Native P0/P1 passed:',name);}
+function passed(name){cases.push(name);console.log('Native API-gap case passed:',name);}
 try{
  const a=await f.json(app,['ghidra','open',x64,'--session','new']),b=await f.json(app,['ghidra','open',x64,'--session','new']);
  const lookup=await native.call(a,'/get_functions',{functions:'stack_user,hash',fields:'entry_point',include_call_context:false});const at=lookup.functions.stack_user.entry_point,hash=lookup.functions.hash.entry_point;
@@ -90,6 +90,6 @@ try{
  const sysv=await f.json(app,['ghidra','open',elf,'--session','new']),sysvFunction=await native.call(sysv,'/get_functions',{functions:'stack_user',fields:'entry_point',include_call_context:false});
  const es=(await run(sysv,'emulation emulate-function',['--function',sysvFunction.functions.stack_user.entry_point,'--arguments','[2]','--registers','{}','--memory','[]','--return-registers','RAX'])).value;assert.equal(es.completed,true);assert.equal(es.registers.RAX,'0x19');assert.equal(es.abi,'sysv-x64');await run(sysv,'close');passed('G03 SysV x64 argument register, stack alignment and nested call on a real ELF');
  const arm=await compile('aarch64-pc-windows-msvc','arm64','arm64'),d=await f.json(app,['ghidra','open',arm,'--session','new']);const refused=await f.run(app,['ghidra','emulation','emulate-function',...select(d),'--function','stack_user','--registers','{}','--memory','[]','--json']);assert.notEqual(refused.exitCode,0);assert.match(refused.stderr,/unsupported|x86/i);await run(d,'close');passed('G03 genuine unsupported AArch64 target rejection');
- assert.deepEqual(await hashes(),sourceHashes,'Sources changed during native acceptance');receipt={schema:1,state:'passed',scope:'G01–G07 P0/P1 native acceptance',cases,ghidra:'12.1.2',java:'21',node:process.versions.node,mcpJarSha256:pinnedMcpJar,sourceHashes,runnerSha256,limitations:['Owned source Factory fixture and synthetic credentials; packaged IPC acceptance remains separately reported.','Static CFG is conservative; constant signatures and supported emulator ABIs are explicit bounded catalogs.']};
+ assert.deepEqual(await hashes(),sourceHashes,'Sources changed during native acceptance');receipt={schema:1,state:'passed',scope:'Native API-gap acceptance: types, data, listing, emulation, signatures and analysis',cases,ghidra:'12.1.2',java:'21',node:process.versions.node,mcpJarSha256:pinnedMcpJar,sourceHashes,runnerSha256,limitations:['Owned source Factory fixture and synthetic credentials; packaged IPC acceptance remains separately reported.','Static CFG is conservative; constant signatures and supported emulator ABIs are explicit bounded catalogs.']};
 }catch(error){console.error('Owned API gap diagnostics:',f.root);throw error;}finally{await app.dispose();if(context)await new GhidraServer(join(f.appArguments.AppDataDirectory,'workspace'),await nativeInputs(values),context).stop();}
 if(receipt){await writeFile(join(f.root,'sanitized-receipt.json'),JSON.stringify(receipt,null,2));console.log(JSON.stringify(receipt));}

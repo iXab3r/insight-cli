@@ -5,6 +5,7 @@ less time managing Ghidra processes or writing scripts around missing analysis m
 
 - Search raw strings and code references, and inspect functions in sparse Ghidra databases.
 - Give each agent an isolated research context, with saved work and explicit merge/refresh.
+- Coordinate several agents reconstructing one program with the `work` ledger.
 - Use structured JSON results and a persistent client for sequences of research calls.
 
 ## Install
@@ -47,12 +48,57 @@ Results include scan coverage and a continuation cursor when incomplete. New imp
 skip full automatic analysis by default; add `--analysis` to the first `open` to opt in.
 Continue with the [research guide](skills/ghidra-coordinator/references/research.md).
 
-## Benchmarks
+## Other tools
 
-In a fresh-agent PoE 2 investigation, installed insight-cli 0.4.0 with its persistent
-client finished in **16:35**, versus **19:43** through Ghidra MCP: **15.9% less wall time**,
-with comparable core findings. This is one adaptive research pair, not a general speed guarantee.
+Besides Ghidra, the CLI manages pinned runtimes for ILSpy, dnSpyEx, 7-Zip, LLVM, DiE, LLDB,
+WinDbg, Frida, ProcMon, strace, TShark, mitmproxy and .NET diagnostics (dump, stack, trace,
+heap, metadata). All of them share the same targets, sessions and profile storage.
+`insight-cli tools list` shows what is available; `insight-cli tools show <tool>` describes one
+tool and locates its agent skill (for example `insight-cli skill insight-ilspy`).
 
-[Benchmarks](BENCHMARKS.md) includes phases, earlier runs and comparison limits.
-[Development history and detailed reports](docs/PROJECT-HISTORY.md) covers architecture,
-acceptance, other experiments and releases. See [Contributing](CONTRIBUTING.md) for development.
+## Several agents on one reconstruction
+
+`insight-cli work` is an opt-in ledger for agents that reconstruct functions of one binary
+together: nonoverlapping leased slices, retained source and contracts, evidence, and review by
+a different worker. Every change takes a request ID, so a lost reply can be retried safely.
+
+```sh
+insight-cli -p RE work create --project client --target TARGET --name Client --request-id create-client --json
+insight-cli -p RE work import --project client --file functions.json --request-id import-1 --json
+insight-cli -p RE work next --project client --worker agent-a --request-id agent-a-next-1 --json
+```
+
+The [work tracking reference](skills/ghidra-coordinator/references/work-tracking.md) has the complete
+workflow and input formats; [Work ledger](docs/WORK.md) explains the model.
+
+## Development
+
+```sh
+git clone https://github.com/iXab3r/insight-cli.git
+cd insight-cli
+npm ci          # locked dependencies
+npm run build   # TypeScript -> skills/ghidra-coordinator/dist
+npm test        # build + offline tests (no Ghidra, no network)
+node skills/ghidra-coordinator/dist/src/bin.js --help
+```
+
+[Contributing](CONTRIBUTING.md) covers running from source, test rules, packaging and the
+native acceptance suites.
+
+| Path | Contents |
+| --- | --- |
+| `skills/ghidra-coordinator/` | The CLI package `@eyeauras/insight-cli` (npm workspace) |
+| `…/src/` | TypeScript sources; `work/` and `tool-runtime/` are the Work ledger and shared tool runtime |
+| `…/tests/` | Offline `node:test` suites, compiled to `dist/tests` |
+| `…/SKILL.md`, `…/references/`, `…/skills/` | Agent skill entrypoint, references and per-tool skills shipped in the package |
+| `…/runtime/` | Tool catalog (`toolbox.json`), pinned distributions and native helper binaries |
+| `scripts/` | Build, packaging, release, coverage audit and native acceptance runners |
+| `tests/acceptance/` | Gherkin acceptance (Reqnroll/.NET) for native, business and toolbox gates |
+| `vendor/` | Prepared Factory dependency tarballs with provenance |
+| `docs/` | Design and maintainer documentation |
+| `build/teamcity.sh` | CI entrypoint for verification and npm release |
+
+Documentation: [design](docs/DESIGN.md), [CLI scenarios](docs/CLI-SCENARIOS.md),
+[Work ledger](docs/WORK.md), [tool runtime](docs/TOOL-RUNTIME.md),
+[adding tools](docs/ADDING-TOOLS.md), [Gherkin acceptance](docs/ACCEPTANCE-AUTOMATION.md),
+[release CI](docs/RELEASE-CI.md).

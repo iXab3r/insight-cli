@@ -40,23 +40,23 @@ text) represents a null/absent comment. Successful edits are checked by readback
 `applied`. A later read sees the local result; another session remains independent. These edits
 do not publish themselves. Use `ghidra merge` to publish the selected context explicitly.
 
-Another session retains its saved native checkout until `ghidra refresh`. The service stops the
-worker and calls native Update on that same project: checkout identity survives, the base advances,
+Another session retains its saved native checkout until `ghidra refresh`. The service closes the
+worker's project (keeping its JVM when possible) and calls native Update on that same project: checkout identity survives, the base advances,
 and local changes merge through Ghidra. Native conflicts reject the whole Update and retain the
 original working copy/base. Status reports the native conflict description. The legacy scalar
 `--resolve-conflict` option is unsupported for native decisions; no coordinator winner is invented.
 
 Types, signatures, structures and other analysis edits use Ghidra's stock resolvers and native
 checkout change sets. Divergence alone is not a category conflict. `ghidra merge` performs native
-Update, then journaled check-in. Independent read-only history/exact-version buffer verification
-precedes any further step. By default the context then stays open: check-in keeps the checkout, and
+Update, then journaled check-in; Ghidra's check-in result establishes the publication, and only a
+lost check-in reply is settled from repository history. By default the context then stays open: check-in keeps the checkout, and
 the context continues in it at the published version, so an agent can merge repeatedly during one
 long session without reopening. Backups that Update left and its journals prove disposable are
 removed. `ghidra merge --close` (or a kept checkout that cannot be proved unchanged) releases and
 drops the project instead; continued work then receives a fresh checkout. During Update/check-in the
 warm worker only closes its project and reopens it afterwards at the new base, so the next command
 needs no new JVM (a worker that ran agent scripts, or whose project cannot be proved released or
-reopened, restarts as before); worker/owner restart before publication reopens the same project without packed-snapshot
+reopened, restarts); worker/owner restart before publication reopens the same project without packed-snapshot
 import.
 
 Ordinary saves retain the native DB and lightweight saved-view receipts. Full packed exports are

@@ -20,9 +20,9 @@ const directory=join(f.appArguments.AppDataDirectory,'workspace'),exec=promisify
 let publications=0,losePublication=false;
 function wrap(real){return new Proxy(real,{get(target,key){if(key==='fork')return c=>wrap(target.fork(c));const value=target[key];if(key==='publish')return async(...args)=>{publications++;const result=await value.apply(target,args);if(losePublication){losePublication=false;throw Error('Owned native publication response loss');}return result;};return typeof value==='function'?value.bind(target):value;}});}
 function start(){app=f.createApplication(runtime=>createInsightCli({runtime,backend:async(w,c)=>{workspace=w;context=c;inputs=await nativeInputs(values,w.directory);native=new GhidraContexts(w,inputs,c);return wrap(native);}}));return app;}
-function passed(name){cases.push(name);console.log('Native P3 passed:',name);}
+function passed(name){cases.push(name);console.log('Native extension case passed:',name);}
 const sel=s=>['--session',s.session,'--target',s.target];
-async function command(args){const r=await f.run(app,[...args,'--json']);if(r.exitCode){await writeFile(join(f.root,'failure.json'),JSON.stringify({args,...r}),{mode:0o600});throw Error('Native P3 command failed: '+args.slice(0,3).join(' ')+': '+r.stderr);}return JSON.parse(r.stdout);}
+async function command(args){const r=await f.run(app,[...args,'--json']);if(r.exitCode){await writeFile(join(f.root,'failure.json'),JSON.stringify({args,...r}),{mode:0o600});throw Error('Native extension command failed: '+args.slice(0,3).join(' ')+': '+r.stderr);}return JSON.parse(r.stdout);}
 const run=(s,path,args=[])=>command(['ghidra',...path.split(' '),...sel(s),...args]);
 const policy=(s,publish,refresh='manual')=>run(s,'sync-policy set',['--publish',publish,'--refresh',refresh]);
 const set=(s,at,kind,text,extra=[])=>run(s,'comments set',['--address',at,'--kind',kind,'--text',text,...extra]);
@@ -67,7 +67,7 @@ try{
  assert.equal((await command(['ghidra','extensions','capabilities','--kind','analyzers','--filter','OwnedP3'])).items.length,0);
  await command(['ghidra','extensions','enable','--name','OwnedP3']);await app.dispose();start();await run(c,'open');assert.equal(await get(c,fn,'post'),'lost native reply');passed('Extension enablement changes require owner replacement; saved private state resumes with the original pinned module');
  assert.deepEqual(await p3Inputs(),sourceHashes,'Executable inputs changed during native acceptance');
- receipt={schema:1,state:'passed',sourceHashes,installation:options['installed-package']?'isolated-installed-package':'source-workspace',...(packageSha256?{packageSha256}:{}),scope:'P3 profile extension lifecycle, custom SDK language/analyzer/script/GUI plugin and automatic publication/refresh on owned real Ghidra',cases,ghidra:'12.1.2',java:'21',node:process.versions.node,mcpJarSha256:pinnedMcpJar};
-}catch(error){console.error('Owned P3 diagnostics:',f.root);throw error;}
+ receipt={schema:1,state:'passed',sourceHashes,installation:options['installed-package']?'isolated-installed-package':'source-workspace',...(packageSha256?{packageSha256}:{}),scope:'Profile extension lifecycle, custom SDK language/analyzer/script/GUI plugin and automatic publication/refresh on owned real Ghidra',cases,ghidra:'12.1.2',java:'21',node:process.versions.node,mcpJarSha256:pinnedMcpJar};
+}catch(error){console.error('Owned extension diagnostics:',f.root);throw error;}
 finally{await app?.dispose();if(context)await new GhidraServer(directory,inputs,context).stop();}
 if(receipt){await writeFile(join(f.root,'sanitized-receipt.json'),JSON.stringify(receipt,null,2));console.log(JSON.stringify(receipt));}

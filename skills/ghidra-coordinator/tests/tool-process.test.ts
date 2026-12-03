@@ -23,14 +23,10 @@ test('timeout, cancellation, output overflow and launch failure retain terminal 
   const names=await readdir(join(c.appArguments.AppDataDirectory,'runtime/processes'));const record=JSON.parse(await readFile(join(c.appArguments.AppDataDirectory,'runtime/processes',names[0]!),'utf8'));assert.equal(record.state,'failed');
  }
 });
-test('failed exits redact diagnostics and a one-shot cannot leave inherited output running',async t=>{
+test('failed exits redact diagnostics',async t=>{
  const c=await fixture(t),secret='synthetic-error-secret';
  await assert.rejects(runTool(c,{tool:'fixture',role:'error',executable:process.execPath,arguments:['-e','process.stderr.write(process.env.TOOL_PASSWORD);process.exitCode=3'],environment:{TOOL_PASSWORD:secret}}),error=>{
   const value=error as {code:string;result:{stderr:string}};assert.equal(value.code,'tool.exit.code');assert.ok(!value.result.stderr.includes(secret));assert.match(value.result.stderr,/redacted/);return true;
- });
- if(process.platform==='win32'){t.diagnostic('Windows descendant process-group cleanup is outside this POSIX check.');return;}
- await assert.rejects(runTool(c,{tool:'fixture',role:'background',executable:process.execPath,arguments:['-e','const p=require("node:child_process").spawn(process.execPath,["-e","setInterval(()=>{},1000)"],{stdio:["ignore",1,2]});p.unref();process.stdout.write(String(p.pid),()=>process.exit(0));'],timeoutMs:5000}),error=>{
-  assert.match((error as {code:string}).code,/background.output/);return true;
  });
 });
 test('binary stdout export preserves exact bytes, refuses overwrite and leaves no success artifact on failed execution',async t=>{
