@@ -49,7 +49,7 @@ const pageLimit={flags:'--limit <n>',description:'Maximum rows (1..1000)',defaul
 async function capture(workspace:Workspace,path:string,max:number):Promise<Attachment> {
   const info=await lstat(path);
   if(!info.isFile()||info.isSymbolicLink()||info.size<1||info.size>max)fail('limit',`An ordinary nonempty file of at most ${max} bytes is required.`);
-  const artifact=await workspace.artifacts.capture(path,'input');
+  const artifact=await workspace.artifacts.capture(path,'input',max);
   if(artifact.size>max)fail('limit','Captured input exceeds this command limit.');
   return {...artifact,name:basename(path)};
 }

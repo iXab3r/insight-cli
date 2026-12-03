@@ -116,6 +116,16 @@ test('a discovery report is bounded and bound to its task, module, roots and tra
   assert.equal(f.mutate(()=>f.store.submitDiscovery(callers.id,'caller-scout',callers.fence,
     report(f,callers.id,{visited:[visit(f.id(0),0),visit(f.id(1),0),visit(f.id(2),1)],edges:[{source:f.id(2),target:f.id(0),kind:'direct',evidence:'caller of root'}],frontier:[]}),artifact)).task.status,'submitted');
   assert.throws(()=>f.mutate(()=>f.store.next('demo','x',10,'discover',600,undefined,[f.id(4),f.id(5)],discoverScope({maxFunctions:1}))),/at least the number of roots/);
+  // Breadth-first depths are the shortest reported distance; a depth-first walk may take the longer path.
+  const shortcut={visited:[visit(f.id(0),0),visit(f.id(1),0),visit(f.id(2),1),visit(f.id(3),2)],frontier:[],
+    edges:[{source:f.id(0),target:f.id(2),kind:'direct',evidence:'a'},{source:f.id(2),target:f.id(3),kind:'direct',evidence:'b'},{source:f.id(0),target:f.id(3),kind:'direct',evidence:'c'}]};
+  refused(shortcut,/Breadth-first depth of .* is 1 by the reported edges, not 2/);
+  const deep=plan(f,'deep-scout',discoverScope({strategy:'depth'})).task;
+  assert.equal(f.mutate(()=>f.store.submitDiscovery(deep.id,'deep-scout',deep.fence,report(f,deep.id,shortcut),artifact)).task.status,'submitted');
+  refused({frontier:[{reason:'depth-limit',from:f.id(0),function:f.id(4),evidence:'x'}]},/only from depth 2/);
+  refused({frontier:[{reason:'function-limit',from:f.id(2),function:f.id(5),evidence:'x'}],visited:[visit(f.id(0),0),visit(f.id(1),0),visit(f.id(2),1)],
+    edges:[{source:f.id(0),target:f.id(2),kind:'direct',evidence:'x'}]},/only with 4 visited/);
+  refused({frontier:[{reason:'external',from:f.id(1),evidence:'import thunk'}]},/single-line string/);
   assert.throws(()=>f.mutate(()=>f.store.submitDiscovery(task.id,'scout',task.fence,report(f,task.id),{...artifact,size:2*1024*1024+1})),/at most 2097152 bytes/);
   assert.throws(()=>discoverScope({strategy:'random'}),/breadth or depth/);
   assert.throws(()=>discoverScope({maxFunctions:501}),/1\.\.500/);

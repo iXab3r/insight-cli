@@ -129,16 +129,29 @@ export function discoveryReport(value:unknown,expected:{task:string;binarySha256
     const from=discoveredFunction(entry.from,expected.binarySha256,field+'.from');
     if(!seen.has(from))fail('scope',`${field}.from must be a visited function.`);
     if(entry.reason==='depth-limit'||entry.reason==='function-limit')discoveredFunction(entry.function,expected.binarySha256,field+'.function');
+    else if(entry.reason==='external')string(entry.function,512);
     else if(entry.function!==undefined)string(entry.function,512);
     string(entry.evidence,4000);return entry;
   });
-  // Every non-root visit is reached by a reported edge from the level above, in the assigned direction.
-  const depth=new Map(visited.map(v=>[v.id,v.depth]));
-  for(const v of visited)if(v.depth>0&&!edges.some(edge=>{
-    const source=String(edge.source),target=String(edge.target);
-    return (expected.scope.direction!=='callers'&&target===v.id&&depth.get(source)===v.depth-1)
-      ||(expected.scope.direction!=='callees'&&source===v.id&&depth.get(target)===v.depth-1);
-  }))fail('scope',`Visited ${v.id} at depth ${v.depth} is not reached by an edge from depth ${v.depth-1} in direction ${expected.scope.direction}.`,{function:v.id});
+  // Every non-root visit is reached by a reported edge from the level above, in the assigned direction. Breadth-first
+  // depths are also the shortest such distance from the roots; a depth-first walk may reach a function by a longer path.
+  const depth=new Map(visited.map(v=>[v.id,v.depth])),next=new Map<string,string[]>();
+  const step=(from:string,to:string)=>{if(!next.has(from))next.set(from,[]);next.get(from)!.push(to);};
+  for(const edge of edges){const source=String(edge.source),target=String(edge.target);
+    if(expected.scope.direction!=='callers')step(source,target);if(expected.scope.direction!=='callees')step(target,source);}
+  for(const v of visited)if(v.depth>0&&!visited.some(u=>u.depth===v.depth-1&&next.get(u.id)?.includes(v.id)))
+    fail('scope',`Visited ${v.id} at depth ${v.depth} is not reached by an edge from depth ${v.depth-1} in direction ${expected.scope.direction}.`,{function:v.id});
+  if(expected.scope.strategy==='breadth'){
+    const distance=new Map(expected.roots.map(root=>[root,0])),queue=[...expected.roots];
+    for(let i=0;i<queue.length;i++)for(const to of next.get(queue[i]!)??[])if(!distance.has(to)&&depth.has(to)){distance.set(to,distance.get(queue[i]!)!+1);queue.push(to);}
+    for(const v of visited)if(distance.get(v.id)!==v.depth)
+      fail('scope',`Breadth-first depth of ${v.id} is ${distance.get(v.id)} by the reported edges, not ${v.depth}.`,{function:v.id});
+  }
+  for(const [i,entry] of frontier.entries()){
+    const field=`frontier[${i}]`;
+    if(entry.reason==='depth-limit'&&depth.get(String(entry.from))!==expected.scope.maxDepth)fail('scope',`${field}: a depth limit is reached only from depth ${expected.scope.maxDepth}.`);
+    if(entry.reason==='function-limit'&&visited.length!==expected.scope.maxFunctions)fail('scope',`${field}: a function limit is reached only with ${expected.scope.maxFunctions} visited functions.`);
+  }
   string(report.summary,8000);
   const recommended=array(report.recommended??[],discoverLimits.recommended).map((x,i)=>discoveredFunction(x,expected.binarySha256,`recommended[${i}]`));
   return {model:{source:String(model.source),revision:String(model.revision)},visited:visited.length,edges:edges.length,frontier:frontier.length,

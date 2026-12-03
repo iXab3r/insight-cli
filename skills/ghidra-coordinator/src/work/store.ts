@@ -123,6 +123,7 @@ export class WorkStore {
       const active=this.db.prepare("SELECT data FROM tasks WHERE status IN ('queued','leased')").all();
       for(const row of active){
         const task=JSON.parse(String(row.data)) as Task;
+        if(task.kind==='discover')continue;
         const held=new Set(task.resources);
         const missing=task.functions.filter(fn=>this.derivedResources(task.project,fn,10001).some(key=>!held.has(key)));
         if(missing.length)this.invalidateTasks(this.project(task.project),'New writer evidence expanded the reserved scope',new Set(missing),true);

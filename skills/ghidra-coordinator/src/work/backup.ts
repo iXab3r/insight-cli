@@ -6,7 +6,7 @@ import {resolve,dirname,basename,join,relative,isAbsolute,sep} from 'node:path';
 import {Artifacts,type Artifact} from '../artifacts.js';
 import {type Workspace} from '../workspace.js';
 import {WorkStore,workSchema,workTableColumns} from './store.js';
-import {type Attachment,type Project,type Task,type WorkFunction,archivedOutcomes,array,definition,digest,fail,identifier,integer,object,sha,stable,string,discoverScope,taskKinds} from './model.js';
+import {type Attachment,type Project,type Task,type WorkFunction,archivedOutcomes,array,definition,digest,fail,identifier,integer,object,sha,stable,string,discoverLimits,discoverScope,taskKinds} from './model.js';
 
 const manifestLimit=32*1024*1024,stateLimit=2*1024*1024*1024,lineLimit=16*1024*1024,artifactLimit=100000;
 const stages=['discovered','partial','reconstructed','corpus_match','reviewed','mismatch'];
@@ -202,8 +202,12 @@ function validateStage(db:DatabaseSync,targets:Map<string,Record<string,unknown>
     identifier(task.id);integer(task.fence,0,Number.MAX_SAFE_INTEGER);integer(task.leaseUntil,0,Number.MAX_SAFE_INTEGER);
     if(!taskKinds.includes(task.kind)||task.epoch!==projects.get(task.project)?.epoch)fail('backup','Invalid task kind/epoch.');
     if(task.kind==='discover'){
-      if(stable(discoverScope(object(task.discover)))!==stable(task.discover))fail('backup','Invalid discovery scope.');
-      if(task.status==='submitted')artifact(object(object(task.result).report));
+      const scope=discoverScope(object(task.discover));
+      if(stable(scope)!==stable(task.discover)||array(task.functions,50).length>scope.maxFunctions)fail('backup','Invalid discovery scope.');
+      if(task.status==='submitted'){
+        const report=artifact(object(object(task.result).report));
+        if(report.kind!=='input'||report.size>discoverLimits.reportBytes)fail('backup','Invalid discovery report reference.');
+      }
     }else if(task.discover!==undefined)fail('backup','Traversal scope belongs to discover tasks only.');
     const ids=array(task.functions,50).map(x=>string(x,256));if(!ids.length||new Set(ids).size!==ids.length)fail('backup','Invalid frozen scope.');
     for(const id of ids)if(!db.prepare('SELECT 1 FROM functions WHERE project=? AND id=?').get(task.project,id))fail('backup','Task function is absent.');

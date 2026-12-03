@@ -59,7 +59,8 @@ export class Artifacts {
     } finally { await handle.close(); }
   }
 
-  async capture(source: string, kind: ArtifactKind): Promise<Artifact> {
+  /** `limit` bounds the file as it is opened, so a file replaced after an earlier size check is never retained. */
+  async capture(source: string, kind: ArtifactKind, limit = maximumBytes): Promise<Artifact> {
     if (!['input', 'snapshot','native'].includes(kind)) fail('artifact', 'Unsupported artifact kind.');
     const directory = await this.ownedDirectory();
     const temporary = join(directory, 'pending-' + randomUUID());
@@ -67,14 +68,14 @@ export class Artifacts {
     let output;
     try {
       const info = await input.stat({bigint: true});
-      if (!info.isFile() || info.size < 1n || info.size > BigInt(maximumBytes))
-        fail('limit', 'Input must be a nonempty regular file of at most 4 GiB.');
+      if (!info.isFile() || info.size < 1n || info.size > BigInt(Math.min(limit, maximumBytes)))
+        fail('limit', limit < maximumBytes ? `Input must be a nonempty regular file of at most ${limit} bytes.` : 'Input must be a nonempty regular file of at most 4 GiB.');
       output = await open(temporary, 'wx', 0o600);
       const hash = createHash('sha256');
       let size = 0;
       for await (const chunk of input.createReadStream({autoClose: false})) {
         size += chunk.length;
-        if (size > maximumBytes) fail('limit', 'Input exceeds 4 GiB.');
+        if (size > Math.min(limit, maximumBytes)) fail('limit', 'Input exceeds its size limit.');
         hash.update(chunk);
         await output.writeFile(chunk);
       }
