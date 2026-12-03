@@ -103,9 +103,9 @@ export function passport(value:unknown,at='contract'):Record<string,unknown> {
 }
 /** Derived review status of the current package: none, approved, rejected or stale (review of an older
  * source, or a package retained under an older definition revision after `revise-definition`). */
-export function reviewState(fn:{source?:{sha256:string};contract?:{sha256:string};review?:Record<string,unknown>;reviewRequired?:unknown;definitionRevision?:number;packageDefinitionRevision?:number}):'none'|'approved'|'rejected'|'stale' {
+export function reviewState(fn:{source?:{sha256:string};contract?:{sha256:string};review?:Record<string,unknown>;invalidated?:unknown;reviewRequired?:unknown;definitionRevision?:number;packageDefinitionRevision?:number}):'none'|'approved'|'rejected'|'stale' {
   if(!fn.review)return 'none';
-  if(fn.reviewRequired)return 'stale';
+  if(fn.reviewRequired||fn.invalidated)return 'stale';
   if(!fn.source||fn.review.sourceSha256!==fn.source.sha256)return 'stale';
   if(fn.review.contractSha256!==undefined&&fn.review.contractSha256!==fn.contract?.sha256)return 'stale';
   if(typeof fn.definitionRevision==='number'&&typeof fn.packageDefinitionRevision==='number'&&fn.packageDefinitionRevision<fn.definitionRevision)return 'stale';

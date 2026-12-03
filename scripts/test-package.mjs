@@ -97,6 +97,16 @@ test('relocated RE skill and ordinary materials without native runtime',async t=
  const base=join(f.root,'storage spaces-Ω');await mkdir(base);
  await f.json(app,['storage','default','--directory',base]);
  await f.json(app,['profile','create','fresh']);await f.json(app,['--profile','fresh','permissions','grant','Update']);
+ const runWork=args=>f.json(app,['--profile','fresh','work',...args]);
+ const firstRun=await runWork(['context']);assert.equal(firstRun.profile,'fresh');assert.equal(firstRun.project,null);
+ const target=await f.json(app,['--profile','fresh','targets','add',join(source,'notes.md')]);
+ await runWork(['create','--project','pack','--target',target.target,'--name','Pack','--request-id','create-pack']);
+ const bound=await runWork(['context','--project','pack']);assert.equal(bound.project.binarySha256,target.binarySha256);
+ const inventory=join(f.root,'inventory.json');
+ await writeFile(inventory,JSON.stringify({schema:1,kind:'function-definitions',binarySha256:target.binarySha256,functions:[{rva:4096,name:'fixture'}]}));
+ await runWork(['import','--project','pack','--file',inventory,'--request-id','import-pack']);
+ const assigned=await runWork(['next','--project','pack','--worker','author','--count','1','--request-id','claim-pack']);
+ const timing=await runWork(['timing','--project','pack','--tasks',assigned.result.task.id]);assert.equal(timing.rows.length,1);assert.equal(timing.batchToDecisionMs,null);
  const fresh=await f.json(app,['--profile','fresh','artifacts','save',join(source,'empty.txt')]);
  assert.ok(fresh.path.startsWith(join(base,'insight-cli','fresh','materials')));assert.equal(await readFile(fresh.path,'utf8'),'');
  assert.equal((await f.profileStore.get('fresh')).values.analysisDirectory,join(base,'insight-cli','fresh'));

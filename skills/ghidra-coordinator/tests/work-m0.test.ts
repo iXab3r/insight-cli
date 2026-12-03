@@ -388,3 +388,22 @@ test('timing correlates versions across rework and reports incomplete cohorts',a
   assert.equal(report.byFunction[f.id(0)]?.firstApprovalAt,report.rows[1]?.decisionAt);
   assert.deepEqual(report.queue,[]);
 });
+
+test('first writable open fences under-reserved assignments retained by older schema-2 builds',async t=>{
+  const f=await fixture(t,2),s=f.store,g='global:'+f.target.binarySha256+':shared';
+  f.mutate(()=>s.importGraph('demo',{schema:1,kind:'dependency-graph',binarySha256:f.target.binarySha256,
+    nodes:[{id:g,kind:'global',label:'shared',confidence:'observed',evidence:'fixture'}],
+    edges:[{id:'writer',source:f.id(0),target:g,kind:'writes',confidence:'observed',evidence:'fixture'}]},f.attachment));
+  const task=f.mutate(()=>s.next('demo','old',1,'reconstruct',600)).task;
+  task.resources=task.resources.filter(key=>key!==g);
+  s.db.prepare('UPDATE tasks SET data=? WHERE id=?').run(JSON.stringify(task),task.id);
+  s.db.prepare('DELETE FROM locks WHERE task=? AND resource=?').run(task.id,g);
+  s.db.exec("DELETE FROM work_metadata WHERE key='writer_scope_check'");
+  const reader=new WorkStore(f.workspace,Date.now,true);
+  try{assert.equal(reader.snapshot('demo').tasks[0]?.status,'leased');}finally{reader.close();}
+  const upgraded=new WorkStore(f.workspace);
+  try{
+    assert.equal(upgraded.snapshot('demo').tasks[0]?.status,'cancelled');
+    assert.equal(Number(upgraded.db.prepare('SELECT count(*) n FROM locks WHERE task=?').get(task.id)!.n),0);
+  }finally{upgraded.close();}
+});

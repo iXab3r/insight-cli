@@ -18,6 +18,10 @@ export const workTableColumns={
 } as const;
 /** Edge kinds whose source exclusively reserves the target; everything else is a read dependency. */
 export const exclusiveEdgeKinds=['writes','initializes','owns','frees'];
+const timingIndexes=`CREATE INDEX IF NOT EXISTS work_clock_by_task ON events(project,json_extract(data,'$.task'),seq)
+ WHERE kind IN ('task.claimed','reconstruction.submitted','review.submitted');
+ CREATE INDEX IF NOT EXISTS work_package_events ON events(project,json_extract(data,'$.request'))
+ WHERE kind IN ('reconstruction.submitted','review.submitted');`;
 export const workSchema=`
  PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
  CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,data TEXT NOT NULL);
@@ -31,6 +35,7 @@ export const workSchema=`
    PRIMARY KEY(project,resource));
  CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,project TEXT NOT NULL,
    revision INTEGER NOT NULL,kind TEXT NOT NULL,data TEXT NOT NULL);
+ ${timingIndexes}
  CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY,result TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS graph_nodes(project TEXT NOT NULL REFERENCES projects(id),id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(project,id));
  CREATE TABLE IF NOT EXISTS graph_edges(project TEXT NOT NULL REFERENCES projects(id),id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(project,id));
@@ -65,6 +70,7 @@ export class WorkStore {
         if(!epoch)fail('storage','Work incarnation is missing; preserve and recover the database.');
         this.incarnation=String(epoch);
         this.db.exec('PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;');
+        if(!readOnly)this.reconcileWriterScopes();
         return;
       }
       if(readOnly&&present)fail('migrationRequired','Run work migrate with Update permission before reading this older ledger.');
@@ -99,10 +105,29 @@ export class WorkStore {
           this.event(project,'resources.migrated',{reason,cancelledTasks});
         }
         }
+        this.db.prepare("INSERT OR REPLACE INTO work_metadata VALUES('writer_scope_check', '1')").run();
         this.db.exec('PRAGMA user_version=2');
       },true);
       this.incarnation=String(this.db.prepare("SELECT value FROM work_metadata WHERE key='incarnation'").get()!.value);
     } catch(error) {this.db.close();throw error;}
+  }
+  // Development schema 2 could keep a source-less assignment after its writer
+  // footprint expanded. Reconcile only live scopes once at the next writable open.
+  private reconcileWriterScopes(){
+    const marker="SELECT 1 FROM work_metadata WHERE key='writer_scope_check'";
+    if(this.db.prepare(marker).get())return;
+    this.tx(()=>{
+      if(this.db.prepare(marker).get())return;
+      this.db.exec(timingIndexes);
+      const active=this.db.prepare("SELECT data FROM tasks WHERE status IN ('queued','leased')").all();
+      for(const row of active){
+        const task=JSON.parse(String(row.data)) as Task;
+        const held=new Set(task.resources);
+        const missing=task.functions.filter(fn=>this.derivedResources(task.project,fn,10001).some(key=>!held.has(key)));
+        if(missing.length)this.invalidateTasks(this.project(task.project),'New writer evidence expanded the reserved scope',new Set(missing));
+      }
+      this.db.prepare("INSERT INTO work_metadata VALUES('writer_scope_check','1')").run();
+    },true);
   }
   close(){this.db.close();}
   private tx<T>(action:()=>T,write=false):T {

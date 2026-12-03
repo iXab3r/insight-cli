@@ -17,6 +17,7 @@ test('reviewState is stale after the source changes or the definition is revised
 });
 
 test('an explicitly reopened approval or a review bound to another passport is stale',()=>{
+  assert.equal(reviewState({source,review:approved,invalidated:{reason:'dependency changed'}}),'stale');
   assert.equal(reviewState({source,review:approved,reviewRequired:{reason:'new evidence'}}),'stale');
   assert.equal(reviewState({source,contract:{sha256:'b'.repeat(64)},review:{...approved,contractSha256:'c'.repeat(64)}}),'stale');
 });
