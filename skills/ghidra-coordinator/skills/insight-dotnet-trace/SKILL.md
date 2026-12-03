@@ -3,7 +3,7 @@ name: insight-dotnet-trace
 description: Collect and inspect bounded .NET EventPipe traces to identify sampled thread work, waits or runtime activity; distinguish wall-clock samples from CPU consumption.
 ---
 
-# Insight .NET Trace 0.8.2
+# Insight .NET Trace 0.8.3
 
 AppData/IPC access denied: follow [host execution permissions](references/agent-execution.md).
 A lost mutation reply needs request/status recovery, never a blind retry.

@@ -3,7 +3,7 @@ name: insight-cli
 description: Choose and prepare reverse-engineering capabilities from the insight-cli toolbox for binary, managed-code and runtime investigations. Use to discover the appropriate tool or its packaged skill before installing native runtimes.
 ---
 
-# insight-cli 0.8.2
+# insight-cli 0.8.3
 
 AppData/IPC access denied: follow [host execution permissions](references/agent-execution.md).
 A lost mutation reply needs request/status recovery, never a blind retry.

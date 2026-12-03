@@ -3,7 +3,7 @@ name: insight-windbg
 description: Investigate Windows native user-mode minidumps using bounded stacks, threads, registers, modules, memory and disassembly through insight-cli windbg. Use on Windows x64 when a captured runtime state needs native debugger evidence.
 ---
 
-# Insight WinDbg 0.8.2
+# Insight WinDbg 0.8.3
 
 AppData/IPC access denied: follow [host execution permissions](references/agent-execution.md).
 A lost mutation reply needs request/status recovery, never a blind retry.
