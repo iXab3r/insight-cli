@@ -15,5 +15,6 @@ test('a refused selector names its option and shows the value the caller actuall
   assert.throws(()=>scope({session:'s_ 1',target:'t_1'}),/--session must use .*received "s_ 1"\./);
   // An identifier read from stored data keeps the generic wording and adds no result.
   assert.throws(()=>id('bad id'),(error:unknown)=>error instanceof CliError&&/^ID must use .*received "bad id"\.$/.test(error.message)&&error.result===undefined);
+  assert.throws(()=>scope({session:'s_1',target:'t_'+'a'.repeat(127)}),(error:unknown)=>error instanceof CliError&&/--target is longer than 128/.test(error.message)&&(error.result as {option:string}).option==='--target');
   assert.deepEqual(scope({session:'s_1',target:'t_1'}),{session:'s_1',target:'t_1'});
 });

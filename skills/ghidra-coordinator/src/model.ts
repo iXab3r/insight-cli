@@ -47,6 +47,8 @@ export function text(value: unknown, max = 512): string {
  * in the message, which Factory redacts; the structured result names the option alone.
  */
 export function id(value: unknown, option?: string): string {
+  if (option && typeof value === 'string' && value.length > 128)
+    fail('invalid', `${option} is longer than 128 characters.`, {option});
   const result = text(value, 128);
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(result))
     fail('invalid', `${option ?? 'ID'} must use letters, digits, dot, underscore or hyphen; received ${JSON.stringify(result)}.`, option ? {option} : undefined);
