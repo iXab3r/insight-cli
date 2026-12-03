@@ -9,7 +9,7 @@ import {Writable} from 'node:stream';
 import {setTimeout as delay} from 'node:timers/promises';
 import {CliError} from '@eyeauras/cli-factory';
 import {atomicWrite,readJson,toolRoot,withToolLock,prepareRunRoot} from './store.js';
-import {processIdentity} from './identity.js';
+import {processIdentity,birthChanged} from './identity.js';
 import {javaClasspathArguments} from './java-arguments.js';
 import {digest} from '../model.js';
 import {timed} from '../internal-timing.js';
@@ -24,9 +24,10 @@ const owned=new Map<string,Owned>();
 const ownedKey=(directory:string,id:string)=>resolve(directory)+'\0'+id;
 export interface TrackedChild extends ChildProcess {toolProcessId:string;toolClosed:Promise<void>}
 export type OwnershipVerifier=(record:ProcessRecord)=>Promise<boolean|undefined>;
-/** This owner launched the record's process and still holds it alive, whatever the record now says. */
-export function heldByThisOwner(directory:string,id:string){
- const current=owned.get(ownedKey(directory,id));return Boolean(current&&current.child.exitCode===null&&current.child.signalCode===null);
+/** This owner launched the record's process and still holds it alive, whatever the record or its path spelling now says. */
+function heldByThisOwner(id:string){
+ for(const current of owned.values())if(current.record.id===id&&current.child.exitCode===null&&current.child.signalCode===null)return true;
+ return false;
 }
 /** Receipts report pending lifetime only; they never authorize a signal to another PID. */
 async function nativeChildren(record:ProcessRecord){
@@ -119,6 +120,7 @@ export async function processStatus(directory:string,id:string,verify?:Ownership
   // Retain the recorded spelling/digest, but prove its owner is this same directory.
   let alias=false;
   try{const recorded=resolve(record.root,'../../..');alias=record.root===join(recorded,'runtime/runs',id)&&record.profileBinding===digest(recorded)&&sameDirectory(recorded,directory);}catch{}
+  // A moved or copied receipt grants no authority and stays unresolved; storage migration has its own stricter proof.
   if(!alias)return {...record,state:'unverified',phase:'profile_binding_changed'};
  }
  const finishing=owned.get(ownedKey(directory,id));if(finishing&&(finishing.child.exitCode!==null||finishing.child.signalCode!==null)){await finishing.closed;return processStatus(directory,id,verify);}
@@ -131,7 +133,12 @@ export async function processStatus(directory:string,id:string,verify?:Ownership
   try{process.kill(record.ownerPid,0);return record;}catch{return {...record,state:record.gated?'failed':'unverified',phase:'owner_lost_before_pid'};}
  }
  const identity=await processIdentity(record.pid);if(!identity)return {...observed,state:pending?'unverified':'exited',phase:pending?'native_children_pending':'observed_exit',outcome:'unknown'};
- if(identity.birth!==record.identity)return {...record,state:'unverified',phase:'pid_identity_changed'};
+ if(identity.birth!==record.identity){
+  // A different comparable birth proves the recorded process ended and its PID was reused. The new holder is never
+  // adopted or signalled; pending native helpers keep the record unresolved.
+  if(!pending&&!heldByThisOwner(record.id)&&birthChanged(record.identity,identity))return {...observed,state:'exited',phase:'pid_identity_changed',outcome:record.outcome??'unknown'};
+  return {...observed,state:'unverified',phase:pending?'native_children_pending':'pid_identity_changed'};
+ }
  const current=owned.get(ownedKey(directory,id)),local=current?.child.pid===record.pid&&current.record.identity===record.identity&&current.child.exitCode===null&&current.child.signalCode===null;
  const proof=verify?await verify(record):undefined;
  if(local||proof===true||proof===undefined&&record.strongIdentity&&identity.strong)return {...observed,state:'running'};

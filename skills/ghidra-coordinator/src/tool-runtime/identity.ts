@@ -6,14 +6,19 @@ import {timed} from '../internal-timing.js';
 const exec=promisify(execFile);
 function unavailable(pid:number):ProcessIdentity|undefined {try{process.kill(pid,0);}catch(e){if((e as NodeJS.ErrnoException).code==='ESRCH')return;}return {birth:'unavailable',strong:false};}
 export interface ProcessIdentity {birth:string;strong:boolean;group?:number}
-/** A start identity that was actually read, as opposed to a placeholder for an unreadable one. */
-export function readableBirth(birth:unknown):birth is string{return typeof birth==='string'&&birth!==''&&birth!=='unavailable'&&birth!=='unverified';}
+/** The exact shape this platform's probe produces; placeholders and foreign or malformed values never match. */
+const birthShape:Partial<Record<NodeJS.Platform,RegExp>>={
+ linux:/^[0-9a-f-]{36}:\d+$/,                                  // boot ID : start ticks
+ darwin:/^[A-Z][a-z]{2} [A-Z][a-z]{2} [ \d]\d \d{2}:\d{2}:\d{2} \d{4}$/, // ps lstart, C locale, UTC
+ win32:/^\d+$/,                                                 // UTC creation ticks
+};
+export function comparableBirth(birth:unknown):birth is string{const shape=birthShape[process.platform];return typeof birth==='string'&&shape!==undefined&&shape.test(birth);}
 /**
- * The process now at a recorded PID has a different readable start identity: the recorded process ended and the
- * PID was reused. This proves absence only; it never grants authority over the process now holding the PID.
+ * The process now at a recorded PID has a different start identity of the same comparable shape: the recorded
+ * process ended and the PID was reused. This proves absence only; it never grants authority over the new holder.
  */
 export function birthChanged(recorded:unknown,current:ProcessIdentity|undefined):boolean{
- return readableBirth(recorded)&&current!==undefined&&readableBirth(current.birth)&&current.birth!==recorded;
+ return comparableBirth(recorded)&&current!==undefined&&comparableBirth(current.birth)&&current.birth!==recorded;
 }
 export async function processIdentity(pid:number):Promise<ProcessIdentity|undefined>{
  return timed('tool.identity',process.platform,()=>probeIdentity(pid));
