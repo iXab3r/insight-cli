@@ -412,6 +412,15 @@ export class Workspace {
     });
   }
   administrationByCaller(callerId:string):AdministrationRequest|undefined {const row=this.db.prepare('SELECT id FROM administration_requests WHERE caller_id=?').get(id(callerId));return row?this.administration(String(row.id)):undefined;}
+  /** Synchronous metadata snapshot; consumers must not perform remote work in this callback. */
+  withAdministrationSnapshot<T>(prefix:string,read:(records:Iterable<AdministrationRequest>)=>T):T {
+    if(!/^[a-z]+\.$/.test(prefix))fail('invalid','A literal administration namespace is required.');
+    return this.transaction(()=>{
+      const rows=this.db.prepare("SELECT data FROM administration_requests WHERE json_extract(data,'$.operation') LIKE ? ORDER BY id").iterate(prefix+'%');
+      function* records(){for(const row of rows)yield JSON.parse(String(row.data)) as AdministrationRequest;}
+      return read(records());
+    });
+  }
   requestByCaller(callerId:string):ResearchRequest|undefined {const row=this.db.prepare('SELECT id FROM requests WHERE caller_id=?').get(id(callerId));return row?this.request(String(row.id)):undefined;}
   administration(request:string):AdministrationRequest {
     const row=this.db.prepare('SELECT data FROM administration_requests WHERE id=?').get(id(request));
