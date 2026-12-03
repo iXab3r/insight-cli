@@ -3,7 +3,7 @@ name: insight-managed-heap
 description: Query structured .NET heap objects, primitive fields and managed stacks from a retained CoreCLR dump through insight-cli dotnet-dump query. Use for bounded offline dump investigation with an explicit matching DAC, preserving uncertainty and immutable input identity.
 ---
 
-# Insight Managed Heap 0.8.1
+# Insight Managed Heap 0.8.2
 
 AppData/IPC access denied: follow [host execution permissions](references/agent-execution.md).
 A lost mutation reply needs request/status recovery, never a blind retry.
