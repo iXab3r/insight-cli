@@ -81,6 +81,6 @@ export class Synchronization {
 }
 export function synchronizationCommands(service:(c:CommandContext)=>Synchronization):CommandDefinition[]{return [command('sync-policy','Configure opt-in synchronization for one saved tool context',[
   command('get','Read the persisted policy; default is manual',({options:o},c)=>service(c).get(scope(o)),{permission:Permission.ReadOnly,options:selectedOptions}),
-  command('set','Choose manual, publication after edit/save and optional refresh before edit',({options:o},c)=>service(c).set(scope(o),syncPolicy({publish:text(o.publish),refresh:text(o.refresh)}),o.requestId===undefined?undefined:id(o.requestId)),{permission:Permission.Update,options:[...selectedOptions,
+  command('set','Choose manual, publication after edit/save and optional refresh before edit',({options:o},c)=>service(c).set(scope(o),syncPolicy({publish:text(o.publish),refresh:text(o.refresh)}),o.requestId===undefined?undefined:id(o.requestId,'--request-id')),{permission:Permission.Update,options:[...selectedOptions,
     {flags:'--publish <mode>',description:'manual, after-edit or after-save',required:true},{flags:'--refresh <mode>',description:'manual or before-edit',required:true},{flags:'--request-id <id>',description:'Retrieve the recorded policy change'}]}),
 ])];}

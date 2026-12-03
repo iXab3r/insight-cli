@@ -135,13 +135,13 @@ export function projectCommands(service:(c:CommandContext)=>Projects):CommandDef
       if(path)p.path=repositoryPath(o.path);if(moving)p.destination=repositoryPath(o.destination);
       if(op==='files'){p.limit=number(o.limit,100,1);p.offset=number(o.offset,2147483647);}
       for(const key of ['input','output'])if(o[key]!==undefined)p[key]=resolve(c.cwd,text(o[key],4096));
-      return changing?service(c).change(op,projectName(o.project),p,o.requestId===undefined?undefined:id(o.requestId)):service(c).read(op,projectName(o.project),p);
+      return changing?service(c).change(op,projectName(o.project),p,o.requestId===undefined?undefined:id(o.requestId,'--request-id')):service(c).read(op,projectName(o.project),p);
     },{permission,options}));
   }
   return [command('projects','Manage isolated Ghidra projects in the selected profile',leaves),command('program','Program files',[
-    command('export','Export the selected private program to a new GZF file',({options:o},c)=>service(c).export(scope(o),resolve(c.cwd,text(o.output,4096)),o.requestId===undefined?undefined:id(o.requestId)),
+    command('export','Export the selected private program to a new GZF file',({options:o},c)=>service(c).export(scope(o),resolve(c.cwd,text(o.output,4096)),o.requestId===undefined?undefined:id(o.requestId,'--request-id')),
       {permission:Permission.Update,options:[...selectedOptions,{flags:'--output <file>',description:'New output file; existing files are preserved',required:true},requestOption]}),
-    command('import','Import a GZF into a managed project',({options:o},c)=>service(c).change('import',projectName(o.project),{input:resolve(c.cwd,text(o.input,4096)),path:repositoryPath(o.path)},o.requestId===undefined?undefined:id(o.requestId)),
+    command('import','Import a GZF into a managed project',({options:o},c)=>service(c).change('import',projectName(o.project),{input:resolve(c.cwd,text(o.input,4096)),path:repositoryPath(o.path)},o.requestId===undefined?undefined:id(o.requestId,'--request-id')),
       {permission:Permission.Update,options:[projectOption,{flags:'--input <file>',description:'Saved Ghidra program file',required:true},{flags:'--path <path>',description:'New file path inside the project',required:true},requestOption]}),
   ])];
 }

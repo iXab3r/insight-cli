@@ -72,7 +72,7 @@ export function administrationCommands(service:(context:CommandContext)=>Adminis
       if(parameters.checkout_id!==undefined&&!/^\d+$/.test(String(parameters.checkout_id)))fail('invalid','Checkout ID must be an exact decimal integer.');
       if(parameters.access!==undefined){const level=String(parameters.access).toLowerCase().replaceAll('-','_'),access={read_only:0,readonly:0,read:0,write:1,admin:2,'0':0,'1':1,'2':2}[level];
         if(access===undefined)fail('invalid','Access must be read_only, write or admin.');parameters.access=access;}
-      return changing?service(c).change(leaf.operation,parameters,o.requestId===undefined?undefined:id(o.requestId)):service(c).read(leaf.operation,parameters);
+      return changing?service(c).change(leaf.operation,parameters,o.requestId===undefined?undefined:id(o.requestId,'--request-id')):service(c).read(leaf.operation,parameters);
     },{permission:leaf.gate,options:[...leaf.params.map(option),...(changing?[{flags:'--request-id <id>',description:'Retrieve this administration outcome after a lost response'}]:[])]});
     if(leaf.names.length===1)children.push(definition);
     else {const group=children.find(item=>item.name===leaf.names[0]);if(group)(group.children as CommandDefinition[]).push(definition);else children.push(command(leaf.names[0]!,`${leaf.names[0]} administration`,[definition]));}

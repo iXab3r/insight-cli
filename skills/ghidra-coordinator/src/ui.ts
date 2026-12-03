@@ -42,11 +42,11 @@ export function uiCommands(service:(c:CommandContext)=>UserInterface):CommandDef
       return service(c).read(scope(o),'cursor',type);
     },{permission:Permission.ReadOnly,options:[...selectedOptions,{flags:'--type <facet>',description:'Cursor facet or all',defaultValue:'all'}]}),
     command('tools','Read tools in the owned GUI context',({options:o},c)=>service(c).read(scope(o),'tools'),{permission:Permission.ReadOnly,options:selectedOptions}),
-    command('goto','Navigate the owned browser and verify the cursor',({options:o},c)=>service(c).change(scope(o),'goto',{address:address(o.address)},o.requestId===undefined?undefined:id(o.requestId)),
+    command('goto','Navigate the owned browser and verify the cursor',({options:o},c)=>service(c).change(scope(o),'goto',{address:address(o.address)},o.requestId===undefined?undefined:id(o.requestId,'--request-id')),
       {permission:Permission.Update,options:[...selectedOptions,{flags:'--address <address>',description:'Explicit address',required:true},request]}),
     command('prompt-policy','Temporarily control the owned GUI prompt policy',({options:o},c)=>{
       const action=text(o.action);if(!['status','enable','disable'].includes(action))fail('invalid','Prompt policy action must be status, enable or disable.');
-      return service(c).change(scope(o),'prompt_policy',{action,reason:text(o.reason,512),seconds:number(o.seconds,300,1)},o.requestId===undefined?undefined:id(o.requestId));
+      return service(c).change(scope(o),'prompt_policy',{action,reason:text(o.reason,512),seconds:number(o.seconds,300,1)},o.requestId===undefined?undefined:id(o.requestId,'--request-id'));
     },{permission:Permission.Update,options:[...selectedOptions,{flags:'--action <action>',description:'status, enable or disable',defaultValue:'status'},
       {flags:'--reason <text>',description:'Recorded policy reason',defaultValue:'automation'},{flags:'--seconds <count>',description:'Requested duration (1–300 seconds)',defaultValue:120},request]}),
   ])];
@@ -54,5 +54,5 @@ export function uiCommands(service:(c:CommandContext)=>UserInterface):CommandDef
 
 export function pluginCommands(service:(c:CommandContext)=>UserInterface):CommandDefinition[]{return [command('plugins','Configure plugins from enabled managed modules in an owned GUI',[
   command('list','Read enabled managed plugins in this GUI tool',({options:o},c)=>service(c).read(scope(o),'plugins_list'),{permission:Permission.ReadOnly,options:selectedOptions}),
-  command('set','Enable or disable one installed managed plugin with immediate readback',({options:o},c)=>{if(o.enabled!=='true'&&o.enabled!=='false')fail('invalid','enabled must be true or false.');return service(c).change(scope(o),'plugins_set',{plugin:text(o.plugin,512),enabled:o.enabled==='true'},o.requestId===undefined?undefined:id(o.requestId));},{permission:'Destructive',options:[...selectedOptions,{flags:'--plugin <class>',description:'Managed plugin ID from extensions capabilities',required:true},{flags:'--enabled <boolean>',description:'true or false',required:true},{flags:'--request-id <id>',description:'Retrieve the original plugin outcome without replay'}]})
+  command('set','Enable or disable one installed managed plugin with immediate readback',({options:o},c)=>{if(o.enabled!=='true'&&o.enabled!=='false')fail('invalid','enabled must be true or false.');return service(c).change(scope(o),'plugins_set',{plugin:text(o.plugin,512),enabled:o.enabled==='true'},o.requestId===undefined?undefined:id(o.requestId,'--request-id'));},{permission:'Destructive',options:[...selectedOptions,{flags:'--plugin <class>',description:'Managed plugin ID from extensions capabilities',required:true},{flags:'--enabled <boolean>',description:'true or false',required:true},{flags:'--request-id <id>',description:'Retrieve the original plugin outcome without replay'}]})
 ])];}

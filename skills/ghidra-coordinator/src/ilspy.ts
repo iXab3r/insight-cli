@@ -44,7 +44,7 @@ export function ilspyCommands(workspace:(c:CommandContext)=>Workspace):CommandDe
   if(Boolean(args.input)===Boolean(o.target))fail('invalid','Supply exactly one input path or --target.');
   if(o.type&&o.member)fail('invalid','Choose --type or --member.');
   const timeout=Number(o.timeoutSeconds);if(!Number.isSafeInteger(timeout)||timeout<1||timeout>1800)fail('invalid','timeout-seconds must be from 1 to 1800.');
-  const w=workspace(c),target=args.input?await w.importTarget(resolve(c.cwd,text(args.input,4096))):w.target(id(o.target)),session=o.session===undefined?undefined:w.session(id(o.session)).id,input=await w.artifacts.verify(target.input);
+  const w=workspace(c),target=args.input?await w.importTarget(resolve(c.cwd,text(args.input,4096))):w.target(id(o.target,'--target')),session=o.session===undefined?undefined:w.session(id(o.session,'--session')).id,input=await w.artifacts.verify(target.input);
   const directory=operation==='project'||operation==='resource';if(directory&&!o.output)fail('invalid','This operation requires --output DIRECTORY.');
   const stage=directory?join(c.appArguments.AppDataDirectory,'runtime/exports',randomUUID()):undefined;if(stage)await mkdir(stage,{recursive:true,mode:0o700});
   const parameters:string[]=['--disable-updatecheck'];

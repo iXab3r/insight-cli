@@ -101,7 +101,7 @@ export function number(value: unknown, maximum: number, minimum=0): number {
   if(!Number.isSafeInteger(result)||result<minimum||result>maximum)fail('invalid','Numeric argument is outside its declared range.');
   return result;
 }
-export function scope(options: Record<string,unknown>): Scope {return {session:id(options.session),target:id(options.target)};}
+export function scope(options: Record<string,unknown>): Scope {return {session:id(options.session,'--session'),target:id(options.target,'--target')};}
 const count=(context:GhidraContext)=>context.scalars.length+context.complexChanges.length;
 const revision=(value?:number)=>value===undefined?undefined:'R'+value;
 function comments(value: unknown) {
