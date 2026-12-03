@@ -440,9 +440,6 @@ export async function stopLocalServer(directory:string,c:CommandContext){
     try { local = JSON.parse(await readFile(join(directory,'server','local.json'),'utf8')); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
     if (!local.pid) return;
-    // A server whose PID the supervisor proved reused is retired without authenticating or signalling the new holder.
-    const control=c.appArguments?.AppDataDirectory;
-    if (local.toolProcessId && control && live(local.pid) && await retireReusedServer(directory,control,local)) return;
     if (live(local.pid)) {
       await serverIdentity(local,c);
       if(local.toolProcessId)await terminateProcess(c.appArguments.AppDataDirectory,local.toolProcessId,false,async r=>Number((await serverIdentity(local,c)).pid)===r.pid);

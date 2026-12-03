@@ -152,7 +152,7 @@ test('runtime inventory trusts only a matching Ghidra receipt that proves the sa
 });
 
 test('server retirement follows only the supervisor decision, never a held live child',async t=>{
- const {mkdir,writeFile:write,readdir:list}=await import('node:fs/promises'),{retireReusedServer,stopLocalServer}=await import('../src/server.js'),{processIdentity}=await import('../src/tool-runtime/identity.js');
+ const {mkdir,writeFile:write,readdir:list}=await import('node:fs/promises'),{retireReusedServer}=await import('../src/server.js'),{processIdentity}=await import('../src/tool-runtime/identity.js');
  const control=await fixture(t),workspace=join(control,'workspace');await mkdir(join(workspace,'server'),{recursive:true});
  const local=(pid:number,toolProcessId:string)=>({mode:'local',instance:'server_fixture',origin:'ghidra://127.0.0.1:1',repository:'r',readerUser:'reader',publisherUser:'publisher',
   readerSecret:'reader-ref',publisherSecret:'publisher-ref',keySecret:'key-ref',tokenSecret:'token-ref',port:1,identityPort:2,phase:'running',pid,toolProcessId});
@@ -164,16 +164,16 @@ test('server retirement follows only the supervisor decision, never a held live 
  // Not even a terminal receipt with a valid recorded end retires a child this owner holds.
  await atomicWrite(recordPath,{...record,state:'exited',endedAt:new Date().toISOString(),identity:await otherBirth((await processIdentity(child.pid!))!.birth)});
  assert.equal(await retireReusedServer(workspace,control,local(child.pid!,child.toolProcessId) as never),false);assert.equal(child.exitCode,null);
- // A proven reuse is retired by stopLocalServer without authenticating or signalling the new holder.
+ // A proven reuse is retired without authenticating or signalling the new holder.
  const {id}=await staleRow(control,{tool:'ghidra',role:'server',metadata:{serverDirectory:workspace}});
  await write(join(workspace,'server/local.json'),JSON.stringify(local(process.pid,id)));
- await stopLocalServer(workspace,{appArguments:{AppDataDirectory:control}} as never);
+ assert.equal(await retireReusedServer(workspace,control,local(process.pid,id) as never),true);
  const after=JSON.parse(await readFile(join(workspace,'server/local.json'),'utf8'));assert.equal(after.phase,'stopped');assert.equal(after.pid,undefined);
  assert.ok((await list(join(workspace,'server'))).some(name=>name.startsWith('retired-local-')));process.kill(process.pid,0);
  // A finalized receipt with a valid recorded end retires too, once the PID's holder is proven to be another process.
  const finalized=await staleRow(control,{tool:'ghidra',role:'server',state:'exited',phase:'exec_authorized',endedAt:new Date().toISOString(),metadata:{serverDirectory:workspace}});
  await write(join(workspace,'server/local.json'),JSON.stringify(local(process.pid,finalized.id)));
- await stopLocalServer(workspace,{appArguments:{AppDataDirectory:control}} as never);
+ assert.equal(await retireReusedServer(workspace,control,local(process.pid,finalized.id) as never),true);
  assert.equal(JSON.parse(await readFile(join(workspace,'server/local.json'),'utf8')).phase,'stopped');
  // The same receipt naming this live process's own birth proves nothing: retirement is refused.
  await atomicWrite(finalized.path,{...finalized.row,identity:(await processIdentity(process.pid))!.birth});
@@ -194,6 +194,9 @@ test('server retirement follows only the supervisor decision, never a held live 
  await write(join(workspace,'server/local.json'),JSON.stringify(local(process.pid,copied.id)));
  assert.equal(await retireReusedServer(workspace,other,local(process.pid,copied.id) as never),false);
  assert.deepEqual((await runtimeProcesses(control,other)).map(p=>p.kind),['server']);
+ // A PID stored as a string proves nothing, even though the live process answers a liveness probe.
+ const stringPid=await staleRow(control,{tool:'ghidra',role:'server',pid:String(process.pid),metadata:{serverDirectory:workspace}});
+ assert.equal(await recordedProcessGone(control,stringPid.id),undefined);
  // A missing historical server directory proves nothing and does not throw; authenticated stop decides instead.
  const missing=await staleRow(control,{tool:'ghidra',role:'server',metadata:{serverDirectory:join(control,'removed-workspace')}});
  assert.equal(await retireReusedServer(workspace,control,local(process.pid,missing.id) as never),false);

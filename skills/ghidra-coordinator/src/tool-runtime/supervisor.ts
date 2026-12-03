@@ -34,10 +34,10 @@ export async function recordedProcessGone(directory:string,id:string):Promise<Pr
  // One snapshot: the receipt whose profile is checked is the one whose birth is compared, and callers validate
  // their own fields (tool, role, PID, root) on this returned snapshot.
  const stored=await readJson<ProcessRecord>(join(directory,'runtime/processes',id+'.json'));
- if(!stored||stored.id!==id||!stored.pid||heldByThisOwner(id)||!ownedByProfile(directory,id,stored))return undefined;
+ if(!stored||stored.id!==id||!Number.isSafeInteger(stored.pid)||Number(stored.pid)<1||heldByThisOwner(id)||!ownedByProfile(directory,id,stored))return undefined;
  // A stored terminal state without its exact recorded end is ambiguous; a stored phase is never proof.
  if(['exited','failed'].includes(stored.state)&&!validEnd(stored.endedAt))return undefined;
- const current=await processIdentity(stored.pid);return !current||birthChanged(stored.identity,current)?stored:undefined;
+ const current=await processIdentity(Number(stored.pid));return !current||birthChanged(stored.identity,current)?stored:undefined;
 }
 /** The receipt belongs to this profile directory, directly or through a proven alias of it. */
 function ownedByProfile(directory:string,id:string,record:ProcessRecord){
