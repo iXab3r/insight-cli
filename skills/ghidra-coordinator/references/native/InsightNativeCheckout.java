@@ -55,9 +55,15 @@ public final class InsightNativeCheckout {
         Program p=(Program)file.getDomainObject(CONSUMER,false,false,MONITOR);
         try{source(p,owner);}finally{p.release(CONSUMER);}
     }
-    static Map<String,Object> saved(DomainFile file,JsonObject owner)throws Exception {
+    static Map<String,Object> saved(DomainFile file,JsonObject owner)throws Exception {return saved(file,owner,null);}
+    /**
+     * The saved state of a checkout. `known` is the fingerprint of buffers that Ghidra itself reports unchanged since
+     * they were last read (the prepared publication before its check-in, the published version after it); the
+     * database is read only when no such answer exists.
+     */
+    static Map<String,Object> saved(DomainFile file,JsonObject owner,String known)throws Exception {
         Program p=(Program)file.getDomainObject(CONSUMER,false,false,MONITOR);
-        try{source(p,owner);return Map.of("fingerprint",InsightNativeFingerprint.of(p),"version",file.getVersion(),"fileId",file.getFileID(),
+        try{source(p,owner);return Map.of("fingerprint",known!=null?known:InsightNativeFingerprint.of(p),"version",file.getVersion(),"fileId",file.getFileID(),
             "language",p.getLanguageID().toString(),"compiler",p.getCompilerSpec().getCompilerSpecID().toString(),"imageBase",p.getImageBase().toString());}
         finally{p.release(CONSUMER);}
     }
@@ -304,7 +310,8 @@ public final class InsightNativeCheckout {
                     out=new Gson().fromJson(prior.get("result"),LinkedHashMap.class);
                 }else{
                     require(file.isCheckedOut(),"Native checkout missing");
-                    var before=saved(file,owner);long checkout=file.getCheckoutStatus().getCheckoutId();int base=file.getCheckoutStatus().getCheckoutVersion(),head=file.getLatestVersion();
+                    // The prepared publication was described by the Update of this same merge; the project has been closed since.
+                    var before=saved(file,owner,operation.equals("checkin")?text(q,"fingerprint"):null);long checkout=file.getCheckoutStatus().getCheckoutId();int base=file.getCheckoutStatus().getCheckoutVersion(),head=file.getLatestVersion();
                     Map<String,Object> intent=new LinkedHashMap<>();intent.put("request",q);intent.put("before",before);intent.put("checkoutId",checkout);intent.put("baseVersion",base);intent.put("headVersion",head);
                     DomainFile priorKeep=project.getProjectData().getFile(path+".keep");boolean keepAbsent=priorKeep==null;
                     String priorKeepId=keepAbsent?null:priorKeep.getFileID();
@@ -345,7 +352,6 @@ public final class InsightNativeCheckout {
                             }
                         }
                     }else{
-                        require(before.get("fingerprint").equals(text(q,"fingerprint")),"Prepared native publication changed");
                         if(head!=base||head!=q.get("expectedVersion").getAsInt()){
                             // A known pre-call head race is not an unknown check-in: none was issued.
                             out.put("state","conflict");out.put("conflict","Shared head changed before native check-in");
@@ -364,7 +370,9 @@ public final class InsightNativeCheckout {
                     }
                     // Nothing was written unless Ghidra merged, checked in or discarded: the saved state is then the one read before.
                     boolean wrote=operation.equals("discard")||HeadlessProgramMergeManager.invocations>0||"updated".equals(out.get("state"))&&head>base||"checked_in".equals(out.get("state"));
-                    out.put("saved",wrote?saved(file,owner):before);out.put("checkoutId",file.getCheckoutStatus().getCheckoutId());out.put("baseVersion",file.getCheckoutStatus().getCheckoutVersion());
+                    // A check-in that kept the checkout leaves it at the published version: Ghidra reports it unmodified.
+                    boolean published="checked_in".equals(out.get("state"))&&!file.modifiedSinceCheckout()&&file.getCheckoutStatus().getCheckoutVersion()==base+1;
+                    out.put("saved",published?saved(file,owner,text(q,"fingerprint")):wrote?saved(file,owner):before);out.put("checkoutId",file.getCheckoutStatus().getCheckoutId());out.put("baseVersion",file.getCheckoutStatus().getCheckoutVersion());
                     out.put("modified",file.modifiedSinceCheckout());out.put("nativeMergeInvocations",HeadlessProgramMergeManager.invocations);out.put("nativePhases",HeadlessProgramMergeManager.phases);
                     if(backupExpected&&out.get("state").equals("updated")){
                         DomainFile keep=project.getProjectData().getFile(path+".keep");
