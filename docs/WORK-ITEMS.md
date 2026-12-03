@@ -333,3 +333,23 @@ source, native groups, package and OS boundaries. New program edits retain compl
 publication/conflict rules. Native VT is a tool object inside the existing research scope;
 FID and BSim use their actual SDK databases. Live writes remain separate uncertain effects.
 No automatic publication, universal DB merge or generic plugin manager was added.
+
+
+## Session lifecycle follow-up for 0.8.0 (2026-12-03)
+
+[Issue 141](https://github.com/iXab3r/insight-cli/issues/141) is delivered in 0.8.0: warm context
+workers, native checkouts that follow Ghidra's own answers instead of database hashes, and
+`ghidra changes recover-unsaved` / `discard-unsaved` for Ghidra recovery data. The owner closed the
+work for release with these items open:
+
+- The independent review of the last commit before the version change had not reported when the
+  release was prepared; its findings, if any, are follow-up work.
+- No session-lifecycle measurement on a database of about 215 MB.
+- Worker lease coverage: the Java lease is exercised only by an opt-in SDK test; heartbeat cadence,
+  a worker surviving its owner's exit and capacity release have no executable test.
+- Hung-worker retirement (`backend_unresponsive`) is executed only on macOS ARM64.
+- One live disposal-proof run on a loaded host failed with `Native file missing` while creating a
+  working project; it did not repeat and its cause is not established.
+- `tool-supervisor` "an exited collector does not permit removal…" is timing-sensitive on a loaded host.
+- In the native `create` branch the program is opened before the recovery-data guard.
+- The saved-state identity is still named `fingerprint`, although nothing hashes a database for it.
