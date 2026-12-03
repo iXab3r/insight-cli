@@ -8,7 +8,7 @@ import {ghidraBudget} from './budgets.js';
 import {launchProcess,terminateProcess,processStatus} from './tool-runtime/supervisor.js';
 import {runTool} from './tool-runtime/run.js';
 import {verifyGhidraProcess} from './ghidra-processes.js';
-import {processIdentity,birthChanged} from './tool-runtime/identity.js';
+import {processIdentity} from './tool-runtime/identity.js';
 import { CliError, type CommandContext } from '@eyeauras/cli-factory';
 import {runtimeProcesses} from './runtime-manager.js';
 import { type ChildProcess } from 'node:child_process';
@@ -1933,8 +1933,8 @@ public class ${name} extends GhidraScript {
         row.installation!==binding.runtimeFingerprint||typeof row.identity!=='string'||!row.identity||typeof row.metadata?.contextRoot!=='string'||
         resolve(row.metadata.contextRoot)!==resolve(binding.root))return false;
       if(['exited','failed'].includes(row.state)&&typeof row.endedAt==='string'&&Number.isFinite(Date.parse(row.endedAt)))return true;
-      if(row.phase!=='pid_identity_changed')return false;
-      return birthChanged(row.identity,await processIdentity(binding.pid));
+      // Only the supervisor's own decision proves reuse: it also refuses a child this owner still holds.
+      return row.state==='exited'&&row.phase==='pid_identity_changed';
     }catch{return false;}
   }
 }

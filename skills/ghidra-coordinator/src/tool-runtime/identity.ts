@@ -18,8 +18,11 @@ function canonicalDarwinBirth(birth:string){
 /** Exactly what this platform's probe emits; placeholders and foreign, malformed or non-canonical values never compare. */
 export function comparableBirth(birth:unknown):birth is string{
  if(typeof birth!=='string')return false;
- if(process.platform==='linux')return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:(0|[1-9]\d*)$/.test(birth); // boot ID : start ticks
- if(process.platform==='win32')return /^(0|[1-9]\d*)$/.test(birth); // UTC creation ticks
+ const counter=(value:string,max:bigint)=>/^(0|[1-9]\d{0,19})$/.test(value)&&BigInt(value)<=max;
+ if(process.platform==='linux'){ // boot ID : start ticks (unsigned 64-bit)
+  const m=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:(\d+)$/.exec(birth);return Boolean(m&&counter(m[1]!,18446744073709551615n));
+ }
+ if(process.platform==='win32')return counter(birth,3155378975999999999n); // UTC creation ticks up to DateTime.MaxValue
  if(process.platform==='darwin')return canonicalDarwinBirth(birth);
  return false;
 }

@@ -1,7 +1,7 @@
 import {ghidraBudget} from './budgets.js';
 import {CliError} from '@eyeauras/cli-factory';
 import {launchProcess,terminateProcess,processStatus,listProcesses} from './tool-runtime/supervisor.js';
-import {processIdentity,comparableBirth,birthChanged} from './tool-runtime/identity.js';
+import {processIdentity} from './tool-runtime/identity.js';
 import {runTool} from './tool-runtime/run.js';
 import type { CommandContext } from '@eyeauras/cli-factory';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
@@ -35,10 +35,10 @@ async function forgetAuthority(directory:string){await rm(join(directory,'server
 export async function retireReusedServer(directory:string,control:string,local:LocalServer){
   if(!local.pid||!local.toolProcessId)return false;
   const row=await processStatus(control,local.toolProcessId);
-  if(row.phase!=='pid_identity_changed'||row.tool!=='ghidra'||row.role!=='server'||row.pid!==local.pid||!comparableBirth(row.identity)||typeof row.metadata?.serverDirectory!=='string'||await realpath(row.metadata.serverDirectory)!==await realpath(directory))return false;
+  // Only the supervisor's own decision proves reuse: it also refuses a child this owner still holds.
+  if(row.state!=='exited'||row.phase!=='pid_identity_changed'||row.tool!=='ghidra'||row.role!=='server'||row.pid!==local.pid||typeof row.metadata?.serverDirectory!=='string'||await realpath(row.metadata.serverDirectory)!==await realpath(directory))return false;
   const observed=await processIdentity(local.pid);
-  if(!observed||!birthChanged(row.identity,observed))return false;
-  await durable(join(directory,'server','retired-local-'+randomUUID()+'.json'),{schema:1,reason:'Original server birth is no longer alive; reused PID was not signaled.',local:{...local},process:row,observedBirth:observed.birth});
+  await durable(join(directory,'server','retired-local-'+randomUUID()+'.json'),{schema:1,reason:'Original server birth is no longer alive; reused PID was not signaled.',local:{...local},process:row,observedBirth:observed?.birth??null});
   local.phase='stopped';delete local.pid;delete local.toolProcessId;
   await durable(join(directory,'server','local.json'),local);await forgetAuthority(directory);return true;
 }
@@ -438,6 +438,9 @@ export async function stopLocalServer(directory:string,c:CommandContext){
     try { local = JSON.parse(await readFile(join(directory,'server','local.json'),'utf8')); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
     if (!local.pid) return;
+    // A server whose PID the supervisor proved reused is retired without authenticating or signalling the new holder.
+    const control=c.appArguments?.AppDataDirectory;
+    if (local.toolProcessId && control && live(local.pid) && await retireReusedServer(directory,control,local)) return;
     if (live(local.pid)) {
       await serverIdentity(local,c);
       if(local.toolProcessId)await terminateProcess(c.appArguments.AppDataDirectory,local.toolProcessId,false,async r=>Number((await serverIdentity(local,c)).pid)===r.pid);

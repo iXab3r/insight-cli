@@ -89,7 +89,7 @@ test('a reused PID settles its record as ended with an unknown outcome and is ne
  await assertUnused(root,'fixture');assert.equal((await listProcesses(root)).filter(r=>!['exited','failed'].includes(r.state)).length,0);
  assert.equal((await terminateProcess(root,id,true)).state,'already_exited');process.kill(process.pid,0);
  // Placeholders, malformed values and a missing birth prove nothing.
- for(const identity of ['unavailable','unverified','synthetic-reused-birth','Foo Bar 99 99:99:99 9999','-'.repeat(36)+':1','0042',undefined]){
+ for(const identity of ['unavailable','unverified','synthetic-reused-birth','Foo Bar 99 99:99:99 9999','-'.repeat(36)+':1','0042','9'.repeat(100),'01234567-89ab-cdef-0123-456789abcdef:'+'9'.repeat(100),undefined]){
   await atomicWrite(path,{...row,identity});assert.equal((await processStatus(root,id)).state,'unverified');
   await assert.rejects(assertUnused(root,'fixture'),/active or unverified/);await assert.rejects(terminateProcess(root,id,true),/unverified/);
  }
@@ -137,6 +137,30 @@ test('runtime inventory trusts only a matching Ghidra receipt that proves the sa
   [{metadata:{contextRoot:control}},'another root'],[{pid:process.pid+1,identity:undefined},'another PID']] as const){
   await atomicWrite(path,{...row,...patch});assert.equal(await count(),1,reason);
  }
+ // A terminal state without a recorded end or a reuse proof is not terminal evidence.
+ const {processIdentity}=await import('../src/tool-runtime/identity.js');
+ await atomicWrite(path,{...row,state:'exited',identity:(await processIdentity(process.pid))!.birth});assert.equal(await count(),1,'exited without endedAt');
+ // A binding and receipt that both name a different root do not settle the scanned binding.
+ await atomicWrite(path,{...row,metadata:{contextRoot:control}});
+ await write(join(context,'process.json'),JSON.stringify({...binding,toolProcessId:id,root:control}));assert.equal(await count(),1,'another scanned root');
+});
+
+test('server retirement follows only the supervisor decision, never a held live child',async t=>{
+ const {mkdir,writeFile:write,readdir:list}=await import('node:fs/promises'),{retireReusedServer,stopLocalServer}=await import('../src/server.js'),{processIdentity}=await import('../src/tool-runtime/identity.js');
+ const control=await fixture(t),workspace=join(control,'workspace');await mkdir(join(workspace,'server'),{recursive:true});
+ const local=(pid:number,toolProcessId:string)=>({mode:'local',instance:'server_fixture',origin:'ghidra://127.0.0.1:1',repository:'r',readerUser:'reader',publisherUser:'publisher',
+  readerSecret:'reader-ref',publisherSecret:'publisher-ref',keySecret:'key-ref',tokenSecret:'token-ref',port:1,identityPort:2,phase:'running',pid,toolProcessId});
+ // A live child this owner holds: a conflicting canonical birth in its receipt does not retire it.
+ const child=await launchProcess(control,{tool:'ghidra',role:'server',installation:'fixture',metadata:{serverDirectory:workspace}},process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});
+ const recordPath=join(control,'runtime/processes',child.toolProcessId+'.json'),record=JSON.parse(await readFile(recordPath,'utf8'));
+ await atomicWrite(recordPath,{...record,identity:await otherBirth((await processIdentity(child.pid!))!.birth)});
+ assert.equal(await retireReusedServer(workspace,control,local(child.pid!,child.toolProcessId) as never),false);assert.equal(child.exitCode,null);
+ // A proven reuse is retired by stopLocalServer without authenticating or signalling the new holder.
+ const {id}=await staleRow(control,{tool:'ghidra',role:'server',metadata:{serverDirectory:workspace}});
+ await write(join(workspace,'server/local.json'),JSON.stringify(local(process.pid,id)));
+ await stopLocalServer(workspace,{appArguments:{AppDataDirectory:control}} as never);
+ const after=JSON.parse(await readFile(join(workspace,'server/local.json'),'utf8'));assert.equal(after.phase,'stopped');assert.equal(after.pid,undefined);
+ assert.ok((await list(join(workspace,'server'))).some(name=>name.startsWith('retired-local-')));process.kill(process.pid,0);
 });
 
 test('a PID proven reused between the two status reads of a stop is not signalled or recorded as stopped',async t=>{

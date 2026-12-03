@@ -144,8 +144,9 @@ remain reported prerequisites where redistribution/automatic installation is una
   still holds the child; a stop that observes this between its reads sends no signal and records no
   stop. An unreadable, malformed or missing birth proves nothing and stays unverified, as does a
   receipt moved or copied from another profile location (a moved collector keeps blocking because
-  its helpers cannot be inspected). A Ghidra worker or server binding is settled by its bound
-  supervisor receipt only for the same tool, role, PID and root. Windows and Unix guarantees have
+  its helpers cannot be inspected). Consumers act only on the supervisor's own decision: a Ghidra
+  worker or server binding is settled or retired by its bound receipt only for the same tool, role,
+  PID and scanned root, with a recorded end or that reuse proof. Windows and Unix guarantees have
   separate acceptance evidence; an unsupported guarantee is a visible limitation.
 - After restart, reconcile records without automatically replaying scripts, publication or debuggee
   execution. External installations are never deleted. External running servers/processes are not
