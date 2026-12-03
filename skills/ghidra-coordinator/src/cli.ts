@@ -330,13 +330,13 @@ export function createDefinition(options: Options = {}): CliDefinition {
           const items=owner.selected(c).workspace.targets(number(o.limit,100,1),number(o.offset,2147483647));
           return {items:items.map(targetView),offset:o.offset,limit:o.limit,truncated:items.length===o.limit};
         },{permission:Permission.ReadOnly,options:paged}),
-        command('show <target>','Show an input identity',({args},c)=>targetView(owner.selected(c).workspace.target(id(args.target))),{permission:Permission.ReadOnly}),
+        command('show <target>','Show an input identity',({args},c)=>targetView(owner.selected(c).workspace.target(id(args.target,'target'))),{permission:Permission.ReadOnly}),
       ]),
       command('sessions','Inspect durable sessions',[
         command('list','List independent sessions',({options:o},c)=>{const items=owner.selected(c).workspace.sessions(number(o.limit,100,1),number(o.offset,2147483647));return {items,offset:o.offset,limit:o.limit,truncated:items.length===Number(o.limit)};},{permission:Permission.ReadOnly,options:paged}),
         command('status <session>','Inspect saved work and unresolved outcomes',({args,options:o},c)=>{
-          const selected=owner.selected(c),session=id(args.session);selected.workspace.session(session);
-          if(o.target)return selected.research.status({session,target:id(o.target)});
+          const selected=owner.selected(c),session=id(args.session,'session');selected.workspace.session(session);
+          if(o.target)return selected.research.status({session,target:id(o.target,'--target')});
           const limit=number(o.limit,100,1),offset=number(o.offset,2147483647),contexts=selected.workspace.contexts(session,limit,offset);
           return {session,contexts:contexts.map(context=>selected.research.status(context)),limit,offset,truncated:contexts.length===limit};
         },{permission:Permission.ReadOnly,options:[{flags:'--target <id>',description:'Inspect one target context'},...paged]}),
@@ -344,7 +344,7 @@ export function createDefinition(options: Options = {}): CliDefinition {
       command('ghidra','Research through an isolated saved context',[
         command('migrate','Explicitly migrate retained legacy models; repeat to resume',({options:o},c)=>{
           if(Boolean(o.target)===Boolean(o.all))fail('invalid','Select exactly one --target or --all.');
-          return owner.migrate(c,o.target===undefined?undefined:id(o.target),Boolean(o.dryRun));
+          return owner.migrate(c,o.target===undefined?undefined:id(o.target,'--target'),Boolean(o.dryRun));
         },{permission:Permission.ReadOnly,options:[{flags:'--target <id>',description:'Migrate one immutable target'},{flags:'--all',description:'Inspect or migrate every Ghidra target in this profile'},{flags:'--dry-run',description:'Inspect without checkout, check-in or context changes'}]}),
         command('gc','Reclaim redundant copies: unreferenced snapshots, duplicate exports, stopped detached projects and unchanged checkouts',({options:o},c)=>owner.collect(c,Boolean(o.dryRun)),
           {permission:Permission.ReadOnly,options:[{flags:'--dry-run',description:'Report reclaimable and retained storage without changing it'}]}),
@@ -365,23 +365,24 @@ export function createDefinition(options: Options = {}): CliDefinition {
           },{permission:Permission.Update,options:[{flags:'--initial-import-seconds <seconds>',description:'Initial import/analysis: 1–86400 seconds'},
             {flags:'--save-seconds <seconds>',description:'Native save/export: 1–3600 seconds'}]})
         ]),
-        command('abandon','Retain an uncertain legacy detached program attempt and resume its previous saved view',({options:o},c)=>owner.selected(c).research.abandon(scope(o),id(o.requestId),Boolean(o.acknowledgeUnknownEffects)),
+        command('abandon','Retain an uncertain legacy detached program attempt and resume its previous saved view',({options:o},c)=>owner.selected(c).research.abandon(scope(o),id(o.requestId,'--request-id'),Boolean(o.acknowledgeUnknownEffects)),
           {permission:'Destructive',options:[...scoped,{flags:'--request-id <id>',description:'Original unresolved request ID from `insight-cli sessions status <session> --target <target>`',required:true},{flags:'--acknowledge-unknown-effects',description:'Acknowledge that the abandoned effect remains unknown; no script is replayed'}]}),
-        command('refresh','Receive safe shared changes while retaining local conflicts',({options:o},c)=>owner.selected(c).research.refresh(scope(o),o.requestId===undefined?undefined:id(o.requestId)),
+        command('refresh','Receive safe shared changes while retaining local conflicts',({options:o},c)=>owner.selected(c).research.refresh(scope(o),o.requestId===undefined?undefined:id(o.requestId,'--request-id')),
           {permission:Permission.Update,options:[...scoped,request]}),
-        command('merge','Publish the complete selected context or retain every conflict; the context stays open at the published version',({options:o},c)=>owner.selected(c).research.merge(scope(o),o.requestId===undefined?undefined:id(o.requestId),Boolean(o.close)),
+        command('merge','Publish the complete selected context or retain every conflict; the context stays open at the published version',({options:o},c)=>owner.selected(c).research.merge(scope(o),o.requestId===undefined?undefined:id(o.requestId,'--request-id'),Boolean(o.close)),
           {permission:Permission.Update,options:[...scoped,request,{flags:'--close',description:'Release the working copy after publishing instead of continuing in it'}]}),
         command('open [input]','Start independent work or continue a context',async({args,options:o},c)=>{
           if(Boolean(args.input)===Boolean(o.target))fail('invalid','Supply exactly one input path or --target.');
           return owner.openCommand(c,async selected=>{
-          const target=args.input?(await selected.workspace.importTarget(resolve(c.cwd,text(args.input,4096)))).id:id(o.target);
+          const target=args.input?(await selected.workspace.importTarget(resolve(c.cwd,text(args.input,4096)))).id:id(o.target,'--target');
           let previous;
           try{previous=selected.workspace.model(target).settings;}catch(error){if(!String((error as {code?:string}).code).endsWith('.notFound'))throw error;}
           const settings={...previous,autoAnalyze:typeof o.analysis==='boolean'?o.analysis:previous?.autoAnalyze??false,
             ...(o.language?{language:text(o.language)}:{}),...(o.compilerSpec?{compilerSpec:text(o.compilerSpec)}:{}),
             ...(o.imageBase?{imageBase:text(o.imageBase)}:{}),...(o.loader?{loader:text(o.loader,512)}:{}),
             ...(o.loaderOptions!==undefined?{loaderOptions:object(parseDomainJson(text(o.loaderOptions,16000))) as Record<string,string|number|boolean>}:{})};
-          return selected.research.open(target,text(o.session),settings,o.requestId===undefined?undefined:id(o.requestId),mode(o.mode));
+          const session=text(o.session);
+          return selected.research.open(target,session==='new'?session:id(session,'--session'),settings,o.requestId===undefined?undefined:id(o.requestId,'--request-id'),mode(o.mode));
           });
         },{permission:Permission.Update,options:[{flags:'--session <id>',description:'Use new for independent work, or an existing session',required:true},
           {flags:'--target <id>',description:'Continue existing input instead of supplying a file'},request,
@@ -408,7 +409,7 @@ export function createDefinition(options: Options = {}): CliDefinition {
             const selected=owner.selected(c),who=scope(o),name=text(o.name,512),fields=structureFields(o.fields);
             if(o.replacePlaceholder){
               const parameters={path:name.startsWith('/')?name:'/'+name,fields,packing:-1,alignment:0,replace_placeholder:true};
-              return selected.research.mutate(who,'/sdk/type-structure',parameters,async()=>({}),o.requestId===undefined?undefined:id(o.requestId),
+              return selected.research.mutate(who,'/sdk/type-structure',parameters,async()=>({}),o.requestId===undefined?undefined:id(o.requestId,'--request-id'),
                 (backend,snapshot,response)=>verifyMutation(backend,snapshot,'/sdk/type-structure',parameters,response));
             }
             return selected.research.mutate(who,'/create_struct',{name,fields},async(backend)=>{
@@ -416,7 +417,7 @@ export function createDefinition(options: Options = {}): CliDefinition {
               if(result.name!==name||!Array.isArray(result.fields)||result.fields.length!==fields.length)fail('partial','Structure readback omitted fields or changed its name.');
               for(let i=0;i<fields.length;i++)if(object(result.fields[i]).name!==fields[i]!.name)fail('partial','Structure readback changed a field name.');
               return result;
-            },o.requestId===undefined?undefined:id(o.requestId));
+            },o.requestId===undefined?undefined:id(o.requestId,'--request-id'));
           },{permission:Permission.Update,options:[...scoped,{flags:'--name <name>',description:'New structure name',required:true},
             {flags:'--fields <json>',description:'Array of {name,type,offset?}',required:true},{flags:'--replace-placeholder',description:'Replace only an existing empty structure, with independently verified saved layout'},request]}),
         ]),
@@ -429,7 +430,7 @@ export function createDefinition(options: Options = {}): CliDefinition {
               initialized:o.initialized!==false,overlay:Boolean(o.overlay),volatile:Boolean(o.volatile),comment:o.comment===undefined?'':text(o.comment,16000),
               fill_byte:o.fillByte===undefined?0:number(o.fillByte,255),...(o.bytesHex===undefined?{}:{bytes_hex:o.bytesHex}),...(o.bytesBase64===undefined?{}:{bytes_base64:o.bytesBase64})};
             const expected=blockContent(parameters);parameters.size=expected.size;
-            return selected.research.mutate(who,'/create_memory_block',parameters,async()=>({}),o.requestId===undefined?undefined:id(o.requestId),
+            return selected.research.mutate(who,'/create_memory_block',parameters,async()=>({}),o.requestId===undefined?undefined:id(o.requestId,'--request-id'),
               (backend,snapshot,response)=>verifyMutation(backend,snapshot,'/create_memory_block',parameters,response));
           },{permission:Permission.Update,options:[...scoped,at,{flags:'--name <name>',description:'Memory block name',required:true},
             {flags:'--size <bytes>',description:'Positive size up to 16 MiB; defaults to content length'},
@@ -452,7 +453,7 @@ export function createDefinition(options: Options = {}): CliDefinition {
           command('set-function-prototype','Set a C prototype and optional explicit compiler-supported calling convention',({options:o},c)=>{
             const selected=owner.selected(c),who=scope(o),parameters={function_address:address(o.address),prototype:text(o.prototype,16000),
               ...(o.callingConvention===undefined?{}:{calling_convention:text(o.callingConvention,512)})};
-            return selected.research.mutate(who,'/set_function_prototype',parameters,async()=>({}),o.requestId===undefined?undefined:id(o.requestId),
+            return selected.research.mutate(who,'/set_function_prototype',parameters,async()=>({}),o.requestId===undefined?undefined:id(o.requestId,'--request-id'),
               (backend,snapshot,response)=>verifyMutation(backend,snapshot,'/set_function_prototype',parameters,response));
           },{permission:Permission.Update,options:[...scoped,at,{flags:'--prototype <signature>',description:'Complete C prototype',required:true},
             {flags:'--calling-convention <name>',description:'Explicit convention supported by the selected compiler specification'},request]}),
@@ -460,7 +461,7 @@ export function createDefinition(options: Options = {}): CliDefinition {
           command('decompile','Read a bounded Unicode window of one decompiled function',({options:o},c)=>owner.selected(c).research.function(scope(o),address(o.address),true,{limit:number(o.limitChars??16000,32768,1),offset:number(o.offsetChars??0,4*1024**2)}),{permission:Permission.ReadOnly,options:[...scoped,at,{flags:'--limit-chars <count>',description:'Return 1–32768 Unicode characters',defaultValue:16000},{flags:'--offset-chars <count>',description:'Skip Unicode characters in the returned native text',defaultValue:0}]}),
           command('rename','Record a saved private name',({options:o},c)=>{
             const name=text(o.name,512);if(name!==name.trim())fail('invalid','Function name may not have leading or trailing whitespace.');
-            return owner.selected(c).research.edit(scope(o),address(o.address),'function.name',name,o.requestId===undefined?undefined:id(o.requestId),resolution(o));
+            return owner.selected(c).research.edit(scope(o),address(o.address),'function.name',name,o.requestId===undefined?undefined:id(o.requestId,'--request-id'),resolution(o));
           },{permission:Permission.Update,options:[...scoped,at,{flags:'--name <name>',description:'Desired function name',required:true},request,...resolveOptions]}),
         ]),
         command('comments','Read or edit listing comments',[
@@ -469,7 +470,7 @@ export function createDefinition(options: Options = {}): CliDefinition {
           command('set','Record a saved private comment or clear it',({options:o},c)=>{
             if(Boolean(o.clear)===(o.text!==undefined))fail('invalid','Supply exactly one --text or --clear.');
             return owner.selected(c).research.edit(scope(o),address(o.address),'comment.'+commentKind(o.kind) as 'comment.eol',
-              o.clear?null:scalarText(o.text),o.requestId===undefined?undefined:id(o.requestId),resolution(o));
+              o.clear?null:scalarText(o.text),o.requestId===undefined?undefined:id(o.requestId,'--request-id'),resolution(o));
           },{permission:Permission.Update,options:[...scoped,at,{flags:'--kind <kind>',description:'eol, pre, post, plate or repeatable',required:true},
             {flags:'--text <text>',description:'Desired text; empty text clears to null'},{flags:'--clear',description:'Clear this comment to null'},request,...resolveOptions]}),
         ]),

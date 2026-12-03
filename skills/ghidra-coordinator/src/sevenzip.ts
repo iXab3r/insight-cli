@@ -41,7 +41,7 @@ export function sevenzipCommands(workspace:(c:CommandContext)=>Workspace):Comman
  const common=[{flags:'--target <id>',description:'Reuse an immutable input target'},{flags:'--timeout-seconds <seconds>',description:'Per-process deadline (1–600)',defaultValue:120}];
  const operation=(name:'list'|'test'|'extract')=>command(name+' [input]',name==='list'?'Inspect a bounded archive inventory':name==='test'?'Check container integrity without extracting':'Recover regular files into a new ordinary directory',async({args,options:o},c)=>{
   if(Boolean(args.input)===Boolean(o.target))fail('invalid','Supply exactly one input path or --target.');
-  const w=workspace(c),target=args.input?await w.importTarget(resolve(c.cwd,text(args.input,4096))):w.target(id(o.target));const input=await w.artifacts.verify(target.input),timeoutMs=number(o.timeoutSeconds,600,1)*1000;
+  const w=workspace(c),target=args.input?await w.importTarget(resolve(c.cwd,text(args.input,4096))):w.target(id(o.target,'--target'));const input=await w.artifacts.verify(target.input),timeoutMs=number(o.timeoutSeconds,600,1)*1000;
   return sevenzipInstaller(c).use(async selected=>{
    const invoke=(role:string,parameters:string[],extra:Partial<Parameters<typeof runTool>[1]>={})=>runTool(c,{tool:'sevenzip',role,installation:selected.id,executable:selected.executable,arguments:[...selected.arguments,...parameters],environment:selected.environment,target:target.id,timeoutMs,...extra});
    if(name==='test'){const result=await invoke('test',['t','-bd','-y','-p','--',input]);return {state:'verified',target:target.id,inputSha256:target.binarySha256,process:result.process,elapsedMs:result.elapsedMs,diagnostics:result.diagnostics,content:result.stdout};}

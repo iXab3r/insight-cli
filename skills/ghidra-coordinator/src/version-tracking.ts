@@ -81,7 +81,7 @@ export function trackingCommands(service:(c:CommandContext)=>VersionTracking):Co
       {permission:Permission.ReadOnly,options:[...selectedOptions,{flags:'--limit <count>',description:'Maximum returned owned VT objects',defaultValue:100},{flags:'--offset <count>',description:'Inventory offset; use nextOffset after a partial scan',defaultValue:0}]}),
     command('create','Correlate immutable source/destination snapshots in a persistent owned native VT project',({options:o},c)=>{
       const selected=scope(o),source={session:o.sourceSession===undefined?selected.session:id(o.sourceSession),target:id(o.sourceTarget)};
-      return service(c).create(selected,source,o.requestId===undefined?undefined:id(o.requestId));
+      return service(c).create(selected,source,o.requestId===undefined?undefined:id(o.requestId,'--request-id'));
     },{permission:Permission.Update,options:[...selectedOptions,{flags:'--source-target <id>',description:'Source immutable target',required:true},{flags:'--source-session <id>',description:'Source research session (default destination session)'},request]}),
     command('matches','Read native match sets and correlator-specific scores from the saved VT object',({options:o},c)=>service(c).read(scope(o),id(o.tracking),'matches',{limit:number(o.limit,1000,1),offset:number(o.offset,100000)}),
       {permission:Permission.ReadOnly,options:[...selectedOptions,tracking,{flags:'--limit <count>',description:'Match page size 1–1000',defaultValue:100},{flags:'--offset <count>',description:'Page offset',defaultValue:0}]}),
@@ -89,7 +89,7 @@ export function trackingCommands(service:(c:CommandContext)=>VersionTracking):Co
       {permission:Permission.ReadOnly,options:[...selectedOptions,tracking,...association]}),
     command('decide','Explicitly accept/reject/reset one native association; native one-to-one constraints apply',({options:o},c)=>{
       const decision=text(o.decision);if(!['accepted','rejected','available'].includes(decision))fail('invalid','Decision must be accepted, rejected or available.');
-      return service(c).decide(scope(o),id(o.tracking),{source_address:address(o.sourceAddress),destination_address:address(o.destinationAddress),decision},o.requestId===undefined?undefined:id(o.requestId));
+      return service(c).decide(scope(o),id(o.tracking),{source_address:address(o.sourceAddress),destination_address:address(o.destinationAddress),decision},o.requestId===undefined?undefined:id(o.requestId,'--request-id'));
     },{permission:Permission.Update,options:[...selectedOptions,tracking,...association,{flags:'--decision <state>',description:'accepted, rejected or available',required:true},request]}),
   ])];
 }
