@@ -110,19 +110,15 @@ artifact paths cannot exceed the Unix socket path limit. No ordinary user profil
 
 ### Standalone native runners
 
-These opt-in scripts are not wired into a Gherkin feature and refuse to run under CI.
+These local-only scripts are not wired into a Gherkin feature. Run them with `node`; each script's
+argument parsing and guards are the authoritative usage (opt-in switch, required paths, platform
+and CI refusal), so read them before running.
 
-- `scripts/acceptance-initial-import.mjs --ack-disposable --cli BIN --input EXE --java JAVA
-  --ghidra-home DIR --artifact TGZ` (macOS) — crashes a real first import at its prepared,
-  created and committed phases through the installed CLI, then checks snapshot reuse, one
-  canonical version and no second create on replay.
-- `INSIGHT_NATIVE_DISPOSABLE=1 node scripts/acceptance-re-skill.mjs prepare|finish|inspect
-  RUN_DIR INSTALL_PREFIX 7ZR_EXE` (macOS) — prepares two agent sessions on the pinned 7zr.exe,
-  then checks the artifacts and publication the live RE-skill agents left. It expects the exact
-  7zr SHA-256 and Homebrew `openjdk@21`/`ghidra` paths written in the script.
-- `scripts/benchmark-cli-before-after.mjs --ack-disposable --before PKG --after PKG --root DIR
-  --java JAVA --ghidra-home DIR [--rounds N]` — counterbalanced comparison of two packages; it runs
-  `scripts/benchmark-cli-overhead.mjs` (one-shot versus persistent transport, also `--ack-disposable`).
+- `scripts/acceptance-initial-import.mjs` — crashes a real first import at successive phases
+  through the installed CLI and checks snapshot reuse, one canonical version and no second create.
+- `scripts/acceptance-re-skill.mjs` — prepares and then checks a live RE-skill agent run on 7zr.exe.
+- `scripts/benchmark-cli-before-after.mjs` — counterbalanced comparison of two packages using
+  `scripts/benchmark-cli-overhead.mjs` (one-shot versus persistent transport).
 
 ### Agent trials
 
