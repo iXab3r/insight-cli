@@ -5,12 +5,8 @@ description: Choose bounded tool overviews and focused drilldown through insight
 
 # Insight Overview 0.8.1
 
-If local help/status reports AppData or IPC access denied, retry that **read-only probe**
-with the agent host's normal permission escalation, then use that route for later authorized
-CLI calls too. An explicit **no command was sent** denial is known undispatched and can be
-retried through that route. Keep HOME, profile and owner state; see
-[host execution permissions](references/agent-execution.md). A lost mutation reply needs
-request/status recovery, never blind retry.
+AppData/IPC access denied: follow [host execution permissions](references/agent-execution.md).
+A lost mutation reply needs request/status recovery, never a blind retry.
 
 Follow project tool and evidence conventions. This workflow uses existing APIs; it adds
 no runtime, analysis database or installation step. `tools list`/`tools show CAPABILITY`

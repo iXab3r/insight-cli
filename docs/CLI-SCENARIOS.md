@@ -432,36 +432,14 @@ bounds or instruction starts; leaves can have no record. See the [sparse-navigat
 
 ## Share a reconstruction between agents
 
-The owner asks two agents to reconstruct functions of `client.exe` together. The orchestrator
-binds a Work project to the target and imports the function inventory:
+Two agents reconstruct functions of one binary through `insight-cli work`. Observable outcomes:
 
-```sh
-insight-cli -p RE targets add client.exe --json
-insight-cli -p RE work create --project client --target TARGET --name Client --request-id create-client --json
-insight-cli -p RE work import --project client --file functions.json --request-id import-1 --json
-```
+- `work next` gives each worker a nonoverlapping leased slice; a stale or expired lease fails
+  instead of overwriting another worker's result.
+- The author of a package cannot review it; `next --kind review` assigns it to another worker.
+- A lost reply retried with the same request ID and identical input returns the saved receipt;
+  changed input under that ID fails.
+- A package with declared unknowns stays `partial` after approval; `work certify` refuses strict
+  1:1 acceptance.
 
-Agent A takes a nonoverlapping slice, gets its exact inputs as files and submits source plus a
-passport for the whole slice. While it works it renews the lease:
-
-```sh
-insight-cli -p RE work next --project client --worker agent-a --count 10 --request-id a-next-1 --json
-insight-cli -p RE work handoff --lease LEASE --materialize task-a --json
-insight-cli -p RE work heartbeat --lease LEASE --request-id a-renew-1 --json
-insight-cli -p RE work submit --lease LEASE --file task-a/submission.json --request-id a-submit-1 --json
-```
-
-Agent B cannot review its own work; it asks for a review slice, decides each package and submits:
-
-```sh
-insight-cli -p RE work next --project client --worker agent-b --kind review --request-id b-next-1 --json
-insight-cli -p RE work handoff --lease LEASE --materialize review-b --json
-insight-cli -p RE work review --lease LEASE --file review-b/review-manifest.json --request-id b-review-1 --json
-```
-
-A lost reply is retried with the same request ID and identical input; the saved receipt is
-returned instead of a second mutation. An overlapping or expired lease fails with a stale error
-instead of overwriting. `work brief` and `work dashboard` show progress; a package with declared
-unknowns stays `partial` after approval, and `work certify` refuses strict 1:1 acceptance.
-See [Work ledger](WORK.md) and the
-[work tracking reference](../skills/ghidra-coordinator/references/work-tracking.md).
+Commands and input formats: [work tracking reference](../skills/ghidra-coordinator/references/work-tracking.md).

@@ -42,14 +42,13 @@ Administration is a separate functional surface and does not infer an EXE from g
 state. Research calls always retain explicit session/target scope.
 
 Access labels below are upstream annotations, not the final Factory permission map or evidence
-of semantic merge safety. Factory gates and handler effects must be verified. Candidate effect
-classes are planning classifications:
+of semantic merge safety. Factory gates and handler effects must be verified. Effect classes
+describe what an operation touches; native merge/refresh semantics belong to Ghidra
+([native merge ownership](DESIGN.md#native-merge-ownership)):
 
 - `query`: return bounded data; no publication. Emulation uses isolated inputs/results.
-- `scalar candidate`: ordinary persisted private edits; only verified effect scopes qualify for
-  three-way merge. Side effects/dependencies must be checked, not guessed from the method name.
-- `program state`: capture/verify the saved private DB result; unchanged-base publication is
-  required. After divergence, unverified categories retain explicit conflicts.
+- `scalar candidate`, `program state`: ordinary persisted private program edits, published through
+  native Update/check-in. (`scalar candidate` marks the simple field setters.)
 - `lifecycle`: facade owns save/open/binding/release; no direct bypass of publication authority.
 - `project/files`: effects outside a program transaction need explicit selectors, owned staging,
   persistence verification and retained outcomes. File exports/imports do not rewrite target identity.

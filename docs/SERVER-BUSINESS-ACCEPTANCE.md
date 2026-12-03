@@ -1,6 +1,6 @@
 # Shared Ghidra investigation: executable business expectations
 
-This follow-up checks what independent agents can accomplish through the installed
+This suite checks what independent agents can accomplish through the installed
 public CLI against a real, disposable Ghidra Server. It supplements the stable
 [BS-01–BS-25 catalogue](BUSINESS-SCENARIOS.md); it does not replace that catalogue,
 rerun its performance benchmark or claim coverage of every Ghidra facility.
@@ -46,18 +46,8 @@ through public edits, deliver it, then explicitly discard the superseded private
 and verify that both original agents can continue. This is deliberate transfer by an
 agent, not an automatic coordinator merge or native in-place conflict continuation.
 
-Detailed native conflict choice/resume remains a separate missing capability. Passing
-the transfer route would not prove that capability. Safe refusal alone cannot pass
-settlement. Failures in the new expectations remain failures, with their observed
-values and complete command transcripts retained.
-
-## Known gaps
-
-Earlier runs failed GS-11 (independently choosing the same name led to an unknown Update
-outcome), GS-13 (status lacked the address and the three alternatives of a listing conflict) and
-GS-15/GS-18 (contradictory structure definitions were received without a conflict). Rerun these
-scenarios on the current build before relying on the behavior; see also the
-[open native gaps](BUSINESS-ACCEPTANCE.md#open-native-gaps).
+Passing the transfer route does not prove native in-place conflict choice/resume, and safe
+refusal alone cannot pass settlement.
 
 ## Fixture and evidence boundary
 
@@ -124,7 +114,7 @@ Initialize the pinned dependency and SDK prerequisites as described in
 - `INSIGHT_SERVER_BUSINESS_ARCHIVE`: the matching CLI archive
 - `INSIGHT_JAVA` and `INSIGHT_GHIDRA_HOME`: Java 21 and Ghidra 12.1.2
 
-This follow-up currently runs on Windows. Run `npm run test:business:server`. To narrow development, append a normal Automation
+It runs on Windows. Run `npm run test:business:server`. To narrow development, append a normal Automation
 filter, for example `-- --filter 'Name~GS-14'`. A selection is reported as a selection,
 not a complete run. Local paths and raw logs belong in the private output directory;
 only a sanitized report is suitable for source control.

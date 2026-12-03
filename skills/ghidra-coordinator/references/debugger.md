@@ -42,7 +42,7 @@ On macOS 15+ ARM64, GUI uses the private LLDB/Python dependency described in
 compatible local LLDB and Python; select an executable supported by that host. GUI startup
 prepares the Python wheels already supplied with Ghidra in owned storage; it does not install
 packages into system Python. System-backend Python overrides and the Windows debugger
-directory are Factory profile settings. Native Windows/Linux acceptance remains deferred.
+directory are Factory profile settings.
 
 Use generated help for exact flags. A retained static breakpoint bookmark may remain after its live trace placement is
 removed; `trace_location_count` distinguishes current placements from that static metadata.

@@ -114,6 +114,9 @@ artifact paths cannot exceed the Unix socket path limit. No ordinary user profil
 `INSIGHT_NATIVE_DISPOSABLE=1 INSIGHT_RUN_AGENT_EVAL=1`. The manifest supplies absolute
 `packageRoot`, `project`, `preload`, `outputDirectory` and the frozen package `artifact`,
 project-relative `inputs`, a business-only `prompt`, and the chosen `model` and `reasoningEffort`.
-Its successful terminal state is `needs_review`: verify the answer, recovered bytes, saved
-checkpoint and process cleanup yourself. A zero exit code is not a business verdict, and default
+Give the agent an input and a business question without command or tool names; run cold-runtime
+and prepared-runtime cases. Its successful terminal state is `needs_review`: verify skill
+selection, intended tool use, the answer, recovered bytes, saved checkpoint and process cleanup
+yourself (Ghidra edits also need merge and independent readback). An external-tool fallback is not
+acceptance of the intended adapter. A zero exit code is not a business verdict, and default
 CI never makes model calls.

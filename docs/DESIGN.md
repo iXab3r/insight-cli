@@ -452,67 +452,6 @@ saved native copy, checkout ID and base. There is no partial scalar receive or c
 category whitelist. Native conflict choice/resume transport remains separate work; whole-version
 force replacement and replaying arbitrary scripts are not merge implementations.
 
-### Legacy scalar conflict resolution
-
-This subsection retains the historical scalar contract and examples for legacy regression
-fixtures. It is superseded in the primary CLI by [native merge ownership](#native-merge-ownership).
-The scalar resolution flags below cannot resolve native conflicts; do not extend this historical
-algorithm or use its examples as the native implementation contract.
-
-For supported scalar fields, conflict detection compares original, local and shared values.
-A change on only one side can be preserved; equal resulting values do not conflict. Different
-changes on both sides retain all three values as an explicit conflict. The service does not
-choose a semantic winner. A failed merge returns a conflict result and a nonzero CLI exit status;
-the conflicting local value remains available in the session.
-
-The agent resolves a comment conflict through the ordinary setter, explicitly identifying the
-shared value it considered. It can choose the existing shared text, its own text, or a new text:
-
-```text
-insight-cli ghidra comments set \
-  --session s_b --target t_client \
-  --address 0x140001000 --kind eol \
-  --text "Loads settings from a file; falls back to embedded defaults" \
-  --resolve-conflict \
-  --expect-shared "Loads settings from a file" \
-  --json
-```
-
-```json
-{
-  "session": "s_b",
-  "target": "t_client",
-  "state": "applied",
-  "conflict": "resolved",
-  "sharedState": "pending"
-}
-```
-
-This acknowledges the observed shared value as the new comparison base for that field and
-records the selected local value; it does not publish the choice. `--resolve-conflict` is an
-explicit decision, not a side effect of ordinary editing. `--expect-shared` is required for this
-form. If the shared value differs at resolution time, the command fails with `state: conflict`,
-`reason: shared_changed`, and the expected, current shared and retained local values. It preserves
-the local work and unresolved conflict. If the shared value changes after resolution, the next
-merge compares it with the acknowledged base and checks for a new conflict.
-
-```text
-insight-cli ghidra merge --session s_b --target t_client --json
-```
-
-```json
-{
-  "session": "s_b",
-  "target": "t_client",
-  "state": "merged",
-  "applied": 1,
-  "pendingChanges": 0
-}
-```
-
-These historical examples cover one non-null scalar comment. They do not define mergeable
-fields or a resolver list for the native engine.
-
 ### Request identity and lost responses
 
 For Java `ghidra scripts run-inline`, the facade-owned native executor compiles each attempt
@@ -639,51 +578,8 @@ Packing prepares Factory's manifest after compilation and includes skill/resourc
 never edits an agent's personal settings. The package is published as `@eyeauras/insight-cli`;
 the command/application ID remains `insight-cli`. See [release CI](RELEASE-CI.md).
 
-## Legacy comment-publication fixture
+## Legacy fixtures
 
 `src/prototype-cli.ts` (application `insight-ghidra`) is the earlier exclusive-checkout comment
-publisher. It is not the public API and is kept only as a regression fixture for publication
-mechanics. Its investigator leaves expose inspection and proposal submission only.
-
-### Fixture commands and permissions
-
-| Leaf | Gate |
-| --- | --- |
-| targets register | Update |
-| targets list/show | ReadOnly |
-| workers start/stop | Update |
-| workers list | ReadOnly |
-| inspect | ReadOnly |
-| findings submit | Update |
-| findings list/show | ReadOnly |
-| integrate/recover | Update |
-| status | ReadOnly |
-| skill (local builtin) | no service prerequisites |
-
-Update defaults off. Factory owns standard configuration/auth/permission commands. Handlers return
-values; unsuccessful integration throws CliError with the retained batch as result. Partial,
-conflicting and uncertain outcomes are failures across every output transport. Querying that
-batch is a successful read. There is no implicit grant, secret fallback or runtime data override.
-
-### Fixture comment lane
-
-Immutable target identity includes profile/server/repository/program/SHA/language/compiler/base.
-The lane key is profile/server/repository/program. A unique target per lane prevents cross-build
-transfer. Independent actual PID/endpoint/project/path/SHA bindings identify each worker.
-Unique request/finding IDs and canonical content hashes provide idempotent durable submission.
-SQLite WAL/FULL and transactions persist acceptance and every state transition. A partial unique
-index prevents another active batch for a target, including unresolved/failed publication stages.
-In-memory per-lane tasks share an executing call within the elected Factory owner; different
-programs may publish concurrently. Existing acknowledged proposals are never silently dropped.
-
-Fresh exclusive checkout -> all before-value/baseline checks -> all comments applied and read back
--> save -> persisted check-in intent -> check-in with batch marker -> history + new independent
-reader + checkout-release proof -> published_verified. Conflicts retain both proposals and current
-values; fresh proposals explicitly reference the quarantined finding. Native DB merging is not
-performed. Multiple calls are a recoverable stage, not an atomic transaction.
-
-After persisted intent, any failure/kill leaves an uncertain lane. Recovery reads history/readback
-and never replays check-in. A live prior PID blocks recovery without TTL expiry; PID reuse fails
-conservatively. Pre-intent abandonment requires stopped identified writer, retained stage backup
-and verified checkout release. Cleanup never terminates every checkout or kills by port/basename.
-Profile invalidation must preserve unresolved journals rather than deleting AppData underneath work.
+publisher, and the scalar merge/refresh code is its legacy engine. Both are kept only as regression
+fixtures; they are not the public API and not a pattern for native behavior.

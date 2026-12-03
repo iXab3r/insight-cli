@@ -11,9 +11,15 @@ insight-cli -p RE work create --project client --target TARGET --name Client --r
 insight-cli -p RE work context --project client --json
 insight-cli -p RE work import --project client --file functions.json --request-id import-page-1 --json
 insight-cli -p RE work next --project client --worker agent-a --count 10 --request-id agent-a-next-1 --json
-insight-cli -p RE work handoff --lease LEASE --json
+insight-cli -p RE work handoff --lease LEASE --materialize task-a --json
+#   write each <rva>/<rva>.cpp and <rva>/<rva>.contract.json named in task-a/submission.json
 insight-cli -p RE work heartbeat --lease LEASE --request-id agent-a-renew-1 --json
-insight-cli -p RE work submit --lease LEASE --file submission.json --request-id agent-a-submit-1 --json
+insight-cli -p RE work submit --lease LEASE --file task-a/submission.json --request-id agent-a-submit-1 --json
+insight-cli -p RE work next --project client --worker agent-b --kind review --request-id agent-b-next-1 --json
+insight-cli -p RE work handoff --lease LEASE --materialize review-b --json
+#   decide "approved" and write the note for every entry of review-b/review-manifest.json
+insight-cli -p RE work review --lease LEASE --file review-b/review-manifest.json --request-id agent-b-review-1 --json
+insight-cli -p RE work brief --project client --json
 insight-cli -p RE work dashboard --project client --json
 ```
 

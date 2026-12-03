@@ -1,7 +1,6 @@
 @native @technical
-Feature: Preserve existing real Ghidra acceptance during migration
-  These bridge scenarios keep existing assertions and fixture ownership intact.
-  The business scenario hierarchy will be agreed separately.
+Feature: Real Ghidra facade acceptance
+  These scenarios run the native facade and full gates with their own fixtures and assertions.
 
   @facade
   Scenario: Independent CLI processes retain isolated work and publish shared results

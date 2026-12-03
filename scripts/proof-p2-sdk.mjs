@@ -25,7 +25,7 @@ await exec(options.lld,['/entry:main','/subsystem:console','/nodefaultlib','/exp
 const select=s=>['--session',s.session,'--target',s.target];
 async function run(s,path,args=[]){const command=['ghidra',...path.split(' '),...select(s),...args,'--json'],result=await f.run(app,command);
  if(result.exitCode){await writeFile(join(f.root,'failure.json'),JSON.stringify({command,...result}),{mode:0o600});throw Error('Native SDK case failed '+path+': '+result.stderr);}return JSON.parse(result.stdout);}
-function passed(name){cases.push(name);console.log('Native P2 passed:',name);}
+function passed(name){cases.push(name);console.log('Native SDK workflow passed:',name);}
 try{
  const a=await f.json(app,['ghidra','open',exe,'--session','new']),b=await f.json(app,['ghidra','open',exe,'--session','new']);
  const same=(await run(a,'changes compare',['--other-session',b.session,'--other-target',b.target])).value;
@@ -94,7 +94,7 @@ try{
  const scaleGlobals=(await run(a,'listing list-globals',['--limit','5','--max-scan','50','--include-all-sections','true'])).value;assert.equal(scaleGlobals.scan.visited,50);assert.equal(scaleGlobals.scan.complete,false);assert.equal(scaleGlobals.globals.length,5);
  const scaleTypes=(await run(a,'types find-data-types',['--limit','5','--max-scan','50'])).value;assert.equal(scaleTypes.scan.visited,50);assert.equal(scaleTypes.scan.complete,false);
  const scaleBytes=(await run(a,'analysis detect-crypto-constants',['--scan-from','0x190000000','--max-bytes','65536'])).value;assert.equal(scaleBytes.complete,false);assert.ok(scaleBytes.next_address);passed('Larger saved DB: 32 MiB initialized bytes, 20000 symbols and 1000 types; bounded reads report partial work');
- receipt={schema:1,state:'passed',scope:'owned real-Ghidra selected P2 SDK workflows',cases,ghidra:'12.1.2',java:'21',node:process.versions.node,mcpJarSha256:pinnedMcpJar};
-}catch(error){console.error('Owned P2 SDK diagnostics:',f.root);throw error;}
+ receipt={schema:1,state:'passed',scope:'owned real-Ghidra native SDK workflows',cases,ghidra:'12.1.2',java:'21',node:process.versions.node,mcpJarSha256:pinnedMcpJar};
+}catch(error){console.error('Owned SDK workflow diagnostics:',f.root);throw error;}
 finally{await app.dispose();if(context)await new GhidraServer(join(f.appArguments.AppDataDirectory,'workspace'),await nativeInputs(values),context).stop();}
 if(receipt){await writeFile(join(f.root,'sanitized-receipt.json'),JSON.stringify(receipt,null,2));console.log(JSON.stringify(receipt));}

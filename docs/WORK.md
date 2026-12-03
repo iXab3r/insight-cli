@@ -46,73 +46,18 @@ Key rules:
 - **Epochs.** `restore` creates a fresh epoch and cancels historical leases, so old workers get
   `work.taskCancelled` instead of writing into restored state.
 
-## Walkthrough
+## Workflow
 
-This sequence was run against a disposable profile; IDs are shortened.
+Orchestrator: `targets add` → `work create` → `work import` (function inventory) and optionally
+`work import-graph`. Reconstruction worker: `next` → `handoff --materialize` → `heartbeat`… →
+`submit`. A different worker: `next --kind review` → `handoff --materialize` → `review`. Progress:
+`brief`, `dashboard`, `timing`. `backup`/`verify-backup`/`restore` move a ledger between profiles;
+`export` writes a JSONL checkpoint of one project. `certify` always fails closed.
 
-```sh
-insight-cli profile create RE
-insight-cli -p RE permissions grant Update
-insight-cli -p RE targets add client.exe --json          # -> target t_26f2…, binarySha256 6dc0…
-
-insight-cli -p RE work create --project client --target t_26f2… --name Client \
-  --request-id create-client --json
-insight-cli -p RE work import --project client --file functions.json \
-  --request-id import-1 --json                            # -> added: 2
-```
-
-`functions.json`:
-
-```json
-{"schema":1,"kind":"function-definitions","binarySha256":"6dc0…","reportedTotal":2,
- "functions":[{"rva":"0x1000","name":"LoadConfig","risk":"normal","resources":["global:6dc0…:4000"]},
-              {"rva":"0x1200","name":"ParsePacket","risk":"high"}]}
-```
-
-A reconstruction worker takes a slice, materializes it and submits:
-
-```sh
-insight-cli -p RE work next --project client --worker agent-a --count 1 \
-  --request-id agent-a-next-1 --json                      # -> task, fence, lease "wl1.…"
-insight-cli -p RE work handoff --lease wl1.… --materialize task-a --json
-insight-cli -p RE work heartbeat --lease wl1.… --request-id agent-a-renew-1 --json
-insight-cli -p RE work submit --lease wl1.… --file out/submission.json \
-  --request-id agent-a-submit-1 --json
-```
-
-`out/submission.json` points at the source and passport files, relative to the manifest:
-
-```json
-{"functions":[{"id":"fn:6dc0…:00001000","source":"LoadConfig.cpp","contract":"LoadConfig.passport.json"}]}
-```
-
-The passport has the text fields `signature`, `abi`, `inputs`, `outputs`, `memoryEffects`,
-`errors`, `threading`, `nondeterminism`, `recheck` and the string lists `unknowns`,
-`dependencies`, `observations`, `inferences`, `rejectedIdeas`.
-
-A different worker reviews it. `handoff --materialize` writes `review-manifest.json` with
-`approved: null`; the reviewer decides and submits:
-
-```sh
-insight-cli -p RE work next --project client --worker agent-b --kind review --count 1 \
-  --request-id agent-b-next-1 --json
-insight-cli -p RE work handoff --lease wl1.… --materialize review-b --json
-# edit review-b/review-manifest.json: "approved": true, "note": "review.md"
-insight-cli -p RE work review --lease wl1.… --file review-b/review-manifest.json \
-  --request-id agent-b-review-1 --json
-```
-
-Observe progress:
-
-```sh
-insight-cli -p RE work brief --project client --json      # LoadConfig: partial, approved; ParsePacket: discovered
-insight-cli -p RE work dashboard --project client --output client.html --json
-insight-cli -p RE work timing --project client --json
-insight-cli -p RE work certify --json                     # always fails: work.proofVerifierUnavailable
-```
-
-`backup`, `verify-backup` and `restore` move a ledger between profiles; `export` writes a
-consistent JSONL checkpoint of one project.
+The complete command sequence and every input format (function inventory, dependency graph,
+submission manifest, passport, review manifest, comparison corpus) are in the shipped
+[work tracking reference](../skills/ghidra-coordinator/references/work-tracking.md); keep examples
+there only.
 
 ## Storage
 

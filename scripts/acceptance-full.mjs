@@ -66,7 +66,7 @@ for(const name of runners){
 }
 assert.deepEqual(await inputs(),sourceHashes,'Inputs changed before final receipt');
 const report={schema:1,state:'passed',completedAt:new Date().toISOString(),sourceBaseRevision:baseRevision,
- scope:'Combined current-source M0–M5 and selected P0–P3 acceptance; 33 native groups, installed CLI/IPC, two agents/two EXEs/four contexts, seven manual and two automatic real owner SIGKILL phases',
+ scope:'Combined native facade acceptance; 33 native groups, installed CLI/IPC, two agents/two EXEs/four contexts, seven manual and two automatic real owner SIGKILL phases',
  sourceHashes,offlineTests:tests,artifact:{sha256:artifactSha256,isolatedInstall:true,relocation:true},
  runtime:{platform:process.platform,architecture:process.arch,node:process.versions.node,ghidra:'12.1.2',java:'21'},groups};
 await writeFile(join(directory,'report.json'),JSON.stringify(report,null,2));

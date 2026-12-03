@@ -63,16 +63,12 @@ together: nonoverlapping leased slices, retained source and contracts, evidence,
 a different worker. Every change takes a request ID, so a lost reply can be retried safely.
 
 ```sh
-insight-cli -p RE targets add client.exe --json
 insight-cli -p RE work create --project client --target TARGET --name Client --request-id create-client --json
-insight-cli -p RE work import --project client --file functions.json --request-id import-1 --json
-insight-cli -p RE work next --project client --worker agent-a --count 10 --request-id agent-a-next-1 --json
-insight-cli -p RE work submit --lease LEASE --file submission.json --request-id agent-a-submit-1 --json
-insight-cli -p RE work dashboard --project client --json
+insight-cli -p RE work next --project client --worker agent-a --request-id agent-a-next-1 --json
 ```
 
-See [Work ledger](https://github.com/iXab3r/insight-cli/blob/main/docs/WORK.md) for a complete walkthrough and the
-[work tracking reference](https://github.com/iXab3r/insight-cli/blob/main/skills/ghidra-coordinator/references/work-tracking.md) for input formats.
+The [work tracking reference](https://github.com/iXab3r/insight-cli/blob/main/skills/ghidra-coordinator/references/work-tracking.md) has the complete
+workflow and input formats; [Work ledger](https://github.com/iXab3r/insight-cli/blob/main/docs/WORK.md) explains the model.
 
 ## Development
 
@@ -105,10 +101,3 @@ Documentation: [design](https://github.com/iXab3r/insight-cli/blob/main/docs/DES
 [Work ledger](https://github.com/iXab3r/insight-cli/blob/main/docs/WORK.md), [tool runtime](https://github.com/iXab3r/insight-cli/blob/main/docs/TOOL-RUNTIME.md),
 [adding tools](https://github.com/iXab3r/insight-cli/blob/main/docs/ADDING-TOOLS.md), [Gherkin acceptance](https://github.com/iXab3r/insight-cli/blob/main/docs/ACCEPTANCE-AUTOMATION.md),
 [release CI](https://github.com/iXab3r/insight-cli/blob/main/docs/RELEASE-CI.md).
-
-## Benchmarks
-
-In a fresh-agent PoE 2 investigation, installed insight-cli 0.4.0 with its persistent
-client finished in **16:35**, versus **19:43** through Ghidra MCP: **15.9% less wall time**,
-with comparable core findings. This is one adaptive research pair, not a general speed guarantee.
-[Benchmarks](https://github.com/iXab3r/insight-cli/blob/main/BENCHMARKS.md) includes phases, earlier runs and comparison limits.

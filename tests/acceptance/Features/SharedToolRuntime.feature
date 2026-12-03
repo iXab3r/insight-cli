@@ -1,5 +1,5 @@
 @native @technical @tool-runtime
-Feature: Agents use a complete managed native and .NET tool slice
+Feature: Agents use managed Ghidra and ILSpy through the shared tool runtime
   Delivery and lifecycle are shared while each tool preserves its research semantics.
 
   Scenario: Independent clients research real native and managed inputs with safe recovery

@@ -1,6 +1,6 @@
 @offline @technical
 Feature: Existing offline integration checks under Automation
-  These checks connect the runner to existing evidence.
+  These checks run the offline package and session CLI tests under the runner.
   They do not establish native Ghidra behavior or research throughput.
 
   Scenario: The installed package exposes the agent interface without its checkout

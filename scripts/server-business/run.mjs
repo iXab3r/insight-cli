@@ -12,7 +12,7 @@ import {outcomes} from './workflows.mjs';
 import {scenarioManifest} from './isolation.mjs';
 const root=fileURLToPath(new URL('../../',import.meta.url));
 const required=k=>{assert.ok(process.env[k],'Missing '+k);return process.env[k];};
-assert.equal(process.env.INSIGHT_NATIVE_DISPOSABLE,'1');assert.ok(!process.env.CI);assert.equal(process.platform,'win32','This follow-up currently targets Windows; the historical business runner targets macOS.');
+assert.equal(process.env.INSIGHT_NATIVE_DISPOSABLE,'1');assert.ok(!process.env.CI);assert.equal(process.platform,'win32','The Ghidra Server business suite runs on Windows.');
 const hash=b=>createHash('sha256').update(b).digest('hex');
 for(const k of ['INSIGHT_SERVER_BUSINESS_OUTPUT','INSIGHT_GLOBAL_CLI','INSIGHT_SERVER_BUSINESS_ARCHIVE','INSIGHT_JAVA','INSIGHT_GHIDRA_HOME'])assert.ok(!required(k).toLowerCase().includes('ec2-native'),'Protected data path');
 const base=await realpath(required('INSIGHT_SERVER_BUSINESS_OUTPUT')),directory=await mkdtemp(join(base,'sb-'));
@@ -49,7 +49,7 @@ async function sources(){
 const sourceHashes=await sources(),full=process.argv.length===2;
 const report={schema:1,state:'running',startedAt:new Date().toISOString(),installedVersion:pkg.version,archiveSha256,sourceHashes,scenarios:[],cleanupComplete:false,protectedDataAccessed:false,
  isolation:'Independent control root, owned server, repository and profile state per scenario',
- scope:full?`${outcomes.length} native Ghidra Server business workflows; not the historical BS-01–BS-25 suite`:'Selected native Ghidra Server business workflows',selection:process.argv.slice(2),
+ scope:full?`${outcomes.length} native Ghidra Server business workflows`:'Selected native Ghidra Server business workflows',selection:process.argv.slice(2),
  baseRevision:(await exec('git',['rev-parse','HEAD'],{cwd:root})).stdout.trim(),automationCommit:(await exec('git',['-C','tests/vendor/EyeAuras.Automation','rev-parse','HEAD'],{cwd:root})).stdout.trim()};
 report.runtime={node:process.version,platform:process.platform,architecture:process.arch,dotnet:(await exec('dotnet',['--version'],{cwd:root})).stdout.trim(),java:(await exec(m.java,['-version'])).stderr.trim(),
  ghidra:(await readFile(join(m.ghidra,'Ghidra/application.properties'),'utf8')).split(/\r?\n/).filter(line=>/^application\.(version|release.name|build.date)=/.test(line))};

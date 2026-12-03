@@ -81,10 +81,6 @@ reason `runtime_changed` when its context is next used, and an unused one stops 
 `contextIdleMinutes` (default 15, range 1–1440). `maxContexts` (default 4, range 1–16) bounds the
 workers kept at once; at that limit the longest-idle one is stopped first.
 
-Native acceptance separates macOS GUI/LLDB workflows from selected headless Windows/Linux
-SDK, Version Tracking and FID/BSim workflows. Native Windows/Linux debugger/GUI acceptance
-remains deferred. CI stays offline and refuses native proofs.
-
 On macOS 15+ ARM64, `ghidra install` delivers an owned LLDB/Python debugger backend;
 OS debugger authorization remains required. Other host profiles need their supported debugger. Its
 Ghidra Python dependencies are prepared from the installed SDK wheels into owned GUI storage.

@@ -7,29 +7,15 @@ are not committed here and never transfer to a changed build.
 
 ## Open native gaps
 
-The separate [Ghidra Server business suite](SERVER-BUSINESS-ACCEPTANCE.md) adds GS
-public-CLI workflows, each with its own disposable server/profile state, for native
-Update/check-in, rich findings, disagreement preservation, continuation, authority and
-working-copy lifecycle.
+Native in-place conflict choice/continuation is not implemented. BS-14 can therefore be met only
+by deliberate public transfer of the chosen finding (GS-14 for a name, GS-15 for a type; see
+[server business acceptance](SERVER-BUSINESS-ACCEPTANCE.md)). Safely refusing an Update proves
+only preservation, not settlement.
 
-BS-14 remains open for native delivery: the agent must inspect a disagreement, explicitly
-choose the intended finding, deliver it, obtain fresh independent readback and continue
-working with unrelated findings preserved. Refusing an Update safely establishes only
-the preservation part. GS-14 has demonstrated deliberate public transfer of a chosen
-name, both agents' notes and further work by both original agents. GS-15 requires the
-same outcome for a contradictory type definition, but receiving it silently replaces
-the private definition before settlement. GS-13 also exposes missing conflict details.
-Native in-place conflict decision/continuation remains unimplemented. The goal is the
-delivered, verified finding; passing public name transfer does not close these gaps.
-
-The historical BS driver still uses legacy scalar `--resolve-conflict` /
-`--expect-shared` flags and macOS fixture preparation. Those flags cannot resolve
-native conflicts. The new GS workflows use their own native/public operations and
-do not wrap that older driver in a passing step.
-
-Use the [current business expectations](BUSINESS-SCENARIOS.md#current-native-collaboration-expectations)
-to drive implementation and the Automation workflows. Retain the existing scenario IDs. Do not mark a business scenario passed by wrapping the technical proof
-in one step, accepting a nonzero exit as successful resolution, or reusing an earlier run.
+The BS driver still uses the legacy scalar `--resolve-conflict` / `--expect-shared` flags and
+macOS fixture preparation; those flags cannot resolve native conflicts. Do not mark a business
+scenario passed by wrapping a technical proof in one step, by accepting a nonzero exit as a
+successful resolution, or by reusing an earlier run.
 
 ## Gherkin and public interface boundary
 

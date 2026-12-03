@@ -5,12 +5,8 @@ description: Recover C#, inspect IL/types/metadata, extract resources or export 
 
 # Insight ILSpy 0.8.1
 
-If local help/status reports AppData or IPC access denied, retry that **read-only probe**
-with the agent host's normal permission escalation, then use that route for later authorized
-CLI calls too. An explicit **no command was sent** denial is known undispatched and can be
-retried through that route. Keep HOME, profile and owner state; see
-[host execution permissions](references/agent-execution.md). A lost mutation reply needs
-request/status recovery, never blind retry.
+AppData/IPC access denied: follow [host execution permissions](references/agent-execution.md).
+A lost mutation reply needs request/status recovery, never a blind retry.
 
 Use the project's preferred tool and evidence conventions. Use ILSpy for static managed
 assemblies with CLR metadata. It does not execute the assembly, recover C# from NativeAOT,
