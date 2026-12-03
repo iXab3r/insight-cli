@@ -129,7 +129,7 @@ test('a live first-start worker freezes refusal recovery and preserves its launc
   assert.equal(await readFile(path,'utf8'),JSON.stringify(binding));assert.equal(f.workspace.request(f.q.id).state,'unknown');
 });
 
-test('successful native publication recovery retains independent marker and exact-buffer readback',async t=>{
+test('a lost check-in reply is settled by its request marker at the expected version',async t=>{
   const f=await refusalFixture(t);f.state.verify={state:'verified',version:2};f.state.shared.fingerprint=f.saved.fingerprint;
   const backend=f.backend();let dropped=0;Object.assign(backend,{dropNative:async()=>{dropped++;}});
   await new Research(f.workspace,async()=>backend).reconcileRequests(f.scope,backend);

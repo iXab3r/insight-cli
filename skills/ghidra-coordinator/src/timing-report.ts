@@ -34,7 +34,7 @@ export async function timingDiagnostic(workspaceDirectory:string,selected:Scope,
   if(options.command&&row.command!==options.command)continue;
   const list=traces.get(row.trace);if(list)list.push(row);else traces.set(row.trace,[row]);
  }
- const items=[...traces.values()].filter(list=>list.some(row=>row.parent===null)).sort((a,b)=>a[0]!.at.localeCompare(b[0]!.at)).slice(-options.limit).reverse().map(list=>{
+ const items=[...traces.values()].filter(list=>list.some(row=>row.parent===null)).sort((a,b)=>String(a[0]!.at).localeCompare(String(b[0]!.at))).slice(-options.limit).reverse().map(list=>{
   const root=list.find(row=>row.parent===null)!,phases=new Map<string,{phase:string;operation:string;count:number;totalMs:number;maximumMs:number;failures:number}>();
   for(const row of list){
    if(row===root)continue;

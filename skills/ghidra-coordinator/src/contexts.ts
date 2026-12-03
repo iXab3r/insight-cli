@@ -475,7 +475,7 @@ export class GhidraContexts {
     try{
       const entry=object(JSON.parse(await readFile(path,'utf8'))),value=object(entry.value);
       if(stable(entry.identity)===stable(identity)&&value.state==='verified'&&value.version===versionNumber&&value.fileId===fileId&&typeof value.fingerprint==='string')return value;
-    }catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT'&&!(error instanceof SyntaxError))throw error;}
+    }catch{/* An absent or unreadable entry is a miss; the version is read again. */}
   }
   private async serverView(targetId:string,versionNumber?:number,fileId?:string):Promise<{revision:number;snapshot:Artifact;value:Record<string,unknown>}>{
     const server=this.server(),binding=await server.ensure(),target=this.workspace.target(targetId);
