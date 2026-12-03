@@ -9,6 +9,8 @@ import {Research} from '../src/research.js';
 import {fail,digest} from '../src/model.js';
 import {GhidraServer} from '../src/server.js';
 import {processIdentity} from '../src/tool-runtime/identity.js';
+import {launchProcess} from '../src/tool-runtime/supervisor.js';
+import {once} from 'node:events';
 import {recoveryFixture} from './scoped-recovery-fixture.js';
 
 /**
@@ -120,11 +122,13 @@ test('native journal writers are settled only when every helper and untracked se
   // Other roles never write checkout journals.
   await record('native-reader',{...live});
   assert.equal(await server.nativeWritersSettled(),true);
-  // A live publisher service of this owner counts only while this owner tracks it as serving.
-  const publisher=await record('native-publisher',{...live});
+  // A live publisher service of this owner counts only while this owner tracks it as serving. It is a real child
+  // launched by this owner, as production services are, so its liveness is proved the same way on every platform.
+  const publisher=await launchProcess(root,{tool:'ghidra',role:'native-publisher',installation:'fixture'},process.execPath,['-e','setInterval(()=>{},1000)']);
+  t.after(async()=>{if(publisher.exitCode===null&&publisher.signalCode===null){publisher.kill('SIGKILL');await once(publisher,'close');}});
   assert.equal(await server.nativeWritersSettled(),false,'Not tracked as serving (for example retired or unproved)');
-  serving=new Set([process.pid]);assert.equal(await server.nativeWritersSettled(),true);
-  await rm(publisher);
+  serving=new Set([publisher.pid!]);assert.equal(await server.nativeWritersSettled(),true);
+  publisher.kill('SIGKILL');await publisher.toolClosed;serving=new Set();
   // A live one-shot helper is never exempt, nor a writer of another owner.
   const helper=await record('native-checkout',{...live});assert.equal(await server.nativeWritersSettled(),false);await rm(helper);
   await record('native-publisher',{...live,ownerPid:2147483646});assert.equal(await server.nativeWritersSettled(),false);
