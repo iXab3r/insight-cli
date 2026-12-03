@@ -108,6 +108,20 @@ OUTPUT GLOBAL_PACKAGE_ROOT [SOURCE_BUNDLE] [RUNTIME_ARCHIVE]` and run `--tag tsh
 live traffic. The driver creates a separate profile with a short temporary AppData root, so long
 artifact paths cannot exceed the Unix socket path limit. No ordinary user profile or installed tool is reset.
 
+### Standalone native runners
+
+These opt-in scripts are not wired into a Gherkin feature. They require
+`INSIGHT_NATIVE_DISPOSABLE=1` (or `--ack-disposable`) and explicit tool paths; read each script's
+argument parsing for its inputs.
+
+- `scripts/acceptance-initial-import.mjs` — crashes a real first import at its prepared, created
+  and committed phases through the installed CLI, then checks snapshot reuse, one canonical
+  version and no second create on replay.
+- `scripts/acceptance-re-skill.mjs` — checks the artifacts and publication left by live RE-skill
+  agents through the installed public CLI.
+- `scripts/benchmark-cli-before-after.mjs` — counterbalanced before/after comparison of two
+  packages, driving `scripts/benchmark-cli-overhead.mjs` (one-shot versus persistent transport).
+
 ### Agent trials
 
 `scripts/toolbox/run-agent.mjs MANIFEST` launches an opt-in real model trial with

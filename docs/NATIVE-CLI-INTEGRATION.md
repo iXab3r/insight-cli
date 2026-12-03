@@ -30,7 +30,8 @@ save, reopen, merge and refresh do not export another full program.
 
 ## Native refresh and publication
 
-`ghidra refresh` saves and stops the private worker, then a service-only native client
+`ghidra refresh` saves the private worker and closes its project (parking the worker when it
+can, otherwise stopping it), then a service-only native client
 opens that exact project and calls `DomainFile.merge(false, monitor)`. Ghidra owns
 resolver selection, object identity/dependency handling and merge semantics. A dirty
 Update advances the original checkout/base without publishing. A clean Update uses
@@ -58,8 +59,8 @@ repository history, and only that settles the outcome. The checkout is kept for 
 continue in, or released and its project deleted through `ProjectManager.deleteProject`.
 Release/drop receipts make cleanup independently recoverable.
 
-A checkout that Ghidra reports unmodified is released and dropped without creating a new
-repository version. A conflict or unknown publication
+A merge with nothing to publish (Ghidra reports the checkout unmodified) creates no repository
+version; the context keeps its checkout, and `merge --close` releases and drops it instead. A conflict or unknown publication
 never authorizes project deletion. The service never retries check-in from an unknown
 result: it reconciles the request journal and repository history. An interrupted
 Update needs its native completion journal plus the matching checkout identity and base;

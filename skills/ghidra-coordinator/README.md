@@ -64,6 +64,7 @@ a different worker. Every change takes a request ID, so a lost reply can be retr
 
 ```sh
 insight-cli -p RE work create --project client --target TARGET --name Client --request-id create-client --json
+insight-cli -p RE work import --project client --file functions.json --request-id import-1 --json
 insight-cli -p RE work next --project client --worker agent-a --request-id agent-a-next-1 --json
 ```
 

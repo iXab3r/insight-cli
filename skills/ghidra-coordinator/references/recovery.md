@@ -21,7 +21,7 @@ preserve the project and any `.keep` file.
 
 A Ghidra session that ends abruptly can leave unsaved changes as Ghidra recovery data in the
 working copy. Opening the program would delete them, so `ghidra open` and every native
-operation refuse with `blocked` and name the two ways out. Neither needs Ghidra itself:
+operation refuse with `blocked` and name the two ways out; run either with the context closed:
 `ghidra changes recover-unsaved --session <id> --target <id>` has Ghidra restore those changes
 and save them into the working copy; `ghidra changes discard-unsaved --session <id> --target <id>`
 (Destructive) has Ghidra delete them. Saved work stays in both cases, nothing is published, and

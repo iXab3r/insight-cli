@@ -580,6 +580,7 @@ the command/application ID remains `insight-cli`. See [release CI](RELEASE-CI.md
 
 ## Legacy fixtures
 
-`src/prototype-cli.ts` (application `insight-ghidra`) is the earlier exclusive-checkout comment
-publisher, and the scalar merge/refresh code is its legacy engine. Both are kept only as regression
-fixtures; they are not the public API and not a pattern for native behavior.
+`src/prototype-cli.ts` (application `insight-ghidra`, publishing through `Coordinator.integrate`)
+is the earlier exclusive-checkout comment publisher. The scalar merge/refresh functions
+(`src/merge.ts`) are a separate legacy engine with their own regression tests. Both are kept only
+as regression fixtures; they are not the public API and not a pattern for native behavior.
