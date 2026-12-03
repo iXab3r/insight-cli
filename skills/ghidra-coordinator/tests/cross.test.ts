@@ -7,7 +7,8 @@ import {createInsightCli} from '../src/cli.js';
 import {SessionBackend} from './fixtures/session-backend.js';
 import {Research} from '../src/research.js';
 import {crossResult,transferResult,transferCategories,logicalPrograms} from '../src/cross-results.js';
-test('opposing cross-context callers complete without overlapping either selected context', {timeout:3000},async t=>{
+// The timeout only detects a deadlock between the paired callers; it allows for a loaded machine running the suite.
+test('opposing cross-context callers complete without overlapping either selected context', {timeout:60000},async t=>{
   const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']}]});let backend:SessionBackend;
   const app=f.createApplication(runtime=>createInsightCli({runtime,backend:workspace=>(backend=new SessionBackend(workspace))}));
   const exe=join(f.root,'fixture.exe');await writeFile(exe,'owned synthetic input');

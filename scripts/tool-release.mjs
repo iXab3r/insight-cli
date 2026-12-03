@@ -5,6 +5,7 @@ import {basename,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
+import {python} from './python-command.mjs';
 
 export function validateRecipe(recipe){
  if(recipe.schema!==1||recipe.repository!=='iXab3r/insight-cli'||!/^tool-[a-z0-9.+-]+-r\d+$/.test(recipe.tag))throw Error('Invalid distribution identity');
@@ -36,7 +37,7 @@ export async function acquire(a,directory,fetcher=fetch,companions=[]){
  const partial=file+'.partial';await rm(partial,{force:true});
  if(['source-set-v1','source-set-v2'].includes(a.repack?.format)){
   const inputs=[];for(const input of a.repack.inputs)inputs.push({...input,file:await acquire({...input,name:a.name+'.input-'+input.id},directory,fetcher,companions)});
-  execFileSync('python3',['-I',fileURLToPath(new URL('./tool-source-set.py',import.meta.url)),partial,JSON.stringify({...a.repack,inputs})],{timeout:600000,stdio:['ignore','pipe','pipe']});
+  execFileSync(python(),['-I',fileURLToPath(new URL('./tool-source-set.py',import.meta.url)),partial,JSON.stringify({...a.repack,inputs})],{timeout:600000,stdio:['ignore','pipe','pipe']});
   if(!await matches(partial,a)){await rm(partial,{force:true});throw Error('Source set differs from reviewed recipe: '+a.name);}await rename(partial,file);return file;
  }
  if(a.repack){
@@ -44,13 +45,13 @@ export async function acquire(a,directory,fetcher=fetch,companions=[]){
   const appendFiles=[];for(const extra of a.repack.appendAssets??[]){const companion=companions.find(v=>v.name===extra.asset);if(!companion)throw Error('Missing subset notice companion');appendFiles.push({file:await acquire(companion,directory,fetcher,companions),path:extra.path});}
   const sourceFiles=[];for(const name of a.repack.sourceAssets??[]){const source=companions.find(v=>v.name===name);if(!source)throw Error('Missing DiE source companion');sourceFiles.push({asset:name,file:await acquire(source,directory,fetcher,companions)});}
   const helper=a.repack.format==='die-pkg-console-v1'?'./tool-repack-die.py':a.repack.format==='frida-node-runtime-v1'?'./tool-repack-frida.py':'./tool-repack.py';
-  execFileSync('python3',['-I',fileURLToPath(new URL(helper,import.meta.url)),input,partial,JSON.stringify({...a.repack,appendFiles,sourceFiles})],{timeout:600000,stdio:['ignore','pipe','pipe']});
+  execFileSync(python(),['-I',fileURLToPath(new URL(helper,import.meta.url)),input,partial,JSON.stringify({...a.repack,appendFiles,sourceFiles})],{timeout:600000,stdio:['ignore','pipe','pipe']});
   if(!await matches(partial,a)){await rm(partial,{force:true});throw Error('Subset asset differs from reviewed recipe: '+a.name);}
   await rename(partial,file);return file;
  }
  if(a.recompress){
   const input=await acquire({...a,name:a.name+'.upstream.xz',...a.recompress,recompress:undefined},directory,fetcher);
-  execFileSync('python3',['-I',fileURLToPath(new URL('./tool-recompress.py',import.meta.url)),input,partial],{timeout:600000,stdio:['ignore','pipe','pipe']});
+  execFileSync(python(),['-I',fileURLToPath(new URL('./tool-recompress.py',import.meta.url)),input,partial],{timeout:600000,stdio:['ignore','pipe','pipe']});
   if(!await matches(partial,a)){await rm(partial,{force:true});throw Error('Recompressed asset differs from reviewed recipe: '+a.name);}
   await rename(partial,file);return file;
  }

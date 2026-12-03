@@ -8,36 +8,34 @@ exported a packed program for every saved change.
 ## Release on close
 
 `ghidra close` first saves and stops the worker. The close outcome never depends on what
-follows. When the saved receipt equals its server base, no edits, conflicts, traces,
-unresolved or abandoned-unknown operations, or publication are recorded, and a credentialed native status call
-independently reports an unmodified checkout at the same file ID, checkout ID, base
-version and fingerprint, without Ghidra recovery data or other local files at any folder
-depth, and no unresolved operation of another context references it, the checkout is released and its
-project dropped. The result reports `checkout: released` or `checkout: retained`. A refused
-or unavailable verification only retains the checkout. The next open of the same selectors
-checks out the **current** shared revision. Changed contexts keep their original checkout.
+follows. A checkout is released and its project dropped when no edits, conflicts, traces,
+unresolved or abandoned-unknown operations, or publication are recorded, Ghidra reported the saved
+copy unmodified, a credentialed native status call reports, now, an unmodified checkout at the same
+file ID, checkout ID and base version, without Ghidra recovery data or other local files at any
+folder depth, and no unresolved operation of another context references it. The result reports
+`checkout: released` or `checkout: retained`. A refused or unavailable check only retains the
+checkout. The next open of the same selectors checks out the **current** shared revision. Changed
+contexts keep their original checkout.
 
-### Ghidra's own rewrite on open
+Whether a checkout holds work is Ghidra's own `modifiedSinceCheckout()`. A worker opens its program
+without writing anything, so an untouched checkout stays unmodified. A checkout that an earlier
+build opened (its bridge saved inside `open_program`) is reported modified and stays private until
+its session merges or discards it. A change that restores the original values is still a
+modification: its merge publishes a version and its close retains the checkout.
 
-Opening a checkout lets Ghidra rewrite its saved buffers before any caller runs (the
-headless bridge saves inside `open_program`). Such a checkout reports itself modified and
-its bytes no longer equal the server base, although it holds no work. Before a worker's
-first launch, independent native status must prove the saved base bytes and checkout identity,
-with no recovery data or additional local files. Only after that proof may the coordinator
-capture the opened buffers as a no-work receipt. When they differ from the base, it records them under
-`ghidra-native/shared-views/<target>/opened/v<version>-<fingerprint>.json` as a proved
-no-work state of that version and file ID. Later edits are compared with that receipt.
+### Exact-version views
 
-Close and `gc` accept saved buffers that equal either the base or one of these recorded
-states, byte for byte. Only then may the native status report a modification. The release
-passes the observed fingerprint, and Ghidra's `undoCheckout(false)` is invoked only for
-exactly those bytes; any other modified checkout stays retained. Copies left by earlier
-releases become reclaimable once any context opens a pristine checkout of the same version
-with a release containing this rule. A reference binds the server origin, repository,
-version, file ID, base fingerprint and independently observed pre-open checkout. Older references
-without this provenance cannot authorize disposal of an active checkout. `gc --dry-run` judges saved receipts only; execution
-verifies the observed bytes and may still retain a copy the dry-run counted.
-Equal bytes are the proof; the rule does not depend on which records Ghidra rewrote.
+A server version of one item is immutable. A reader view of an exact version and file ID,
+verified by the current runtime against the same server origin and repository, is kept under
+`ghidra-native/shared-views/<target>/versions/` and reused instead of reopening that version.
+Only its state, version and file ID are kept; checkout lists are always read live.
+Reads of the current head, refusal recovery and an item with a different file ID are never served
+from it. A confirmed check-in seeds the view of its new version without reading it back.
+
+Close and `gc` release only a checkout that Ghidra reports unmodified. The release itself asks
+Ghidra again and invokes `undoCheckout(false)` only then; a modified or recoverable checkout stays
+retained. `gc --dry-run` judges saved receipts only; execution asks Ghidra and may still retain a
+copy the dry-run counted.
 
 ## `ghidra gc [--dry-run]`
 
@@ -128,5 +126,5 @@ reconcile unknown operations and close workers before upgrading. The current eng
 saves into a detached worker. An interrupted snapshot publication can still be reconciled by
 readback; other unresolved detached operations stay retained.
 
-Publishing a context disposes its checkout even when another context's unresolved transfer
-used it as a source; that transfer stays unresolved. Reconcile it before merging its source.
+Publishing with `--close` (or a publication whose kept checkout cannot be proved unchanged)
+disposes its checkout even when another context's unresolved transfer used it as a source; that transfer stays unresolved. Reconcile it before merging its source.

@@ -21,7 +21,8 @@ const options={};for(let i=2;i<process.argv.length;i++){
 }
 assert.equal(options.ack,true);for(const key of ['ghidra-home','java','output-base']){assert.ok(options[key]);options[key]=await realpath(resolve(options[key]));}
 assert.ok(!Object.keys(process.env).some(k=>/^(CI|TEAMCITY_VERSION|GITLAB_CI|TF_BUILD|BUILD_BUILDID)$/i.test(k)&&process.env[k]));
-const values={analysisDirectory:null,ghidraHome:options['ghidra-home'],java:options.java,maxContexts:4};
+// Warm context workers outlive this script; with the shortest idle time they stop by themselves a minute later.
+const values={analysisDirectory:null,ghidraHome:options['ghidra-home'],java:options.java,maxContexts:4,contextIdleMinutes:1};
 const f=await createCliFixture({after(){}},{applicationId:'insight-cli',profiles:[{name:'default',values,permissions:['ReadOnly','Update','Destructive']}]});
 console.log(JSON.stringify({event:'disposable_native_disposal_fixture',root:f.root}));
 const ws=join(f.appArguments.AppDataDirectory,'workspace'),select=s=>['--session',s.session,'--target',s.target];
@@ -31,8 +32,14 @@ const inputs=await nativeInputs(values),c={appArguments:f.appArguments,profile:{
 const server=new GhidraServer(ws,inputs,c),exec=promisify(execFile);let binding,workspace;
 const owned=async path=>{const actual=await realpath(path),inside=relative(await realpath(f.root),actual);assert.ok(inside&&!isAbsolute(inside)&&!inside.startsWith('..'));return actual;};
 function context(scope){const db=new DatabaseSync(join(ws,'workspace.sqlite'),{readOnly:true});try{return JSON.parse(db.prepare('SELECT data FROM contexts WHERE session=? AND target=?').get(scope.session,scope.target).data);}finally{db.close();}}
-async function cli(args){const result=await f.run(app,[...args,'--json']);events.push({args,...result});console.log(JSON.stringify({command:args.slice(0,3),exitCode:result.exitCode}));assert.equal(result.exitCode,0,result.stderr);return JSON.parse(result.stdout);}
-const references=async target=>{try{return await readdir(join(ws,'ghidra-native','shared-views',target,'opened'));}catch(error){if(error.code==='ENOENT')return [];throw error;}};
+// This script's own native service is a helper of another owner to the CLI: it ends before each command.
+// A service that is still starting or ending is waited for; on a loaded host that takes a while.
+async function idle(){for(const deadline=Date.now()+120000;;await new Promise(resolve=>setTimeout(resolve,500))){if(await server.stopIdleServices())return;assert.ok(Date.now()<deadline,'The proof native service did not become idle');}}
+async function run(args){await idle();for(const deadline=Date.now()+120000;;await new Promise(resolve=>setTimeout(resolve,1000))){
+ const result=await f.run(app,[...args,'--json']);if(result.exitCode===0||Date.now()>deadline||!/A native service is still running or starting for another command/.test(result.stdout+result.stderr))return result;}}
+async function cli(args){const result=await run(args);events.push({args,...result});console.log(JSON.stringify({command:args.slice(0,3),exitCode:result.exitCode}));assert.equal(result.exitCode,0,result.stderr);return JSON.parse(result.stdout);}
+async function cliRefused(args){const result=await run(args);events.push({args,...result});
+ console.log(JSON.stringify({command:args.slice(0,3),exitCode:result.exitCode}));assert.notEqual(result.exitCode,0);return result.stdout+result.stderr;}
 async function native(checkout,operation,parameters={}){
  await owned(checkout.root);const owner=JSON.parse(await readFile(join(checkout.root,'native-owner.json')));
  try{
@@ -79,34 +86,28 @@ async function dirtyBackup(target,kind){
  assert.equal(backup.comments['1004'],'BACKUP_'+kind);assert.equal(backup.memory,'90'.repeat(512));
  assert.equal(backup.fileId,journal.result.disposableBackups[target+'.bin.keep'].fileId);
  assert.equal(backup.fingerprint,journal.result.disposableBackups[target+'.bin.keep'].fingerprint);
- if(kind==='legacy'){
-  assert.equal(backup.fingerprint,journal.before.fingerprint);
-  journal.result.disposableBackups[target+'.bin.keep']=journal.before.fingerprint;await writeFile(path,JSON.stringify(journal));
- }
  return {checkout,discard,backup};
 }
 let primaryFailure;
 try{
  const file=join(f.root,'fixture.bin');await writeFile(file,Buffer.alloc(512,0x90));
  const a=await cli(['ghidra','open',file,'--session','new','--loader','ghidra.app.util.opinion.BinaryLoader','--language','x86:LE:64:default','--image-base','1000','--loader-options','{"Base Address":"0"}']);
- const first=context(a),names=await references(a.target);assert.ok(names.length>0,'Expected Ghidra open rewrite in this pinned native fixture');
- const reference=JSON.parse(await readFile(join(ws,'ghidra-native','shared-views',a.target,'opened',names[0])));assert.equal(reference.schema,2);
- assert.equal(reference.preOpen.fingerprint,reference.base);assert.equal(reference.preOpen.checkoutId,first.nativeCheckout.checkoutId);
+ // Opening a private checkout writes nothing, so Ghidra reports it unmodified and the close releases it.
  assert.equal((await cli(['ghidra','close',...select(a)])).checkout,'released');checks.cleanFirstOpenReleased=true;
  // No private analysis was requested; first-import already produced the shared base before this worker opened it.
  await cli(['ghidra','open',...select(a)]);await cli(['ghidra','comments','set',...select(a),'--address','1000','--kind','eol','--text','SAVED_PRIVATE_WORK']);
- assert.equal((await cli(['ghidra','close',...select(a)])).checkout,'retained');const dirty=context(a),oldRefs=await references(a.target);
+ assert.equal((await cli(['ghidra','close',...select(a)])).checkout,'retained');const dirty=context(a);
  const restored={...dirty,state:'stopped',workingSnapshot:dirty.baseSnapshot,scalars:[],complexChanges:[],generation:dirty.generation+1};
  const db=new DatabaseSync(join(ws,'workspace.sqlite'));try{db.prepare('UPDATE contexts SET generation=?,data=? WHERE id=?').run(restored.generation,JSON.stringify(restored),dirty.id);}finally{db.close();}
  for(const receipt of [join(dirty.nativeCheckout.root,'process.json'),join(dirname(dirty.nativeCheckout.root),'current.json')])await rename(await owned(receipt),receipt+'.fixture-original');
- await cli(['ghidra','open',...select(a)]);assert.deepEqual(await references(a.target),oldRefs);
+ await cli(['ghidra','open',...select(a)]);
  assert.equal((await cli(['ghidra','comments','get',...select(a),'--address','1000','--kind','eol'])).text,'SAVED_PRIVATE_WORK');
  assert.equal((await cli(['ghidra','close',...select(a)])).checkout,'retained');assert.equal(context(a).nativeCheckout.root,dirty.nativeCheckout.root);
  await cli(['ghidra','gc','--dry-run']);await cli(['ghidra','gc']);assert.ok((await readdir(dirty.nativeCheckout.root)).includes('view.rep'));
  await cli(['ghidra','open',...select(a)]);assert.equal((await cli(['ghidra','comments','get',...select(a),'--address','1000','--kind','eol'])).text,'SAVED_PRIVATE_WORK');
  checks.staleControlPreservesPrivateWork=true;
  const discarded=await cli(['ghidra','changes','discard',...select(a)]);assert.ok(discarded.retainedKeepFile);
- const empty=await cli(['ghidra','merge',...select(a)]);assert.ok(['empty','merged'].includes(empty.state));assert.equal(context(a).nativeCheckout.state,'dropped');
+ const empty=await cli(['ghidra','merge',...select(a)]);assert.equal(empty.state,'empty');assert.ok(['active','dropped'].includes(context(a).nativeCheckout.state));
  await cli(['ghidra','open',...select(a)]);assert.equal((await cli(['ghidra','comments','get',...select(a),'--address','1000','--kind','eol'])).text,null);
  assert.equal((await cli(['ghidra','close',...select(a)])).checkout,'released');checks.discardEmptyMergeAndReopen=true;
  await app.dispose();app=f.createApplication(runtime=>createInsightCli({runtime}));binding=await server.ensure();workspace=new Workspace(ws,'default');
@@ -142,7 +143,27 @@ try{
  const receiptArgs=['-cp',compileRoot+delimiter+classes+delimiter+inputs.classpath,'NativeDisposalFixture','receipts'];
  const receiptOutput=(await exec(inputs.java,await javaClasspathArguments(receiptCall,'ghidra',inputs.java,receiptArgs),{windowsHide:true})).stdout;
  assert.match(receiptOutput,/RELEASE_RECEIPTS_VERIFIED/);assert.match(receiptOutput,/BACKUP_RECEIPTS_VERIFIED controls=\d+/);
- checks.exactAndLegacyReleaseReceipts=true;
+ checks.releaseAndBackupReceipts=true;
+ // An interrupted Ghidra session leaves unsaved changes as recovery data. Nothing opens over them; the two commands
+ // have Ghidra restore or delete them, and the saved work stays in both cases.
+ for(const keep of [true,false]){
+  const scope=await cli(['ghidra','open','--target',a.target,'--session','new']),name=keep?'recover-unsaved':'discard-unsaved';
+  await cli(['ghidra','comments','set',...select(scope),'--address','1010','--kind','eol','--text','SAVED_BEFORE_INTERRUPTION']);
+  assert.equal((await cli(['ghidra','close',...select(scope)])).checkout,'retained');const checkout=context(scope).nativeCheckout;
+  await mutate(checkout,'unsaved',{address:'1012',text:'UNSAVED_AT_INTERRUPTION'});
+  const interrupted=await native(checkout,'status');assert.equal(interrupted.recoverable,true);assert.equal(interrupted.checkoutId,checkout.checkoutId);
+  await refused(checkout,'update',{request:'q_'+randomUUID()},/recover-unsaved/);
+  const blocked=await cliRefused(['ghidra','open',...select(scope)]);assert.match(blocked,/recover-unsaved/);assert.match(blocked,/discard-unsaved/);
+  assert.equal((await native(checkout,'status')).recoverable,true);
+  const settled=await cli(['ghidra','changes',name,...select(scope)]);assert.equal(settled.state,keep?'recovered':'discarded');assert.equal(settled.unpublishedChanges,true);
+  assert.equal((await cli(['ghidra','changes',name,...select(scope)])).state,'absent');
+  await cli(['ghidra','open',...select(scope)]);
+  assert.equal((await cli(['ghidra','comments','get',...select(scope),'--address','1010','--kind','eol'])).text,'SAVED_BEFORE_INTERRUPTION');
+  assert.equal((await cli(['ghidra','comments','get',...select(scope),'--address','1012','--kind','eol'])).text,keep?'UNSAVED_AT_INTERRUPTION':null);
+  assert.equal((await cli(['ghidra','close',...select(scope)])).checkout,'retained');
+  await cli(['ghidra','changes','discard',...select(scope)]);assert.equal((await cli(['ghidra','close',...select(scope)])).checkout,'released');
+  checks['interruptedSession-'+name]=true;
+ }
  // Repeat the public dirty discard on one project. Ghidra preserves earlier copies and picks the next free name.
  {
   const scope=await cli(['ghidra','open','--target',a.target,'--session','new']),copies=new Map(),journals=[];
@@ -180,7 +201,7 @@ try{
     assert.equal(result.retainedKeepFile,name);assert.notEqual(checkout.checkoutId,before.checkoutId);assert.equal(checkout.root,original.root);
     const request=workspace.scopedRequest(scope,caller),path=join(checkout.root,'operations',request.id+'-discard.json'),journal=JSON.parse(await readFile(path,'utf8'));
     const backup=await inspectBackup(checkout,name),proof=journal.result.disposableBackups[name];
-    assert.deepEqual(proof,{schema:2,fileId:backup.fileId,fingerprint:backup.fingerprint});assert.equal(backup.fingerprint,journal.before.fingerprint);
+    assert.deepEqual(proof,{schema:3,fileId:backup.fileId,fingerprint:backup.fingerprint});
     assert.equal(journal.result.retainedKeepFile,name);assert.equal(journal.backupFilesBefore[name],undefined);assert.equal(journal.backupFilesAfter[name],backup.fileId);
     assert.equal(backup.comments[address],text);assert.equal(backup.memory,'90'.repeat(512));
     for(const [previous,contents] of copies){assert.equal(journal.backupFilesBefore[previous],contents.fileId);assert.deepEqual(await inspectBackup(checkout,previous),contents);}
@@ -210,9 +231,9 @@ try{
   await mutate(checkout,'edit',{address:'100c',text:'DISCARD_WITH_FOREIGN_COPIES'});const before=await inspectProgram(checkout);
   const request='q_'+randomUUID(),result=await native(checkout,'discard',{request}),next={...checkout,checkoutId:result.checkoutId,baseVersion:result.baseVersion},name=a.target+'.bin.keep.2';
   assert.equal(result.retainedKeepFile,name);assert.deepEqual(Object.keys(result.disposableBackups),[name]);
-  const copy=await inspectBackup(next,name);assert.equal(copy.fingerprint,before.fingerprint);assert.equal(copy.comments['100c'],'DISCARD_WITH_FOREIGN_COPIES');assert.equal(copy.memory,before.memory);
+  const copy=await inspectBackup(next,name);assert.equal(copy.comments['100c'],'DISCARD_WITH_FOREIGN_COPIES');assert.equal(copy.memory,before.memory);
   for(const [name,contents] of copies)assert.deepEqual(await inspectBackup(next,name),contents);
-  await refused(next,'release',{verifiedVersion:next.baseVersion,fingerprint:result.saved.fingerprint},/Unpublished native project files must be retained/);
+  await refused(next,'release',{verifiedVersion:next.baseVersion},/Unpublished native project files must be retained/);
   const after=await native(next,'status');assert.equal(after.checkedOut,true);assert.equal(after.saved.fingerprint,result.saved.fingerprint);
   for(const [name,contents] of copies)assert.deepEqual(await inspectBackup(next,name),contents);
   checks.foreignNumberedBackupsPreserved={retainedKeepFile:name,foreignNames:names,releaseRefused:true};
@@ -224,11 +245,11 @@ try{
   assert.equal(result.retainedKeepFile,name);const first=await inspectBackup(next),second=await inspectBackup(next,name);
   await mutate(next,'edit-backup',{backupName:name,address:'100d',text:'CHANGED_NUMBERED_PRIVATE_BACKUP'});const changed=await inspectBackup(next,name);
   assert.equal(changed.fileId,second.fileId);assert.notEqual(changed.fingerprint,second.fingerprint);assert.equal(changed.comments['100d'],'CHANGED_NUMBERED_PRIVATE_BACKUP');
-  await refused(next,'release',{verifiedVersion:next.baseVersion,fingerprint:result.saved.fingerprint},/Unpublished native project files must be retained/);
+  await refused(next,'release',{verifiedVersion:next.baseVersion},/Unpublished native project files must be retained/);
   assert.deepEqual(await inspectBackup(next),first);assert.deepEqual(await inspectBackup(next,name),changed);assert.equal((await native(next,'status')).checkedOut,true);
   checks.changedNumberedNativeBackupRetained=true;
  }
- // Dirty Update creates its .keep through saveAs, so its actual buffers have a new DB ID, not the original fingerprint.
+ // Dirty Update creates its .keep through saveAs: the backup is another file with its own identity.
  const left=await cli(['ghidra','open','--target',a.target,'--session','new']),right=await cli(['ghidra','open','--target',a.target,'--session','new']);
  await cli(['ghidra','comments','set',...select(left),'--address','1000','--kind','eol','--text','SHARED_DIRTY_UPDATE']);
  await cli(['ghidra','comments','set',...select(right),'--address','1001','--kind','eol','--text','PRIVATE_DIRTY_UPDATE']);
@@ -239,18 +260,18 @@ try{
  try{updateRequest=read.prepare('SELECT id FROM requests WHERE caller_id=?').get('dirty-backup-update').id;}finally{read.close();}
  const update=JSON.parse(await readFile(join(beforeUpdate.root,'operations',updateRequest+'-update.json'))),keepName=right.target+'.bin.keep',backup=update.result.disposableBackups[keepName];
  assert.equal(update.backupAbsent,true);assert.equal(update.backupExpected,true);assert.equal(backup.schema,1);assert.equal(typeof backup.fileId,'string');
- assert.match(backup.fingerprint,/^[a-f0-9]{64}$/);assert.notEqual(backup.fingerprint,update.before.fingerprint,'Pinned saveAs must generate distinct DB-ID buffers');
+ assert.match(backup.fingerprint,/^[a-f0-9]{64}$/);assert.notEqual(backup.fileId,update.before.fileId,'A saveAs backup is another file');
  assert.equal((await cli(['ghidra','comments','get',...select(right),'--address','1000','--kind','eol'])).text,'SHARED_DIRTY_UPDATE');
  assert.equal((await cli(['ghidra','comments','get',...select(right),'--address','1001','--kind','eol'])).text,'PRIVATE_DIRTY_UPDATE');
- await cli(['ghidra','merge',...select(right)]);assert.equal(context(right).nativeCheckout.state,'dropped');assert.ok(!(await readdir(beforeUpdate.root)).includes('view.rep'));
+ // A published checkout whose only other files are backups proved disposable continues.
+ await cli(['ghidra','merge',...select(right)]);const published=context(right).nativeCheckout;
+ assert.equal(published.state,'active');assert.equal(published.root,beforeUpdate.root); // its warm worker holds the project; the close below releases it
  await cli(['ghidra','open',...select(right)]);assert.equal((await cli(['ghidra','comments','get',...select(right),'--address','1001','--kind','eol'])).text,'PRIVATE_DIRTY_UPDATE');
- assert.equal((await cli(['ghidra','close',...select(right)])).checkout,'released');checks.dirtyUpdateBackupPublishedReleasedAndReopened=true;
- for(const mutation of ['base-fallback','edit','nested','backup']){
+ assert.equal((await cli(['ghidra','close',...select(right)])).checkout,'released');checks.dirtyUpdateBackupPublishedAndReopened=published.state;
+ for(const mutation of ['edit','nested','backup']){
   const checkout=await directCheckout(a.target),status=await native(checkout,'status');assert.equal(status.modified,false);
-  const baseView=JSON.parse(await readFile(await workspace.artifacts.verify(workspace.contextById(checkout.context).baseSnapshot)));assert.equal(status.saved.fingerprint,baseView.fingerprint);
-  const proof={verifiedVersion:checkout.baseVersion,fingerprint:status.saved.fingerprint};
-  if(mutation==='base-fallback')Object.assign(proof,{opened:reference.opened===proof.fingerprint?reference.base:reference.opened,openedVerified:true});else await mutate(checkout,mutation);
-  await refused(checkout,'release',proof,mutation==='base-fallback'||mutation==='edit'?/Verified native buffers changed/:/Unpublished native project files must be retained/);
+  const proof={verifiedVersion:checkout.baseVersion};await mutate(checkout,mutation);
+  await refused(checkout,'release',proof,mutation==='edit'?/Unpublished native work must be retained/:/Unpublished native project files must be retained/);
   const after=await native(checkout,'status');assert.equal(after.checkedOut,true);assert.equal(after.checkoutId,checkout.checkoutId);
   assert.ok((await readdir(checkout.root)).includes('view.rep'));checks[mutation]=true;
  }
@@ -258,7 +279,7 @@ try{
  const keepCheckout=await directCheckout(a.target);await mutate(keepCheckout,'edit');
  const discard=await native(keepCheckout,'discard',{request:'q_'+randomUUID()});assert.equal(discard.state,'discarded');assert.ok(discard.disposableBackups);
  const kept={...keepCheckout,checkoutId:discard.checkoutId,baseVersion:discard.baseVersion};await mutate(kept,'edit-backup');
- await refused(kept,'release',{verifiedVersion:kept.baseVersion,fingerprint:discard.saved.fingerprint},/Unpublished native project files must be retained/);
+ await refused(kept,'release',{verifiedVersion:kept.baseVersion},/Unpublished native project files must be retained/);
  assert.equal((await native(kept,'status')).checkedOut,true);checks.changedNativeBackupRetained=true;
  // A protected .keep survives harmless branches, then a dirty incoming Update and its retries/recovery.
  for(const kind of ['changed','unproved']){
@@ -270,7 +291,7 @@ try{
   }
   backup=await inspectBackup(checkout);const initial=await native(checkout,'status');
   assert.equal(backup.comments['1004'],kind==='changed'?'PRIVATE_BACKUP_AFTER_REFUSAL':'UNPROVED_PRIVATE_BACKUP');
-  await refused(checkout,'release',{verifiedVersion:checkout.baseVersion,fingerprint:initial.saved.fingerprint},/Unpublished native project files must be retained/);
+  await refused(checkout,'release',{verifiedVersion:checkout.baseVersion},/Unpublished native project files must be retained/);
   assert.deepEqual(await inspectBackup(checkout),backup);
   const noIncoming=await native(checkout,'update',{request:'q_'+randomUUID()});assert.equal(noIncoming.state,'updated');assert.equal(noIncoming.nativeMergeInvocations,0);
   assert.equal(noIncoming.baseVersion,initial.baseVersion);assert.deepEqual(await inspectBackup(checkout),backup);
@@ -321,8 +342,9 @@ try{
   }
   checks['protectedBackup-'+kind]={backup,before:contents,refusedUpdate,recovered,noIncoming:true,cleanIncoming:true,dirtyNoIncoming:true,noReplay:true};
  }
- // Proved native and legacy backup disposal remains compatible, including consecutive saveAs-created Update backups.
- for(const kind of ['owned','legacy','saveAs']){
+ // Proved native backup disposal, including consecutive saveAs-created Update backups. Proofs written by earlier
+ // builds name a hash of the database that nothing computes any more; such backups stay retained.
+ for(const kind of ['owned','saveAs']){
   let {checkout,backup}=await dirtyBackup(a.target,kind);
   for(let attempt=0;attempt<(kind==='saveAs'?2:1);attempt++){
    await mutate(checkout,'edit',{address:'1006',text:'LOCAL_VALID_'+kind+'_'+attempt});
@@ -352,12 +374,12 @@ try{
  }
  // Stop at the real server-termination/local-deletion boundary, retaining the native file as hijacked.
  for(const fault of ['none','edit','nested','legacy-intent']){
-  const checkout=await directCheckout(a.target),before=await native(checkout,'status'),proof={verifiedVersion:checkout.baseVersion,fingerprint:before.saved.fingerprint};
+  const checkout=await directCheckout(a.target),before=await native(checkout,'status'),proof={verifiedVersion:checkout.baseVersion};
   await mutate(checkout,'interrupt-release',proof);
   const interrupted=await native(checkout,'status');assert.equal(interrupted.checkedOut,false);assert.ok(interrupted.projectFiles.includes(checkout.path.slice(1)));
-  assert.equal(interrupted.saved.fingerprint,before.saved.fingerprint);assert.equal(interrupted.fileId,checkout.fileId);
+  assert.equal(interrupted.fileId,checkout.fileId);assert.equal(before.modified,false);
   if(fault==='legacy-intent'){
-   const path=join(checkout.root,'released.json'),intent=JSON.parse(await readFile(path));delete intent.fileId;delete intent.savedFingerprint;await writeFile(path,JSON.stringify(intent));
+   const path=join(checkout.root,'released.json'),intent=JSON.parse(await readFile(path));delete intent.fileId;delete intent.localVersion;await writeFile(path,JSON.stringify(intent));
   }else if(fault!=='none')await mutate(checkout,fault);
   if(fault==='none'){
    assert.equal((await native(checkout,'release',proof)).state,'released');assert.equal((await native(checkout,'drop',proof)).state,'dropped');assert.ok(!(await readdir(checkout.root)).includes('view.rep'));
@@ -370,18 +392,19 @@ try{
  }
  // Both completed legacy release and interrupted legacy intent recover without undoing an unrelated checkout.
  for(const legacy of ['released','release_intent']){
-  const checkout=await directCheckout(a.target),status=await native(checkout,'status'),proof={verifiedVersion:checkout.baseVersion,fingerprint:status.saved.fingerprint};
+  const checkout=await directCheckout(a.target),proof={verifiedVersion:checkout.baseVersion};
   assert.equal((await native(checkout,'release',proof)).state,'released');const path=join(checkout.root,'released.json');
-  await writeFile(path,JSON.stringify({state:legacy,checkoutId:checkout.checkoutId,version:checkout.baseVersion,fingerprint:proof.fingerprint}));
+  await writeFile(path,JSON.stringify({state:legacy,checkoutId:checkout.checkoutId,version:checkout.baseVersion,fingerprint:'0'.repeat(64)}));
   assert.equal((await native(checkout,'release',proof)).state,'released');
   if(legacy==='released')await writeFile(join(checkout.root,'view.gpr'),'partially deleted project');
   assert.equal((await native(checkout,'drop',proof)).state,'dropped');
  }
  checks.legacyInterruptedDisposalRecovered=true;
- const checkout=await directCheckout(a.target),status=await native(checkout,'status'),proof={verifiedVersion:checkout.baseVersion,fingerprint:status.saved.fingerprint};
+ // A release receipt belongs to one checkout at one version: another version cannot drop the project.
+ const checkout=await directCheckout(a.target),proof={verifiedVersion:checkout.baseVersion};
  assert.equal((await native(checkout,'release',proof)).state,'released');
- await refused(checkout,'drop',{...proof,opened:reference.opened===proof.fingerprint?reference.base:reference.opened,openedVerified:true},/Verified release receipt differs/);
- assert.ok((await readdir(checkout.root)).includes('view.rep'));assert.equal((await native(checkout,'drop',proof)).state,'dropped');checks.changedReleaseProofRefused=true;
+ await refused(checkout,'drop',{verifiedVersion:checkout.baseVersion+1},/Verified release receipt differs/);
+ assert.ok((await readdir(checkout.root)).includes('view.rep'));assert.equal((await native(checkout,'drop',proof)).state,'dropped');checks.otherReleaseRefused=true;
 }catch(error){primaryFailure=error;throw error;}finally{
  const teardown=[],failures=[];
  async function attempt(stage,action){try{await action();teardown.push({stage,state:'completed'});return true;}catch(error){failures.push(error);teardown.push({stage,state:'failed',reason:String(error.message??error)});return false;}}
@@ -417,3 +440,5 @@ try{
  console.log(JSON.stringify({root:f.root,state:receipt.state,checks,teardown,results:fixtureResults}));
  if(failures.length&&!primaryFailure)throw new AggregateError(failures,'Disposable proof teardown or receipt persistence failed');
 }
+// Handles of the detached warm workers would keep this process alive until they stop.
+process.exit(0);

@@ -57,6 +57,7 @@ import {codeReferenceCommands} from './code-references.js';
 import {stringAnchorCommands} from './string-anchors.js';
 import {contextDiagnosticCommands} from './context-diagnostics.js';
 import {traceCommand} from './internal-timing.js';
+import {withWorkerLeases} from './worker-lease.js';
 import {ActivityAudit} from './audit-commands.js';
 import {timedBackend} from './timed-backend.js';
 import {readInitialProgress} from './initial-progress.js';
@@ -83,6 +84,7 @@ class Owner {
     this.runtimeChanging.add(directory);
     try{
       if(!quiescent)return await action();
+      if(current)await (await current.backend)?.quiesce?.();
       const processes=await runtimeProcesses(directory);if(processes.length)fail('busy','Close Ghidra contexts and stop the owned server before changing or checking the runtime.',{processes});
       if(current){await (await current.backend)?.dispose();current.workspace.close();this.profiles.delete(directory);}
       return await withToolLock(directory,'ghidra',action,c.signal);
@@ -140,6 +142,8 @@ class Owner {
     if(profile.tasks.size)fail('busy','Finish research operations before '+name+'.');
     this.runtimeChanging.add(c.appArguments.AppDataDirectory);
     try{
+      // Idle services and idle warm workers hold saved work only; held ones keep the refusal below.
+      await (await selected.backend()).quiesce?.();
       // A missing private-worker receipt does not prove an interrupted native helper stopped.
       const helpers=await migrationProcessBlockers(c.appArguments.AppDataDirectory);
       const workers=(await runtimeProcesses(analysisDirectory(c))).filter(p=>p.kind!=='server');
@@ -152,6 +156,8 @@ class Owner {
     const directory=app.AppDataDirectory,profile=this.profiles.get(directory);
     if(this.storage?.busy(directory))fail('busy','Storage migration is in progress.');
     if(this.runtimeChanging.has(directory))fail('busy','Runtime preparation is in progress; finish it before changing or deleting the profile.');
+    // Idle services and idle warm workers of this owner hold no work; held ones keep the refusals below.
+    if(profile&&!profile.tasks.size)await (await profile.backend)?.quiesce?.();
     if(toolProfileBusy(directory))fail('busy','A tool operation is active.');
     if((await listProcesses(directory)).some(r=>!['exited','failed'].includes(r.state)))fail('busy','The profile has active or unverified tool processes.');
     const materials=await readdir(join(directory,'materials')).catch(error=>{if(error.code==='ENOENT')return [];throw error;});
@@ -159,6 +165,8 @@ class Owner {
       fail('blocked','Profile has retained research data; preserve its workspace and materials before deleting or reconfiguring it.');
     if(profile) {await (await profile.backend)?.dispose();profile.workspace.close();this.profiles.delete(directory);}
   }
+  /** Idle services and idle warm workers of an otherwise idle profile owner hold no work and may stop. */
+  async quiesceProfile(c:CommandContext){const profile=this.profiles.get(c.appArguments.AppDataDirectory);if(profile&&!profile.tasks.size)await (await profile.backend)?.quiesce?.();}
   async releaseStorage(c:CommandContext){
     const directory=c.appArguments.AppDataDirectory,profile=this.profiles.get(directory);
     if(!profile)return;
@@ -213,6 +221,7 @@ const fields=[
   ['initialImportSeconds','--initial-import-seconds <seconds>','Initial import/analysis budget (default 3600, range 1–86400 seconds)'],
   ['saveSeconds','--save-seconds <seconds>','Native save/export budget (default 120, range 1–3600 seconds)'],
   ['maxContexts','--max-contexts <count>','Concurrent contexts (default 4, maximum 16)'],
+  ['contextIdleMinutes','--context-idle-minutes <minutes>','Idle minutes after the last command before a context worker stops itself (default 15, range 1–1440)'],
   ['debuggerPython','--debugger-python <path>','Optional Python executable for a configured debugger offer'],
   ['windbgDir','--windbg-dir <path>','Optional Windows debugger runtime directory'],
   ['archiveUrl','--archive-url <url>','Explicit archive service base URL (disabled by default)'],
@@ -252,18 +261,20 @@ function scopedFailures(entry:CommandDefinition,owner:Owner,parents:string[]=[])
       throw new CliError(error.message,{code:error.code,exitCode:error.exitCode,next:error.next,result:{...result,...selected}});
     }
     };
-    return path[1]==='open'||input.options.session&&input.options.target?traceCommand(join(analysisDirectory(c),'workspace'),name,execute,{session:input.options.session,target:input.options.target}):execute();
+    // Context workers used by this command keep their idle lease until it ends.
+    const leased=()=>withWorkerLeases(execute);
+    return path[1]==='open'||input.options.session&&input.options.target?traceCommand(join(analysisDirectory(c),'workspace'),name,leased,{session:input.options.session,target:input.options.target}):leased();
   }}:{})};
 }
 
 export function createDefinition(options: Options = {}): CliDefinition {
   const owner=new Owner(options);
-  const storage=new AnalysisStorage(options.runtime?.profileStore,c=>owner.releaseStorage(c));owner.storage=storage;
+  const storage=new AnalysisStorage(options.runtime?.profileStore,c=>owner.releaseStorage(c),undefined,c=>owner.quiesceProfile(c));owner.storage=storage;
   const definition:CliDefinition={
     name:'insight-cli',applicationId:'insight-cli',version:packageVersion,description:'Isolated research contexts and coordinated Ghidra analysis',
     resources:[owner],permissions:{categories:[{name:'Destructive',description:'Explicit deletion or replacement of retained research data',enabledByDefault:false}]},...(options.runtime?{runtime:options.runtime}:{}),
     profile:{fields:fields.map(([name,flags,description])=>({name:name!,flags:flags!,description:description!,
-      ...(['maxContexts','initialImportSeconds','saveSeconds'].includes(name!)?{normalize:(value:unknown)=>number(value,name==='maxContexts'?16:name==='saveSeconds'?3600:86400,1)}:{})}))},
+      ...(['maxContexts','initialImportSeconds','saveSeconds','contextIdleMinutes'].includes(name!)?{normalize:(value:unknown)=>number(value,name==='maxContexts'?16:name==='saveSeconds'?3600:name==='contextIdleMinutes'?1440:86400,1)}:{})}))},
     auth:{
       loginOptions:[{flags:'--role <role>',description:'External reader, publisher or archive role',defaultValue:'reader'},
         {flags:'--password-stdin',description:'Read the password from stdin'}],
@@ -353,11 +364,11 @@ export function createDefinition(options: Options = {}): CliDefinition {
             {flags:'--save-seconds <seconds>',description:'Native save/export: 1–3600 seconds'}]})
         ]),
         command('abandon','Retain an uncertain legacy detached program attempt and resume its previous saved view',({options:o},c)=>owner.selected(c).research.abandon(scope(o),id(o.requestId),Boolean(o.acknowledgeUnknownEffects)),
-          {permission:'Destructive',options:[...scoped,{flags:'--request-id <id>',description:'Original unresolved request ID from sessions status',required:true},{flags:'--acknowledge-unknown-effects',description:'Acknowledge that the abandoned effect remains unknown; no script is replayed'}]}),
+          {permission:'Destructive',options:[...scoped,{flags:'--request-id <id>',description:'Original unresolved request ID from `insight-cli sessions status <session> --target <target>`',required:true},{flags:'--acknowledge-unknown-effects',description:'Acknowledge that the abandoned effect remains unknown; no script is replayed'}]}),
         command('refresh','Receive safe shared changes while retaining local conflicts',({options:o},c)=>owner.selected(c).research.refresh(scope(o),o.requestId===undefined?undefined:id(o.requestId)),
           {permission:Permission.Update,options:[...scoped,request]}),
-        command('merge','Publish the complete selected context or retain every conflict',({options:o},c)=>owner.selected(c).research.merge(scope(o),o.requestId===undefined?undefined:id(o.requestId)),
-          {permission:Permission.Update,options:[...scoped,request]}),
+        command('merge','Publish the complete selected context or retain every conflict; the context stays open at the published version',({options:o},c)=>owner.selected(c).research.merge(scope(o),o.requestId===undefined?undefined:id(o.requestId),Boolean(o.close)),
+          {permission:Permission.Update,options:[...scoped,request,{flags:'--close',description:'Release the working copy after publishing instead of continuing in it'}]}),
         command('open [input]','Start independent work or continue a context',async({args,options:o},c)=>{
           if(Boolean(args.input)===Boolean(o.target))fail('invalid','Supply exactly one input path or --target.');
           return owner.openCommand(c,async selected=>{

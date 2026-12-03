@@ -39,8 +39,8 @@ export async function recoveryFixture(t:TestContext){
   const state={status:{state:'ready',checkedOut:true,recoverable:false,checkinActive:false,fileId:checkout.fileId,checkoutId:3,baseVersion:1,modified:true,saved,
       projectFiles:[target.id+'.bin'],checkouts:[{id:3,version:1}],versions:[{version:1,comment:'insight target '+target.id},{version:2,comment:'another writer'}]} as Record<string,unknown>,
     history:{repository:checkout.repository,path:checkout.path,version:2,checkinActive:false,checkouts:[3],versions:[{version:1,comment:'insight target '+target.id},{version:2,comment:'another writer'}]} as Record<string,unknown>,
-    verify:{state:'unknown'} as Record<string,unknown>,shared:{...sharedValue,version:2,fingerprint:'c'.repeat(64)} as Record<string,unknown>};
-  const server={ensure:async()=>binding,programStatus:async()=>{calls.push({operation:'history'});return state.history;},
+    writersSettled:true,verify:{state:'unknown'} as Record<string,unknown>,shared:{...sharedValue,version:2,fingerprint:'c'.repeat(64)} as Record<string,unknown>};
+  const server={ensure:async()=>binding,nativeWritersSettled:async()=>state.writersSettled,programStatus:async()=>{calls.push({operation:'history'});return state.history;},
     nativeCheckout:async(_b:unknown,q:Record<string,unknown>)=>{calls.push(q);if(q.operation!=='status')throw Error('Forbidden native mutation in recovery fixture');return state.status;},
     nativeRead:async(_b:unknown,q:Record<string,unknown>)=>{calls.push(q);return q.operation==='verify'?state.verify:state.shared;}} as unknown as GhidraServer;
   const backend=()=>new GhidraContexts(workspace,{fingerprint:checkout.runtimeFingerprint} as NativeInputs,c,new Map(),new Map(),server);

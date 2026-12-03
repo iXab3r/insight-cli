@@ -47,24 +47,22 @@ transferred to a fresh context; scripts are not replayed as a merge algorithm.
 
 `ghidra merge` first performs native Update. For a modified checkout it persists the
 application publication intent and the native candidate/check-in intent, then invokes
-`DomainFile.checkin`. The prepared candidate must still match its saved buffers and
-server base. A known head race refuses publication. The headless factory also refuses
+`DomainFile.checkin`. A known head race refuses publication. The headless factory also refuses
 a new divergent merge inside check-in: a race must not silently replace the already
 journaled candidate.
 
-Check-in retains the owned checkout until an independent **read-only** process finds
-the unique request marker in history and verifies the exact published version's
-complete saved buffers and source identity. The workspace atomically records verified
-publication. Only then does the service release that checkout, close native handles
-and delete the owned project through `ProjectManager.deleteProject`. Release/drop
-receipts make cleanup independently recoverable. Continuing work creates a fresh
-checkout from the server; the session/target selectors remain the same.
+A check-in that returned, with the checkout at the expected new version, is the publication; the
+version is not read back. The workspace atomically records it. When the reply is lost, a
+**read-only** process looks for the unique request marker at the expected version in the
+repository history, and only that settles the outcome. The checkout is kept for the context to
+continue in, or released and its project deleted through `ProjectManager.deleteProject`.
+Release/drop receipts make cleanup independently recoverable.
 
-An unchanged checkout is independently compared with its server base, released and
-dropped without creating a new repository version. A conflict or unknown publication
+A checkout that Ghidra reports unmodified is released and dropped without creating a new
+repository version. A conflict or unknown publication
 never authorizes project deletion. The service never retries check-in from an unknown
-result: it reconciles history and independent exact-version buffers. An interrupted
-Update needs its native completion journal plus matching saved checkout/readback;
+result: it reconciles the request journal and repository history. An interrupted
+Update needs its native completion journal plus the matching checkout identity and base;
 the old detached-candidate rule cannot declare it `not_updated`.
 
 `receivedChanges` on native refresh counts a received program revision transition,
@@ -88,8 +86,8 @@ discovery remains a separate design scope.
 Native discard retains Ghidra's `.keep` for dirty work, releases the old checkout and
 checks out the current server version in the same project. It does not publish or
 restore a detached DB over native ancestry. A lost discard acknowledgment is reconciled
-from its completed operation journal, the new checkout ID/base, saved buffers and
-independent server readback; it never repeats discard. An incomplete journal stays blocked.
+from its completed operation journal and the new checkout ID/base, which Ghidra reports
+unmodified; it never repeats discard. An incomplete journal stays blocked.
 Unknown arbitrary-script outcomes stay
 blocked on their original project; the old snapshot-based `abandon` rollback is
 unsupported for native contexts. Memory layout/language operations remain subject

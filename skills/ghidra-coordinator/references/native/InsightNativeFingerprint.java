@@ -4,11 +4,38 @@ import db.buffers.InsightBlockTransfer;
 import ghidra.program.database.ProgramDB;
 import ghidra.program.model.listing.Program;
 
-/** Saved native buffers only; never fabricates or replaces native ancestry/change sets. */
+/**
+ * `of` and `content` read a whole database and are for the two places where the coordinator itself copies or
+ * converts one (initial publication, legacy migration). Native checkouts are identified by `saved` and `version`.
+ */
 public final class InsightNativeFingerprint {
     public static String of(Program p)throws Exception {
         if(p.isChanged())throw new IllegalStateException("Program has unsaved changes");
         return InsightBlockTransfer.fingerprint(((ProgramDB)p).getDBHandle().getBufferMgr().getSourceFile());
+    }
+    /**
+     * Identity of one saved state of a local file, from what Ghidra itself keeps: the file, its base version and
+     * the version of its local buffer file, which Ghidra advances on every save. No bytes are read.
+     * It names a saved state so that a later request can tell whether it still looks at the same one; it says
+     * nothing about content, and whether a checkout holds work is Ghidra's own `modifiedSinceCheckout()`.
+     */
+    public static String saved(Program p)throws Exception {
+        if(p.isChanged())throw new IllegalStateException("Program has unsaved changes");
+        var file=p.getDomainFile();Object source=((ProgramDB)p).getDBHandle().getBufferMgr().getSourceFile();
+        // A repository item (no local file) is one immutable version; the database is never read to name a state.
+        if(!(source instanceof db.buffers.LocalManagedBufferFile local))return version(file.getFileID(),file.getVersion());
+        // Only what the local project knows: a worker's project is not connected to the repository server.
+        return identity("local|"+file.getFileID()+"|"+(file.isCheckedOut()?"base "+file.getVersion():"private")+"|"+local.getVersion());
+    }
+    /** The version of a program's local buffer file, which Ghidra advances on every save; -1 without a local file. */
+    public static long localVersion(Program p){
+        Object source=((ProgramDB)p).getDBHandle().getBufferMgr().getSourceFile();
+        return source instanceof db.buffers.LocalManagedBufferFile local?local.getVersion():-1;
+    }
+    /** Identity of one immutable version of a repository item. */
+    public static String version(String fileId,int version)throws Exception {return identity("server|"+fileId+"|"+version);}
+    private static String identity(String value)throws Exception {
+        return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(("insight-saved-state-v1|"+value).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
     }
     /**
      * Every saved record except what opening a program writes by itself: the derived Metadata table, rebuilt

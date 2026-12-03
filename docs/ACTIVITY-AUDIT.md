@@ -77,8 +77,13 @@ reclamation support concurrent writers and durable command starts.
 The shared per-profile policy bounds the committed main database to **16 MiB**, at most
 20000 events and 30 days of history. Its policy and sweep counters are persisted in the store;
 other processes opening the same profile use that policy, rather than allocating per-instance
-journals or relaxing it to their defaults. Short SQLite lock attempts with bounded jitter
-share admission between continuous writers within the existing three-second wait. Only failure
+journals or relaxing it to their defaults. SQLite has no waiter queue, so a continuously
+re-entering writer could starve others. Each writer therefore registers an ordered marker
+(`.writer-<time>-<pid>-<random>`) beside the database; only the oldest live waiter contends with
+short, jittered lock attempts, and the marker is removed once the lock is held or the
+three-second wait ends. Markers of dead processes or older than any admission wait are ignored
+and removed. Under machine-wide I/O saturation a commit can still exceed that wait: the event is
+then not recorded and the command continues with a warning. Only failure
 to acquire the lock is retried; inserts, commits and tool operations are never replayed. Independent profiles have independent limits; this is
 not a machine-wide quota over arbitrarily many profiles.
 

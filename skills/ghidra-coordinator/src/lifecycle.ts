@@ -2,6 +2,7 @@ import {command,Permission,CliError,type CommandContext,type CommandDefinition} 
 import {Research,scope,type ResearchBackend} from './research.js';
 import {Workspace,legacyDiscardOperation,missingDiscardOperation,type NativeCheckout,type Scope,type DebuggerState} from './workspace.js';
 import {id,fail,object,digest} from './model.js';
+import {failUnresolved} from './unresolved-guidance.js';
 import {selectedOptions} from './arguments.js';
 import type {Artifact} from './artifacts.js';
 import {mkdir} from 'node:fs/promises';
@@ -40,12 +41,15 @@ export class Lifecycle {
       backend??=await this.backend();const unresolved=this.workspace.unresolved(selected);
       const closingExternal=operation==='close'&&unresolved.length>0&&unresolved.every(intent=>['debugger','ui'].includes(String(object(intent.execution??{}).kind)));
       const alreadyEnded=closingExternal&&backend.closed?await backend.closed(selected):false;
-      if(!closingExternal)await backend.open(selected);const before=this.workspace.context(selected);
+      // A stopped worker left nothing unsaved (work is saved at acknowledgement): closing it needs no relaunch.
+      const stoppedWorker=operation==='close'&&!closingExternal&&!unresolved.length&&!settled.debugger?.connected&&settled.workingSnapshot!==undefined&&
+        backend.closed?await backend.closed(selected):false;
+      if(!closingExternal&&!stoppedWorker)await backend.open(selected);const before=this.workspace.context(selected);
       this.workspace.startRequest(request.id,{kind:operation,generation:before.generation,workingSnapshot:before.workingSnapshot});
       let savedSnapshot:Artifact|undefined,checkout:'released'|'retained'|undefined;
       try {
         if(operation==='close'&&!alreadyEnded){
-          await backend.close(selected);
+          if(!stoppedWorker)await backend.close(selected);
           // The close is already complete. An unproved release only keeps the saved checkout.
           if(!unresolved.length&&backend.releaseUnchanged)
             try{checkout=await backend.releaseUnchanged(selected)?'released':'retained';}catch{checkout='retained';}
@@ -100,6 +104,23 @@ export class Lifecycle {
       this.workspace.completeSavedRequest(selected,request.id,context.generation,{workingSnapshot:context.baseSnapshot,state:'stopped',viewEpoch:(context.viewEpoch??0)+1,scalars:[],complexChanges:[]},result);return result;
     });
   }
+  /**
+   * Settles what an interrupted Ghidra session left unsaved in the checkout. Ghidra's own recovery does the work and the
+   * command is safe to repeat, so it keeps no request of its own.
+   */
+  async unsaved(selected:Scope,keep:boolean) {
+    return this.research.ordered(selected,async()=>{
+      const context=this.workspace.context(selected);
+      if(!context.nativeCheckout)fail('unsupported','This context has no native checkout.');
+      // An edit or open whose outcome is unknown is settled by reading the program back, which needs these changes settled first.
+      if(this.workspace.unresolved(selected).some(intent=>['ghidra.merge','ghidra.refresh','ghidra.changes.discard'].includes(intent.operation)))failUnresolved(this.workspace,selected,'This context retains an unresolved native operation; settle it first.');
+      if(context.debugger?.connected)fail('busy','Close the live debugger context first.');
+      const backend=await this.backend();
+      if(!backend.settleUnsaved)fail('unsupported','The selected backend cannot settle unsaved changes of an interrupted session.');
+      const settled=await backend.settleUnsaved(selected,keep),current=this.workspace.context(selected);
+      return {...selected,state:settled.state,unpublishedChanges:settled.modified,pendingChanges:current.scalars.length+current.complexChanges.length};
+    });
+  }
   /** Gives up detached work that has no native continuation. Nothing is replayed or published; a journal keeps its identity. */
   async discardLegacy(selected:Scope,acknowledged:boolean,callerId?:string) {
     if(!acknowledged)fail('invalid','Explicit --acknowledge-lost-work is required.');
@@ -111,8 +132,8 @@ export class Lifecycle {
       if(!['accepted','running'].includes(request.state))fail('unknown','Legacy discard did not complete; repeat it with a new request.',request.result);
       const current=this.workspace.context(selected);
       if(current.nativeCheckout)fail('unsupported','This context uses a native checkout; use ghidra changes discard.');
-      if(this.workspace.activePublication(selected.target))fail('blocked','Publication must be reconciled before discarding detached work.');
-      if(this.workspace.model(selected.target).state!=='ready')fail('blocked','Initial publication of this model must be reconciled before discarding detached work.');
+      if(this.workspace.activePublication(selected.target))failUnresolved(this.workspace,selected,'Publication must be reconciled before discarding detached work.');
+      if(this.workspace.model(selected.target).state!=='ready')failUnresolved(this.workspace,selected,'Initial publication of this model must be reconciled before discarding detached work.');
       if(current.debugger?.connected)fail('busy','Close the live debugger context before discarding it.');
       const backend=await this.backend();
       if(!backend.detachedStopped||!await backend.detachedStopped(selected))fail('busy','The detached worker must be stopped before its work is discarded.');
@@ -136,8 +157,8 @@ export class Lifecycle {
       const current=this.workspace.context(selected),backend=await this.backend();
       let checkout:NativeCheckout;
       try {
-        if(this.workspace.activePublication(selected.target))fail('blocked','Publication must be reconciled before discarding a missing checkout.');
-        if(this.workspace.model(selected.target).state!=='ready')fail('blocked','Initial publication of this model must be reconciled before discarding a missing checkout.');
+        if(this.workspace.activePublication(selected.target))failUnresolved(this.workspace,selected,'Publication must be reconciled before discarding a missing checkout.');
+        if(this.workspace.model(selected.target).state!=='ready')failUnresolved(this.workspace,selected,'Initial publication of this model must be reconciled before discarding a missing checkout.');
         if(current.debugger?.connected)fail('busy','Close the live debugger context before discarding it.');
         if(this.workspace.checkoutReferenced(current))fail('blocked','An unresolved operation in another context references this checkout.');
         if(!backend.missingCheckout||!backend.abandonMissing)fail('unsupported','The selected backend cannot give up a missing native checkout.');
@@ -175,6 +196,10 @@ export function lifecycleCommands(service:(context:CommandContext)=>Lifecycle,ru
   return [command('changes','Manage unpublished edits in the selected context',[
     command('discard','Retain native keep data, discard private edits and check out the current server version',({options:o},c)=>service(c).discard(scope(o),o.requestId===undefined?undefined:id(o.requestId)),
       {permission:'Destructive',options:[...selectedOptions,{flags:'--request-id <id>',description:'Retrieve the same local discard result'}]}),
+    command('recover-unsaved','Restore and save the unsaved changes an interrupted Ghidra session left in the working copy',({options:o},c)=>service(c).unsaved(scope(o),true),
+      {permission:Permission.Update,options:selectedOptions}),
+    command('discard-unsaved','Drop the unsaved changes an interrupted Ghidra session left in the working copy; saved work is kept',({options:o},c)=>service(c).unsaved(scope(o),false),
+      {permission:'Destructive',options:selectedOptions}),
     command('discard-legacy','Give up detached work of an older engine; gc then reclaims it and the next open starts a native checkout',({options:o},c)=>service(c).discardLegacy(scope(o),Boolean(o.acknowledgeLostWork),o.requestId===undefined?undefined:id(o.requestId)),
       {permission:'Destructive',options:[...selectedOptions,{flags:'--acknowledge-lost-work',description:'Accept that unpublished edits and unknown outcomes of this context are dropped'},{flags:'--request-id <id>',description:'Retrieve the same discard result'}]}),
     command('discard-missing','Give up a native checkout whose project directory no longer exists and end its server checkout; the next open starts a new one',({options:o},c)=>service(c).discardMissing(scope(o),Boolean(o.acknowledgeLostWork),o.requestId===undefined?undefined:id(o.requestId)),

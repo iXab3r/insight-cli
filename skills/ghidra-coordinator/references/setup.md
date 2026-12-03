@@ -76,6 +76,10 @@ retained work. This revision conservatively protects retained profile research s
 Runtime identity covers installed Ghidra code, language/compiler data, native modules and Python
 inputs together with JDK tools, modules and configuration. Generated Python caches are isolated.
 Changing those runtime inputs requires stopping the old owner before continuing with the new build.
+Headless context workers outlive their owner: a worker of the previous runtime is stopped with the
+reason `runtime_changed` when its context is next used, and an unused one stops by itself after
+`contextIdleMinutes` (default 15, range 1–1440). `maxContexts` (default 4, range 1–16) bounds the
+workers kept at once; at that limit the longest-idle one is stopped first.
 
 Native acceptance separates macOS GUI/LLDB workflows from selected headless Windows/Linux
 SDK, Version Tracking and FID/BSim workflows. Native Windows/Linux debugger/GUI acceptance
@@ -98,7 +102,7 @@ defaults to 120 (1–3600 seconds). Configure them with `ghidra budgets set
 This uses Factory ProfileStore without invalidating research or stopping native contexts.
 Active requests retain their original budget. Generic `profile set` remains guarded for
 profiles containing research; initial profile creation also accepts these fields. Both are execution policy, independent
-of immutable target/load identity. Native save, Update/check-in, exact-version verification and explicit packed export use the save budget;
+of immutable target/load identity. Native save, opening a saved program, Update/check-in, exact-version verification and explicit packed export use the save budget;
 discovery and ordinary HTTP queries keep their 30-second budget. Each native request has
 its own budget, not a total command deadline. Cancellation remains independent.
 

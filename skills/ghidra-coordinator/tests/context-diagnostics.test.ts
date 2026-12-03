@@ -34,6 +34,27 @@ test('lifecycle is non-starting, retains bounded events and never exposes privat
  const [rpc]=await f.rpc(app,[args]) as any[];assert.deepEqual(rpc.result,value);assert.equal(opens,before);
  await writeFile(join(root,'current.json'),JSON.stringify({...binding,target:'other'}));assert.notEqual((await f.run(app,[...args,'--json'])).exitCode,0);assert.equal(opens,before);
 });
+test('timings summarize recent attempts per phase without starting Ghidra or mixing other contexts',async t=>{
+ const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']}]});let workspace!:Workspace,opens=0;
+ const app=f.createApplication(runtime=>createInsightCli({runtime,backend:w=>{workspace=w;const backend=new SessionBackend(w),open=backend.open.bind(backend);backend.open=async(...args)=>{opens++;return open(...args);};return backend;}}));
+ const input=join(f.root,'owned.exe');await writeFile(input,'owned timings');const selected=await f.json(app,['ghidra','open',input,'--session','new']) as {session:string;target:string},before=opens;
+ const pause=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
+ await traceCommand(workspace.directory,'ghidra merge',async()=>{
+  await timed('facade.queue','shared',()=>pause(5));
+  await timed('native.call','checkout.update',()=>timed('native.helper','native-checkout',()=>pause(5)));
+  for(let n=0;n<2;n++)await timed('native.call','read.latest',()=>pause(1));
+  return selected;
+ },selected);
+ await traceCommand(workspace.directory,'ghidra merge',async()=>({session:'s_00000000-0000-4000-8000-000000000000',target:selected.target}),{session:'s_00000000-0000-4000-8000-000000000000',target:selected.target});
+ const args=['ghidra','diagnostics','timings','--session',selected.session,'--target',selected.target,'--command','ghidra merge'];await f.profileStore.setPermissions('default',['ReadOnly']);
+ const value=await f.json(app,args) as any;assert.equal(value.traces.length,1);const [trace]=value.traces;assert.equal(trace.command,'ghidra merge');
+ const phase=(name:string,operation:string)=>trace.phases.find((p:any)=>p.phase===name&&p.operation===operation);
+ assert.equal(phase('native.call','read.latest').count,2);assert.equal(phase('native.helper','native-checkout').count,1);assert.ok(phase('facade.queue','shared').totalMs>=0);
+ // Nested helper time is part of its call and is not counted again in the unattributed remainder.
+ assert.ok(trace.unattributedMs<=trace.totalMs);assert.ok(trace.totalMs>=phase('native.call','checkout.update').totalMs);
+ const [rpc]=await f.rpc(app,[args]) as any[];assert.deepEqual(rpc.result,value);assert.equal(opens,before);
+ assert.notEqual((await f.run(app,[...args.slice(0,-1),'ghidra; open','--json'])).exitCode,0);
+});
 test('internal spans correlate nested phases and failures without recording arguments, paths or exception text',async t=>{
  const f=await createCliFixture(t,{applicationId:'insight-cli'});const root=join(f.root,'owned');
  await traceCommand(root,'ghidra functions inspect',async()=>{await timed('native.http','/get_functions',async()=>{});await assert.rejects(timed('adapter.normalize','functions.inspect',async()=>{throw Error('SECRET_PAYLOAD');}));});

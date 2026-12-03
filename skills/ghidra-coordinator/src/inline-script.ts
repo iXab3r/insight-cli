@@ -1,5 +1,5 @@
 import {createHash,randomUUID} from 'node:crypto';
-import {mkdir,writeFile,readFile,open} from 'node:fs/promises';
+import {mkdir,writeFile,open} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {join} from 'node:path';
 import {object,fail} from './model.js';
@@ -27,9 +27,8 @@ export async function runInline(http:HttpBridge,program:string,root:string,param
   const attemptId=randomUUID(),sourceSha256=inlineSourceHash(parameters.code),directory=join(root,'inline-attempts',attemptId);
   await mkdir(directory,{recursive:true,mode:0o700});const request=join(directory,'request.json');
   await writeFile(request,JSON.stringify({attemptId,requestId,sourceSha256,code:parameters.code,args:parameters.args??''}),{mode:0o600,flag:'wx'});
-  const name='InsightInlineScript_'+randomUUID().replaceAll('-',''),source=await readFile(new URL('../../references/native/InsightInlineScript.java',import.meta.url),'utf8');
-  // Only this fixed shim enters the upstream provider. User source is compiled separately.
-  const ack=object(await http.call('/run_script_inline',{program,code:source.replace('public class InsightInlineScript ','public class '+name+' '),args:Buffer.from(request,'utf8').toString('base64')}));
+  // Only this fixed shim enters the worker (in-process, or through the upstream provider). User source is compiled separately.
+  const ack=object(await http.script(program,'InsightInlineScript',Buffer.from(request,'utf8').toString('base64')));
   if(ack.success!==true||typeof ack.console_output!=='string'||!ack.console_output.includes('INSIGHT_INLINE_COMPLETE'))fail('partial','Native inline-script executor did not acknowledge its completed attempt.');
   const handle=await open(join(directory,'receipt.json'),constants.O_RDONLY|(constants.O_NOFOLLOW??0));let raw:unknown;
   try{

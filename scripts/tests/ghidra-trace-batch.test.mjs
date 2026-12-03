@@ -2,13 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
+import {python} from '../python-command.mjs';
 
 test('owned trace batches permit reply callbacks and unwind model transactions after failures',()=>{
  const source=readFileSync(new URL('../../skills/ghidra-coordinator/references/native/InsightPythonWheels.java',import.meta.url),'utf8').replaceAll('\r\n','\n');
  const blocks={};for(const name of ['batchEndBefore','batchEndAfter','traceTxAfter','batchBodyAfter','trackedTxAfter']){
   const value=source.match(new RegExp('    String '+name+'="""\\n([\\s\\S]*?)    """;'))?.[1];assert.ok(value,name);blocks[name]=value.split('\n').map(line=>line.replace(/^ {4}/,'')).join('\n');
  }
- const result=execFileSync('python3',['-I','-c',`
+ const result=execFileSync(python(),['-I','-c',`
 from typing import Optional,List,Any
 from concurrent.futures import Future,TimeoutError
 from contextlib import contextmanager

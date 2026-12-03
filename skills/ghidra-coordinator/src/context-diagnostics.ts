@@ -6,12 +6,13 @@ import {scope,number,type Research} from './research.js';
 import type {Workspace,Scope} from './workspace.js';
 import {object,fail,stable} from './model.js';
 import {selectedOptions} from './arguments.js';
+import {timingDiagnostic} from './timing-report.js';
 
-export type StopReason='explicit_close'|'view_replaced'|'mode_changed'|'owner_dispose'|'startup_failed'|'temporary_complete'|'legacy_cleanup'|'backend_unresponsive'|'unknown';
+export type StopReason='explicit_close'|'view_replaced'|'mode_changed'|'owner_dispose'|'startup_failed'|'temporary_complete'|'legacy_cleanup'|'backend_unresponsive'|'idle_timeout'|'capacity_evicted'|'runtime_changed'|'maintenance'|'unknown';
 type Event={at:string;event:'start'|'restore'|'stop';reason:string;pid:number};
 const writes=new Map<string,Promise<void>>();
 const journal=(workspace:Workspace,context:string)=>join(workspace.directory,'diagnostics','lifecycle',context+'.json');
-const reasons=new Set(['explicit_close','view_replaced','mode_changed','owner_dispose','startup_failed','temporary_complete','legacy_cleanup','unknown','native_launch','saved_snapshot','backend_unresponsive']);
+const reasons=new Set(['explicit_close','view_replaced','mode_changed','owner_dispose','startup_failed','temporary_complete','legacy_cleanup','unknown','native_launch','saved_snapshot','backend_unresponsive','idle_timeout','capacity_evicted','runtime_changed','maintenance']);
 async function events(path:string):Promise<Event[]>{
  try{const rows=JSON.parse(await readFile(path,'utf8'));
   if(!Array.isArray(rows)||rows.length>128||rows.some(row=>!row||typeof row.at!=='string'||row.at.length>64||!Number.isFinite(Date.parse(row.at))||!['start','restore','stop'].includes(row.event)||!reasons.has(row.reason)||!Number.isSafeInteger(row.pid)||row.pid<1))fail('binding','Retained lifecycle observations are malformed.');
@@ -36,6 +37,7 @@ export async function lifecycleDiagnostic(workspace:Workspace,selected:Scope){
  }catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
  return {...selected,lifecycle:{events:await events(journal(workspace,context.id)),maximumEvents:128,...(latest?{latest}:{}),ownerShutdownCause:'unknown',coverage:'Retained facade observations, at most the latest 128 events; absent events and historical causes remain unknown. This read neither starts nor probes a native process.'}};
 }
+function commandName(value:unknown){if(typeof value!=='string'||!/^[a-z][a-z0-9 -]{0,79}$/.test(value))fail('invalid','--command must be an exact command name such as "ghidra open".');return value;}
 export function navigationResult(raw:unknown,maximum:number){
  const value=object(raw),scan=object(value.scan),functions=object(value.functions);
  const samples=['functions','instructions','references','definedData'].map(key=>object(value[key]));
@@ -47,5 +49,8 @@ export function navigationResult(raw:unknown,maximum:number){
 }
 export function contextDiagnosticCommands(research:(c:CommandContext)=>Research,workspace:(c:CommandContext)=>Workspace):CommandDefinition[]{return [
  command('analysis','Analysis observations',[command('navigation','Inspect bounded navigation metadata; ready is not analysis completeness',({options:o},c)=>research(c).navigation(scope(o),number(o.maxScan??10000,200000,1)),{permission:Permission.ReadOnly,options:[...selectedOptions,{flags:'--max-scan <count>',description:'Maximum visited metadata inputs across all samples, 1–200000',defaultValue:10000}]})]),
- command('diagnostics','Inspect retained context diagnostics',[command('lifecycle','Read retained start/restore/stop reasons without starting Ghidra',({options:o},c)=>lifecycleDiagnostic(workspace(c),scope(o)),{permission:Permission.ReadOnly,options:selectedOptions})]),
+ command('diagnostics','Inspect retained context diagnostics',[command('lifecycle','Read retained start/restore/stop reasons without starting Ghidra',({options:o},c)=>lifecycleDiagnostic(workspace(c),scope(o)),{permission:Permission.ReadOnly,options:selectedOptions}),
+  command('timings','Summarize retained per-phase durations of recent commands without starting Ghidra',({options:o},c)=>{const selected=scope(o),w=workspace(c);w.context(selected);
+   return timingDiagnostic(w.directory,selected,{limit:number(o.limit??5,50,1),...(o.command===undefined?{}:{command:commandName(o.command)})});},
+   {permission:Permission.ReadOnly,options:[...selectedOptions,{flags:'--command <name>',description:'Exact command name, for example "ghidra open"'},{flags:'--limit <count>',description:'Most recent command attempts, 1–50',defaultValue:5}]})]),
  ];}

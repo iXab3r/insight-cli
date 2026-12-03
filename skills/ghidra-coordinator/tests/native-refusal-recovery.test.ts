@@ -74,7 +74,6 @@ for(const control of [
 const journalControls:Record<string,(j:any)=>void>={
   'incomplete result':j=>{delete j.result.saved;},
   'early minimal refusal receipt':j=>{j.result={state:'conflict',conflict:j.result.conflict};},
-  'missing result':j=>{delete j.result;},
   'foreign owner':j=>{j.request.owner={...j.request.owner,context:'foreign'};},
   'foreign request':j=>{j.request.request='q_foreign';},
   'different root':j=>{j.request.root+='-other';},
@@ -130,12 +129,38 @@ test('a live first-start worker freezes refusal recovery and preserves its launc
   assert.equal(await readFile(path,'utf8'),JSON.stringify(binding));assert.equal(f.workspace.request(f.q.id).state,'unknown');
 });
 
-test('successful native publication recovery retains independent marker and exact-buffer readback',async t=>{
-  const f=await refusalFixture(t);f.state.verify={state:'verified',version:2};f.state.shared.fingerprint=f.saved.fingerprint;
+/** The journal of a check-in that was issued and whose reply was lost: its marker, no result. */
+async function issued(f:Awaited<ReturnType<typeof refusalFixture>>){
+  const {result,...journal}=JSON.parse(await readFile(f.path,'utf8'));await writeFile(f.path,JSON.stringify({...journal,marker:'insight native '+f.q.id}));
+}
+test('a marker in history does not override a journal that records the request ending before any check-in',async t=>{
+  const f=await refusalFixture(t),journal=await readFile(f.path,'utf8');f.state.verify={state:'verified',version:2};f.state.shared.fingerprint=f.saved.fingerprint;
+  const backend=f.backend();let dropped=0;Object.assign(backend,{dropNative:async()=>{dropped++;}});
+  assert.deepEqual(await backend.recover(f.workspace.publication(f.q.id)),{state:'unknown'});
+  assert.equal(f.workspace.request(f.q.id).state,'unknown');assert.equal(dropped,0);assert.equal(await readFile(f.path,'utf8'),journal);
+});
+test('a lost check-in reply is settled by its request marker at the expected version',async t=>{
+  const f=await refusalFixture(t);await issued(f);f.state.verify={state:'verified',version:2};f.state.shared.fingerprint=f.saved.fingerprint;
   const backend=f.backend();let dropped=0;Object.assign(backend,{dropNative:async()=>{dropped++;}});
   await new Research(f.workspace,async()=>backend).reconcileRequests(f.scope,backend);
   assert.equal(f.workspace.request(f.q.id).state,'applied');assert.equal(f.workspace.publication(f.q.id).state,'verified');assert.equal(dropped,1);
   assert.deepEqual(f.calls.map(q=>q.operation),['verify','latest']);
+  // The reader is asked for this request's own marker at exactly the next version.
+  assert.equal(f.calls[0]!.marker,'insight native '+f.q.id);assert.equal(f.calls[0]!.version,2);
+});
+
+test('a marker-verified publication seeds its exact-version view; other items and the head are still read',async t=>{
+  const f=await refusalFixture(t);await issued(f);f.state.verify={state:'verified',version:2,fileId:f.checkout.fileId,fingerprint:f.saved.fingerprint,checkouts:[{id:3,version:2}]};
+  f.state.shared.fingerprint=f.saved.fingerprint;
+  const backend=f.backend();Object.assign(backend,{dropNative:async()=>{}});
+  await new Research(f.workspace,async()=>backend).reconcileRequests(f.scope,backend);
+  assert.equal(f.workspace.publication(f.q.id).state,'verified');assert.deepEqual(f.calls.map(q=>q.operation),['verify']);
+  const view=(backend as unknown as {serverView:(target:string,version?:number,fileId?:string)=>Promise<{value:Record<string,unknown>}>}).serverView.bind(backend);
+  const cached=await view(f.scope.target,2,f.checkout.fileId);assert.equal(f.calls.length,1);assert.equal(cached.value.fingerprint,f.saved.fingerprint);
+  assert.equal(Object.hasOwn(cached.value,'checkouts'),false);
+  // A different item is read from the server with its own file ID, never from this version's view.
+  await view(f.scope.target,2,'another-file');assert.equal(f.calls.length,2);assert.equal(f.calls.at(-1)!.fileId,'another-file');
+  await view(f.scope.target);assert.equal(f.calls.at(-1)!.operation,'latest');assert.equal(Object.hasOwn(f.calls.at(-1)!,'version'),false);
 });
 
 test('generic rejection cannot thaw unknown publication and refusal commit is atomic on stale context',async t=>{
@@ -161,4 +186,16 @@ for(const drift of ['history','checkout','journal'])test(`refusal remains unknow
   const backend=f.backend();await new Research(f.workspace,async()=>backend).reconcileRequests(f.scope,backend);
   assert.equal(f.workspace.request(f.q.id).state,'unknown');assert.equal(f.workspace.publication(f.q.id).state,'unknown');assert.equal(f.workspace.model(f.scope.target).state,'unknown');
   assert.ok(f.calls.every(q=>q.operation!=='checkin'));
+});
+
+test('exact-version views keep only the current repository and runtime and at most 64 entries',async t=>{
+  const f=await refusalFixture(t),backend=f.backend() as unknown as {rememberVersion:(target:string,binding:Record<string,unknown>,value:Record<string,unknown>)=>Promise<void>};
+  const {readdir:list,mkdir:make,writeFile:write}=await import('node:fs/promises');
+  const binding={origin:f.checkout.origin,repository:f.checkout.repository},directory=join(f.workspace.directory,'ghidra-native','shared-views',f.scope.target,'versions');
+  await make(directory,{recursive:true});
+  const foreign=join(directory,'v1-'+'f'.repeat(32)+'.json');
+  await write(foreign,JSON.stringify({identity:{schema:1,origin:binding.origin,repository:'another',path:f.checkout.path,runtimeFingerprint:'e'.repeat(64),fileId:f.checkout.fileId,version:1},value:{}}));
+  for(let version=1;version<=70;version++)await backend.rememberVersion(f.scope.target,binding,{state:'verified',version,fileId:f.checkout.fileId,fingerprint:'a'.repeat(64)});
+  const names=await list(directory);assert.equal(names.length,64);assert.equal(names.includes('v1-'+'f'.repeat(32)+'.json'),false);
+  assert.ok(names.some(name=>name.startsWith('v70-')));
 });

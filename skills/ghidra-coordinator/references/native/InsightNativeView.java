@@ -11,19 +11,30 @@ public class InsightNativeView extends GhidraScript {
     public void run()throws Exception {
         JsonObject q=JsonParser.parseString(new String(Base64.getDecoder().decode(getScriptArgs()[0]),java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
         if(currentProgram==null||currentProgram.isChanged())throw new IllegalStateException("Saved program required");
-        String fingerprint=InsightNativeFingerprint.of(currentProgram);
+        String fingerprint=saved();
         if(q.has("expected")&&!fingerprint.equals(q.get("expected").getAsString()))throw new IllegalStateException("Saved native view changed");
         Object value;
         switch(q.get("operation").getAsString()) {
-            case "fingerprint":
-                var c=((ProgramDB)currentProgram).getChanges();
-                value=Map.of("fingerprint",fingerprint,"version",currentProgram.getDomainFile().getVersion(),"fileId",currentProgram.getDomainFile().getFileID(),
-                    "dataTypeChanges",c.getDataTypeChanges(),"dataTypeAdditions",c.getDataTypeAdditions(),"symbolChanges",c.getSymbolChanges(),"symbolAdditions",c.getSymbolAdditions());break;
+            case "fingerprint":value=saved(fingerprint);break;
+            // One pass for a save receipt: identity plus the inspected metadata of the same exact bytes.
+            case "capture":{
+                Map<String,Object> receipt=new LinkedHashMap<>(saved(fingerprint));
+                receipt.put("inspected",InsightSnapshotInspect.inspect((ProgramDB)currentProgram,q.getAsJsonObject("parameters")));
+                value=receipt;break;
+            }
             case "fields":value=InsightSnapshotFields.inspect((ProgramDB)currentProgram,q.getAsJsonArray("selectors"));break;
             case "inspect":value=InsightSnapshotInspect.inspect((ProgramDB)currentProgram,q.getAsJsonObject("parameters"));break;
             default:throw new IllegalArgumentException();
         }
-        if(!fingerprint.equals(InsightNativeFingerprint.of(currentProgram)))throw new IllegalStateException("Native view changed while inspecting");
+        // Still unchanged and still the same saved source as at the start.
+        if(!fingerprint.equals(saved()))throw new IllegalStateException("Native view changed while inspecting");
         println("INSIGHT_NATIVE:"+new GsonBuilder().serializeNulls().create().toJson(Map.of("value",value)));
+    }
+    /** The saved state as Ghidra identifies it. A worker built from other helper sources is replaced before it is used. */
+    private String saved()throws Exception{return InsightNativeFingerprint.saved(currentProgram);}
+    private Map<String,Object> saved(String fingerprint){
+        var c=((ProgramDB)currentProgram).getChanges();
+        return Map.of("fingerprint",fingerprint,"modified",currentProgram.getDomainFile().isCheckedOut()&&currentProgram.getDomainFile().modifiedSinceCheckout(),"version",currentProgram.getDomainFile().getVersion(),"fileId",currentProgram.getDomainFile().getFileID(),
+            "dataTypeChanges",c.getDataTypeChanges(),"dataTypeAdditions",c.getDataTypeAdditions(),"symbolChanges",c.getSymbolChanges(),"symbolAdditions",c.getSymbolAdditions());
     }
 }

@@ -19,8 +19,11 @@ with native regression evidence, rather than replacement coordinator merge rules
 The service owns isolated working copies, binding/authorization, durable intent, native
 execution, conflict transport, publication readback, recovery and disposal. Ghidra Server
 stores shared revisions/checkouts; the service worker invokes the native client merger.
-Agents work on independent copies, publish through the shared repository, then release/drop
-verified copies. Continued work takes a fresh checkout. Conflicts and uncertain publication
+Agents work on independent copies and publish through the shared repository. Native check-in
+keeps the checkout; after verified publication the context continues in it at the published
+version when the check-in's own observation proves it unchanged (backups proved disposable by its
+journals are removed first). `merge --close`, or a continuation that cannot be proved, releases and
+drops the verified copy, and continued work then takes a fresh checkout. Conflicts and uncertain publication
 retain local work; [collection](GHIDRA-STORAGE-COLLECTION.md) cannot delete them merely because they are old. Factory retains
 host/IPC ownership. The [native prototype and integration plan](NATIVE-MERGE-PROTOTYPE.md)
 records implementation status and evidence; this accepted direction does not claim that the
@@ -76,7 +79,48 @@ The owner approved the benchmark diagnostic extension on 2026-10-20. ReadOnly
 function/instruction/reference/defined-data observations. It does not run analysis or equate
 `ready`, counts, a complete sample or a heuristic assessment with semantic completeness.
 ReadOnly `ghidra diagnostics lifecycle` reads retained start/restore/stop observations without
-starting or probing Ghidra. Unknown historical causes stay unknown; owner disposal does not
+starting or probing Ghidra. ReadOnly `ghidra diagnostics timings` summarizes the retained spans of
+recent command attempts of one context per phase (target-lane wait, each native helper JVM, worker
+launch/stop, launch-lock wait and process identity probes) without starting Ghidra. Headless context workers carry an authenticated loopback idle lease. A command acquires a hold at
+first use, renews it every minute and releases it when it ends; a held worker never retires, and a
+hold whose owner died expires after three minutes. Without holds the worker retires once
+`contextIdleMinutes` (default 15) have passed since the last release. Retirement and every lease
+request are serialized in the worker: once retiring it refuses all requests, writes
+`idle-exit.json` and exits, so no command is admitted to a retiring worker. A host suspend shifts
+the deadlines instead of retiring. A leased worker also runs this package's fixed helper scripts in-process on the same listener
+(`/insight/script`, same bearer token). Their classes are already compiled into the worker's helper
+directory, so a save receipt, a native query or a documentation edit does not compile its source
+again for every call. Only the listed helper names, loaded from that helper directory, run there,
+for an already open program and for a caller whose helper sources are the ones those classes were
+compiled from (the classes are compiled from the very bytes that were hashed, the identity is
+recorded beside them and every caller reads its own from disk).
+The lease admits each execution: a retiring or parked worker admits none, a worker does not retire
+while one runs or waits, at most four are admitted, and they run one at a time. Parking is itself a
+lease request made under the parking command's own hold: it is refused while an execution runs or
+waits (that worker is stopped instead), and no execution is admitted until that command reopens
+the project or its hold ends, so an interrupted command cannot leave a worker refusing helpers. The coordinator writes its
+`parked.json` marker before it closes the project and takes a hold before it reopens it: a command
+interrupted at any point leaves a worker that the next command reopens or stops, and a worker never
+retires under its reopening save.
+The listener's threads are shared with heartbeats; a local client that can reach the loopback port
+can still delay them, as it could delay the single lease thread before. A request the listener cannot serve is
+refused before it runs (409 with a reason). For a missing listener, other helper sources or a
+program it does not know, the coordinator uses the pinned inline provider as before; GUI and
+unleased workers always use that provider, with the protection it always had: the command's hold,
+not an admission, covers such a script. A retiring, parked or saturated worker receives nothing by
+that route either: the command fails as busy with nothing run. A lost reply is never retried, because
+the script may have run. Native checkouts are not hashed. Whether one holds
+work is Ghidra's own modification status; a saved state is identified by what Ghidra keeps (the
+file, its base version and the version of its local buffer file, which advances on every save),
+and a repository version by its item and number. A worker opens its program without writing, so an
+untouched checkout stays unmodified. A whole-database comparison remains only where the
+coordinator itself copies or converts a database: initial publication and legacy migration. An explicit `retire` succeeds only without holds; it frees
+capacity for another context (`capacity_evicted`, the worker idle for longest) and stops workers
+of a previous runtime (`runtime_changed`). The coordinator turns each self-stop into an ordinary
+stop receipt and releases the worker credential. Factory owner disposal detaches opened leased
+workers instead of stopping them; the next owner adopts them through its inventory, never adopting
+a retiring one. Starting, GUI and lease-less workers still stop with the owner.
+Unknown historical causes stay unknown; owner disposal does not
 establish a Factory idle timeout. Factory retains IPC/lifecycle ownership and the idle policy.
 Internal correlated spans retain validated session/target IDs and allowlisted failure categories,
 including HTTP phase/status and network cause codes without raw exception text or request data.
@@ -543,7 +587,51 @@ human/JSON and JSON-RPC. Profile AppData owns SQLite/WAL, worker receipts, stage
 Passwords and per-publisher bridge tokens are injected from Factory secrets into owned process
 environments, never profile JSON. Publisher HTTP/UDS endpoints require that private token; status
 returns only a secret-key reference. Reader processes receive no publisher credential or token.
-Readers and publisher use distinct server accounts. Investigator CLI operations expose inspection
+Readers and publisher use distinct server accounts. Native checkout operations and independent
+reads run in long-lived trusted service JVMs of the CLI owner (`InsightNativeService`, at most two
+per role), never in a context worker and never with agent code: a publisher service holds only
+publisher credentials and a reader service only reader credentials. Ghidra initializes once per
+service; each request keeps the one-shot helper's request file, journal, server connection and
+result shape. Services are pooled per credential key (server, repository, account, runtime), so a
+request never reaches a service of another key. A timeout, cancellation, protocol violation or
+service exit terminates that service with escalation before its in-flight request is reported,
+and an unproved termination is reported as such, as for a one-shot helper. A queued request that
+waits too long or is cancelled was never sent: it runs as a one-shot helper or ends as cancelled.
+A request that leaves the JVM in doubt (an `Error`, a failed cleanup) ends that service. Idle
+services stop before exclusive maintenance, storage migration and profile changes; a busy one
+refuses them. Three consecutive start failures leave one-shot helpers in charge for five minutes.
+
+Native Update and check-in need the checkout project closed. Instead of stopping the worker's JVM,
+the coordinator parks it: it records `parked.json`, the worker closes its project, and only a
+proved release of Ghidra's project lock on disk (the bridge reports success even when closing
+fails) lets the native operation use the checkout and records the project as closed in the marker.
+Until then the marker says only that a close may be under way: such a worker is stopped and never
+reopened, because that close may still complete, and it stays marked until it is stopped. A failure
+before the native Update is dispatched reports the Update as not sent with its cause, memory
+diagnosis and next step, under one rule. While the context is opened and saved, the worker may
+reopen or save the program, so only a refusal that names itself settles the request: a busy,
+blocked or full worker pool. Any other failure there (a lost, failed, unusable or mismatching
+reply, an unacknowledged save) may follow an effect in the worker and keeps its own outcome.
+Parking, a stop that was refused, the proof of owner and server and the journal directory write
+nothing in the program, so a failure there is not sent. A worker that was asked to end and is not
+proved gone may still save changed programs on its way out, so that failure keeps its own outcome. The same proof precedes a check-in, which is then
+reported as a check-in that was not sent.
+Known limits of parking, each needing a lost process receipt, a damaged marker or a full disk: a
+failure to record the stop intent before any signal is sent keeps the request's own outcome although
+the worker was not asked to end; a launch refused
+because this owner still runs a worker in the root releases that context's capacity slot; first-time
+capacity inventory verifies a live marked worker of an ended owner as an ordinary one and can fail
+an unrelated launch until that worker exits.
+Only a worker that never ran agent-supplied code (inline or selected Ghidra scripts) is parked:
+such code could leave threads or domain objects that survive a project close, so that worker is
+stopped as before. Resume and its fallback stop run even when the command was cancelled.
+After the merge or refresh the worker reopens the project at its new base and continues; an
+unresolved outcome, a disposed checkout or a failed reopen stops it instead, as before. A worker
+left marked by an ended owner may or may not hold its project: its next open, or recovery, reopens
+it only from a recorded proved close and otherwise stops it, and never treats the marker as a
+released checkout. For the owned local server, the actual reader and publisher
+role check runs once per authenticated server process and is recorded in `server/authority.json`;
+a restarted server is checked again, and every native operation still verifies its own role. Investigator CLI operations expose inspection
 and proposal submission only. Ghidra Server ACLs must restrict readers; advisory locks do not
 prevent direct writes made with a separate privileged account under the same OS identity.
 Native read-only proxies may accept transient in-memory comments. The canonical boundary is

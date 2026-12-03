@@ -11,6 +11,8 @@ repeating the same request ID retrieves those outcomes without another pass.
 For native contexts it retains Ghidra's `.keep` when work is dirty, releases the old checkout
 and checks out the current server version in the same project. It does not publish. Close a
 live debugger first. Legacy detached contexts require explicit migration and are retained.
+`ghidra changes recover-unsaved` and `ghidra changes discard-unsaved` settle unsaved changes
+that an interrupted Ghidra session left in the working copy; see [recovery](recovery.md).
 
 Open input with `insight-cli ghidra open ./client.exe --session new --json`. Store the returned
 `session` and `target` as the explicit scope for every later research call. Names are display
@@ -47,8 +49,15 @@ original working copy/base. Status reports the native conflict description. The 
 Types, signatures, structures and other analysis edits use Ghidra's stock resolvers and native
 checkout change sets. Divergence alone is not a category conflict. `ghidra merge` performs native
 Update, then journaled check-in. Independent read-only history/exact-version buffer verification
-precedes release/drop of the successful native project. Continued work receives a fresh checkout;
-worker/owner restart before publication reopens the same project without packed-snapshot import.
+precedes any further step. By default the context then stays open: check-in keeps the checkout, and
+the context continues in it at the published version, so an agent can merge repeatedly during one
+long session without reopening. Backups that Update left and its journals prove disposable are
+removed. `ghidra merge --close` (or a kept checkout that cannot be proved unchanged) releases and
+drops the project instead; continued work then receives a fresh checkout. During Update/check-in the
+warm worker only closes its project and reopens it afterwards at the new base, so the next command
+needs no new JVM (a worker that ran agent scripts, or whose project cannot be proved released or
+reopened, restarts as before); worker/owner restart before publication reopens the same project without packed-snapshot
+import.
 
 Ordinary saves retain the native DB and lightweight saved-view receipts. Full packed exports are
 for initial import and explicit consumers such as export, cross-program comparison and VT.
@@ -208,10 +217,35 @@ and cache refresh; executable bytes without an entry use bounded decode, undefin
 byte search and explicit continuation. The diagnostic does
 not run analyzers, define data, repair boundaries, save a snapshot or certify semantic completeness.
 
+`diagnostics timings [--command "ghidra open"] [--limit N]` summarizes the most recent retained
+attempts of the selected context per phase: `facade.queue` (context and target-lane waits),
+`native.call`/`native.helper` (each helper JVM), `worker.launch`/`worker.stop`, `tool.launch` minus
+`tool.locked` (wait for the profile-wide launch lock) and `tool.identity`. Nested phases overlap
+their parents; `unattributedMs` is root time not covered by a direct child. It neither starts nor
+probes Ghidra.
+
+Checkout, Update/check-in, release and exact-version reads run in warm native services of the
+CLI owner instead of one JVM per operation; the first native call after an owner start pays one
+service start. `ghidra diagnostics timings` shows them as `native.service`/`native.service.start`.
+Each CLI invocation also starts a client and connects to the owner (seconds); an agent issuing many
+commands should keep one `--json-rpc` session and send `cli.execute` requests through it
+([persistent research calls](persistent.md)).
+Closing a context whose worker already stopped does not relaunch it.
+
+An opened headless context worker stays warm across commands and outlives the CLI owner process.
+Each command holds the worker while it runs, so a held worker never stops. Without a command it
+stops by itself after `contextIdleMinutes` (profile setting, default 15, range 1–1440), counted from
+the end of the last command that used it. Acknowledged work is already saved, so the next command
+reopens the context transparently. When `maxContexts` is reached, opening another context stops
+the worker idle for longest instead of failing; a worker built for a previous runtime is stopped
+when its context or a new owner meets it. Lifecycle records these as `idle_timeout`,
+`capacity_evicted` and `runtime_changed`. Use `ghidra close` to stop a worker immediately. GUI
+workers and workers started by older builds do not cool down and still stop with their owner.
+
 `diagnostics lifecycle` reads retained start/restore/stop events and the current process receipt
 without starting or probing Ghidra. At most the latest 128 observations are retained. A stopped
-receipt can identify `explicit_close`, `view_replaced`, `mode_changed`, `startup_failed` or
-`owner_dispose`; historical receipts without reasons remain `unknown`. Owner disposal does not
+receipt can identify `explicit_close`, `view_replaced`, `mode_changed`, `startup_failed`,
+`owner_dispose`, `idle_timeout`, `capacity_evicted` or `runtime_changed`; historical receipts without reasons remain `unknown`. Owner disposal does not
 establish whether Factory exited due to idle, explicit stop, a signal or another cause. A current
 receipt without a matching stop receipt reports `unobserved`, not a claim that the PID is live.
 

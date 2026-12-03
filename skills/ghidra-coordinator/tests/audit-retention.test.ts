@@ -25,10 +25,29 @@ test('expired events and a no-op periodic sweep are audited without a self-trigg
 });
 test('parallel instances share one bounded file and atomically account for every GC event',async t=>{
  const root=await fixture(t),directory=join(root,'shared'),seed=new AuditStore(directory,{events:2000,days:30,databaseBytes:budget});seed.append(randomUUID(),'targets list','command.started');
- const module=new URL('../src/activity-audit.js',import.meta.url).href;const source=`import {AuditStore} from ${JSON.stringify(module)};import{randomUUID}from'node:crypto';const store=new AuditStore(process.argv[1]);for(let n=0;n<Number(process.argv[2]??80);n++)store.append(randomUUID(),'${command}','transport.failed',{session:'s_'+randomUUID(),target:'t_'+'a'.repeat(32),context:'c_'+randomUUID(),request:'q_'+randomUUID(),traceId:randomUUID(),callerHash:'b'.repeat(64),resourceHash:'c'.repeat(64)});`;
+ const module=new URL('../src/activity-audit.js',import.meta.url).href;const source=`import {AuditStore} from ${JSON.stringify(module)};import{randomUUID}from'node:crypto';const store=new AuditStore(process.argv[1],undefined,{admissionMs:60000});for(let n=0;n<Number(process.argv[2]??80);n++)store.append(randomUUID(),'${command}','transport.failed',{session:'s_'+randomUUID(),target:'t_'+'a'.repeat(32),context:'c_'+randomUUID(),request:'q_'+randomUUID(),traceId:randomUUID(),callerHash:'b'.repeat(64),resourceHash:'c'.repeat(64)});`;
  const trigger=new DatabaseSync(seed.path);trigger.prepare("UPDATE metadata SET value='0' WHERE key='lastSweepMs'").run();trigger.close();await Promise.all(Array.from({length:4},()=>exec(process.execPath,['--input-type=module','-e',source,directory,'1'])));assert.equal((seed.status() as any).maintenance.runs,1);
  await Promise.all(Array.from({length:4},()=>exec(process.execPath,['--input-type=module','-e',source,directory,'80'])));
  const page=seed.list({limit:1000}),status=seed.status() as any;assert.equal(Number(page.newestSequence),325+status.maintenance.runs);assert.equal(page.count+page.prunedEvents,Number(page.newestSequence));assert.equal(new Set(page.items.map(x=>x.sequence)).size,page.count);assert.ok(status.bytes<=budget);assert.equal(status.retention.databaseBytes,budget);assert.deepEqual(await readdir(directory),['activity.sqlite']);assert.ok(status.maintenance.runs>0);
+});
+test('writer admission follows the order of live waiters and ignores abandoned markers',async t=>{
+ const root=await fixture(t),directory=join(root,'order'),store=new AuditStore(directory,undefined,{admissionMs:400});store.append(randomUUID(),'targets list','command.started');
+ const {writeFile:write,readdir:list}=await import('node:fs/promises');
+ // An older waiter of a live process keeps priority until this writer's own deadline.
+ const marker=(start:number,deadline:number,pid:number,tag:string)=>'.writer-'+String(start).padStart(13,'0')+'-'+String(deadline).padStart(13,'0')+'-'+pid+'-'+tag.repeat(16);
+ const older=marker(Date.now()-50,Date.now()+10000,process.pid,'0');await write(join(directory,older),'');
+ let started=performance.now();store.append(randomUUID(),'targets list','command.started');assert.ok(performance.now()-started>=350,'A younger writer jumped an older live waiter');
+ assert.deepEqual((await list(directory)).sort(),['activity.sqlite',older].sort());
+ // Markers of dead processes and markers older than any admission wait never block and are removed.
+ // A marker past its own deadline is abandoned even when its PID is alive (for example, reused).
+ const dead=marker(Date.now()-50,Date.now()+120000,2147483646,'1'),abandoned=marker(Date.now()-5000,Date.now()-2000,process.pid,'2');
+ await rm(join(directory,older));await write(join(directory,dead),'');await write(join(directory,abandoned),'');
+ // The dead marker's own deadline lies beyond the bound, so only a working liveness check admits in time.
+ // A long admission window makes "blocked" unmistakable: honouring either marker would wait a minute, so the bound
+ // below is far above any scheduling delay of a loaded machine and the check never depends on its speed.
+ const patient=new AuditStore(directory,undefined,{admissionMs:60000});
+ started=performance.now();patient.append(randomUUID(),'targets list','command.started');assert.ok(performance.now()-started<30000,'A dead or abandoned marker blocked admission');
+ assert.deepEqual(await list(directory),['activity.sqlite']);assert.equal(store.list().count,3);
 });
 test('v1 history is upgraded transactionally and compacted without changing store identity',async t=>{
  const root=await fixture(t),store=new AuditStore(join(root,'legacy'));for(let n=0;n<300;n++)store.append(randomUUID(),command,'transport.failed',payload());const oldId=store.list().storeId,oldBytes=(await stat(store.path)).size;assert.ok(oldBytes>budget);

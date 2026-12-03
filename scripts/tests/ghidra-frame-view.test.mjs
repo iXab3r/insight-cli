@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
+import {python} from '../python-command.mjs';
 
 test('owned LLDB frame view removes only a zero-span stale prefix matching the live CPU',()=>{
  const source=readFileSync(new URL('../../skills/ghidra-coordinator/references/native/InsightPythonWheels.java',import.meta.url),'utf8').replaceAll('\r\n','\n');
@@ -10,7 +11,7 @@ test('owned LLDB frame view removes only a zero-span stale prefix matching the l
  const aliases=source.match(/    String registerAliases="""\n([\s\S]*?)    """;/)?.[1].split('\n').map(line=>line.replace(/^ {4}/,'')).join('\n');
  assert.ok(aliases);
  const base='class DefaultRegisterMapper:\n def map_name(self,proc,name): return name\n def map_name_back(self,proc,name): return name\n';
- const result=execFileSync('python3',['-I','-c','INSIGHT_NORMALIZE_PHYSICAL_STACK=True\n'+base+aliases+'\n'+blocks.join('\n')+`
+ const result=execFileSync(python(),['-I','-c','INSIGHT_NORMALIZE_PHYSICAL_STACK=True\n'+base+aliases+'\n'+blocks.join('\n')+`
 mapper=InsightAarch64RegisterMapper()
 assert [mapper.map_name(None,n) for n in ['fp','lr','pc','x0']]==['x29','x30','pc','x0']
 assert [mapper.map_name_back(None,n) for n in ['x29','x30','pc','x0']]==['fp','lr','pc','x0']

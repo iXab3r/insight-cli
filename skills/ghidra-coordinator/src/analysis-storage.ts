@@ -78,7 +78,9 @@ async function directoryIdentity(path:string){const st=await lstat(path,{bigint:
 /** Factory remains the only owner of profiles, settings, secrets and IPC admission. */
 export class AnalysisStorage {
   private active=new Map<string,number>();private changing=new Set<string>();
-  constructor(private readonly storeOverride:ProfileStoreContract|undefined,private readonly release:(c:CommandContext)=>Promise<void>,private readonly checkpoint?:(phase:string)=>Promise<void>){}
+  constructor(private readonly storeOverride:ProfileStoreContract|undefined,private readonly release:(c:CommandContext)=>Promise<void>,private readonly checkpoint?:(phase:string)=>Promise<void>,
+    /** Stops idle owner services and idle warm workers (they hold no work) before the busy checks. */
+    private readonly quiesce?:(c:CommandContext)=>Promise<void>){}
   private control(c:CommandContext){return join(c.appArguments.AppDataDirectory,'storage');}
   private store(c:CommandContext){return this.storeOverride??new ProfileStore({applicationId:c.appArguments.AppName,appArguments:c.appArguments});}
   private async binding(c:CommandContext){await mkdir(c.appArguments.AppDataDirectory,{recursive:true,mode:0o700});return digest(await realpath(c.appArguments.AppDataDirectory));}
@@ -158,7 +160,8 @@ export class AnalysisStorage {
   }
   busy(directory:string){return this.changing.has(directory);}
   private async exclusive<T>(c:CommandContext,action:()=>Promise<T>){
-    const key=c.appArguments.AppDataDirectory;if(this.changing.has(key)||this.active.get(key)||toolProfileBusy(key))fail('busy','Finish active commands before storage migration.');
+    const key=c.appArguments.AppDataDirectory;if(this.changing.has(key)||this.active.get(key))fail('busy','Finish active commands before storage migration.');
+    await this.quiesce?.(c);if(toolProfileBusy(key))fail('busy','Finish active commands before storage migration.');
     this.changing.add(key);try{
       let processes:Awaited<ReturnType<typeof listProcesses>>,native:Awaited<ReturnType<typeof runtimeProcesses>>;
       try{processes=(await listProcesses(key)).filter(p=>!['exited','failed'].includes(p.state));native=await runtimeProcesses(key);}

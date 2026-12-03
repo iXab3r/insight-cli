@@ -7,6 +7,7 @@ import type { Artifact } from './artifacts.js';
 import type { GhidraContext, Scope, ScalarChange, Publication, ResearchRequest,DebuggerState,GhidraLoadSettings,NativeCheckout } from './workspace.js';
 import { Workspace } from './workspace.js';
 import { fail, id, object, text,digest,fieldKey } from './model.js';
+import {failUnresolved,unresolvedGuidance,unresolvedAdvice,unknownOutcome,ownerNext,cliPrefix} from './unresolved-guidance.js';
 import type { ToolMode } from './contexts.js';
 import type {ScriptPage} from './scripts.js';
 import {verifyMutation} from './mutation-effects.js';
@@ -29,11 +30,19 @@ export interface ResearchBackend {
   abandonMissing?(scope:Scope,check:boolean):Promise<void>;
   updateNative?(scope:Scope,request:string):Promise<{state:'ready'|'empty';revision:number;snapshot:Artifact;sharedSnapshot:Artifact;receivedChanges:number;nativeMergeInvocations:number}|{state:'conflict';revision:number;conflict:string}>;
   recoverUpdate?(scope:Scope,request:string):Promise<{state:'ready'|'empty';revision:number;snapshot:Artifact;sharedSnapshot:Artifact;receivedChanges:number;nativeMergeInvocations:number}|{state:'conflict';revision:number;conflict:string}|{state:'unknown'}>;
-  publishNative?(publication:Publication):Promise<{state:'published';revision:number;snapshot?:Artifact}|{state:'conflict';applied:0;conflict?:string}>;
+  publishNative?(publication:Publication):Promise<{state:'published';revision:number;snapshot?:Artifact;observation?:Record<string,unknown>}|{state:'conflict';applied:0;conflict?:string}>;
+  /** Keep a verified publication's checkout as the context's working copy at the published version; false keeps disposal. */
+  continueNative?(scope:Scope,observation:Record<string,unknown>):Promise<boolean>;
+  /** Stop idle services and idle leased workers before exclusive maintenance. */
+  quiesce?():Promise<void>;
+  /** Reopen (or stop) a worker parked by this command's native Update/check-in. */
+  resumeParked?(scope:Scope):Promise<void>;
   dropNative?(scope:Scope,request?:string):Promise<void>;
   finishEmptyNative?(scope:Scope,request?:string):Promise<void>;
   recoverEmptyNative?(scope:Scope,request:string):Promise<{state:'verified';revision:number}|{state:'unknown'}>;
   discardNative?(scope:Scope,request:string):Promise<{baseRevision:number;retainedKeepFile:string}>;
+  /** Ghidra restores and saves (keep) or deletes the unsaved changes an interrupted session left in the checkout. */
+  settleUnsaved?(scope:Scope,keep:boolean):Promise<{state:'recovered'|'discarded'|'absent';modified:boolean}>;
   recoverDiscardNative?(scope:Scope,request:string,original:NativeCheckout):Promise<{state:'verified';baseRevision:number;retainedKeepFile:string}|{state:'unknown'}>;
   inlineScript?(scope:Scope,parameters:Record<string,unknown>,requestId:string):Promise<{response:Record<string,unknown>;safe:boolean}>;
   observation?(scope:Scope):Promise<unknown>;
@@ -111,6 +120,16 @@ function pageResult(value: unknown, key: string, limit: number, offset: number) 
   return {result,items:result[key] as unknown[],total:Number(result.total)};
 }
 
+/** A native step the coordinator proves was never sent (only Update/check-in report this). */
+const notSent=(error:unknown)=>error instanceof CliError&&error.code==='coordinator.notSent';
+/** A not-sent request keeps its memory diagnosis in its saved result, not only in the first response. */
+export const memoryOf=(error:unknown)=>{
+  // A recorded not-sent refusal keeps what its replay needs: the phase, the cause and the memory diagnosis.
+  const result=object(error instanceof CliError?error.result??{}:{}),cause=result.cause&&typeof result.cause==='object'&&!Array.isArray(result.cause)?object(result.cause):{};
+  return {...(result.phase==='update'||result.phase==='checkin'?{phase:result.phase}:{}),
+    ...(typeof cause.code==='string'&&typeof cause.message==='string'?{cause:{code:cause.code,message:cause.message.slice(0,1000)}}:{}),
+    ...(result.memory==='exhausted'?{memory:'exhausted',memoryCause:result.memoryCause}:{})};
+};
 /** One ordered working context per tuple, shared by every transport through the Factory owner. */
 export class Research {
   constructor(readonly workspace: Workspace, private readonly backend: ()=>Promise<ResearchBackend>,
@@ -148,7 +167,8 @@ export class Research {
     return this.ordered(selected,async()=>{
       if(!acknowledged)fail('invalid','Explicit --acknowledge-unknown-effects is required.');
       const context=this.workspace.context(selected),requests=this.workspace.unresolved(selected);
-      if(context.nativeCheckout)fail('unsupported','A native unknown program outcome must be reconciled on its original project; detached snapshot rollback is disabled.');
+      if(context.nativeCheckout){const guidance=unresolvedGuidance(this.workspace,selected);
+        fail('unsupported','A native unknown outcome is reconciled on its original project, not abandoned. '+unresolvedAdvice(guidance),guidance);}
       const request=this.workspace.scopedRequest(selected,requestId);
       if(request?.state==='failed'&&object(request.result??{}).state==='abandoned')return request.result;
       if(!request||!['running','unknown'].includes(request.state)||requests.length!==1||object(request.execution??{}).kind!=='program')fail('blocked','Abandon requires exactly one unresolved private program operation.');
@@ -169,27 +189,56 @@ export class Research {
     const opened=(value:unknown)=>{const result=object(value);return Object.fromEntries(['session','target','state','baseRevision','sharedRevision','pendingChanges'].filter(key=>Object.hasOwn(result,key)).map(key=>[key,result[key]]));};
     const retained=(state:string)=>({session:reserved.context.session,target,state,...(callerId?{requestId:callerId}:{})});
     const next=[['sessions','status',reserved.context.session,'--target',target],['ghidra','open','--session',reserved.context.session,'--target',target]];
-    const openingFailure=(error:unknown,state:string)=>new CliError(error instanceof CliError?error.message:'Ghidra open did not complete; the context is retained for reconciliation.',{
-      code:error instanceof CliError?error.code:'coordinator.unknown',result:{...retained(state),...(error instanceof CliError&&error.result&&typeof error.result==='object'?{detail:error.result}:{})},next:error instanceof CliError&&error.code==='coordinator.migration'?[['ghidra','migrate','--target',target,'--dry-run'],['ghidra','migrate','--target',target],...next]:next});
+    const openingFailure=(error:unknown,state:string,reconciling=false)=>{
+      const detail=error instanceof CliError&&error.result&&typeof error.result==='object'?error.result as Record<string,unknown>:undefined;
+      const guidance=reconciling?unresolvedGuidance(this.workspace,{session:reserved.context.session,target}):undefined;
+      // An outcome owned by another session sends the agent to that owner, never back into this same refusal.
+      const owner=guidance?.owner??(detail&&detail.owner&&typeof detail.owner==='object'?detail.owner as Scope:undefined),follow=owner?ownerNext({owner}):next;
+      // A plain error outside reconciliation is a setup failure (for example a missing runtime path), not an outcome.
+      const plain=reconciling?'Ghidra open did not complete; the context is retained for reconciliation.':'Ghidra open could not set up its runtime: '+(error instanceof Error?error.message:String(error));
+      return new CliError((error instanceof CliError?error.message:plain)+(guidance?' '+unresolvedAdvice(guidance,true):''),{
+        code:error instanceof CliError?error.code:reconciling?'coordinator.unknown':'coordinator.launch',result:{...retained(state),...(detail?{detail}:{}),...(guidance?{guidance}:{})},
+        next:error instanceof CliError&&error.code==='coordinator.migration'?[['ghidra','migrate','--target',target,'--dry-run'],['ghidra','migrate','--target',target],...follow]:
+          // A refusal that names its own ways out keeps them first.
+          error instanceof CliError&&error.next?.length?[...error.next,...follow]:follow});
+    };
     return this.ordered(reserved.context,async()=>{
       if(this.workspace.request(reserved.request.id).state==='applied')return opened(this.workspace.request(reserved.request.id).result);
-      let backend:ResearchBackend;
-      try{backend=await this.backend();await this.sharedOrder(target,()=>this.reconcile({session:reserved.context.session,target},backend,true));}
+      // A replayed open that failed at setup reports that recorded failure before any new setup runs.
+      const prior=this.workspace.request(reserved.request.id),setup=object(object(prior.result??{}).setupFailure??{});
+      if(reserved.replay&&prior.state==='failed'&&typeof setup.code==='string')
+        throw new CliError(`This open failed before any work: ${String(setup.message)} Open again with a new request ID.`,{code:setup.code,result:retained('failed'),next});
+      let backend:ResearchBackend,reconciling=false;
+      try{
+        backend=await this.backend();
+        // Reconciliation acts only on a retained publication or this context's own unresolved requests. Without
+        // either it has nothing to do, so the open does not wait behind another context's merge in the target lane.
+        const selected={session:reserved.context.session,target};
+        const held=this.workspace.activePublication(target);
+        if(held||this.workspace.unresolved(selected).length){reconciling=true;await this.sharedOrder(target,()=>this.reconcile(selected,backend,true));}
+      }
       catch(error){
-        const request=this.workspace.request(reserved.request.id);
-        if(request.state==='accepted')this.workspace.recordRequest(request.id,'failed',retained('blocked'));
-        throw openingFailure(error,this.workspace.request(request.id).state);
+        const request=this.workspace.request(reserved.request.id),failure=openingFailure(error,'failed',reconciling);
+        // A setup failure (before any reconciliation) is a plain failure of this request: its replay reports it as such.
+        // Recovery guidance applies only when an unresolved outcome prompted reconciliation, not to a setup failure.
+        if(request.state==='accepted')this.workspace.recordRequest(request.id,'failed',{...retained('blocked'),...(!reconciling?{setupFailure:{code:failure.code,message:failure.message}}:{})});
+        throw openingFailure(error,this.workspace.request(request.id).state,reconciling);
       }
       const request=this.workspace.request(reserved.request.id);
       if(request.state==='applied')return opened(request.result);
-      if(reserved.replay&&request.state!=='accepted')throw new CliError('This open retains an unproved outcome; inspect the retained context before continuing.',{code:'coordinator.unknown',result:retained(request.state),next});
+      if(reserved.replay&&request.state!=='accepted'){
+        const guidance=unresolvedGuidance(this.workspace,reserved.context);
+        throw new CliError('This open retains an unproved outcome; inspect the retained context before continuing.',{code:'coordinator.unknown',result:retained(request.state),next:guidance.targetHeld?ownerNext(guidance):next});
+      }
       const unresolved=this.workspace.unresolved(reserved.context).filter(other=>other.id!==request.id);
       if(unresolved.length) {
         const result={session:reserved.context.session,target,state:'blocked'};
         this.workspace.recordRequest(request.id,'failed',result);
-        const close=unresolved.find(other=>other.operation==='ghidra.close');
-        throw new CliError('This context retains an unproved effect; continuation did not start a second operation.',{
-          code:'coordinator.blocked',result,next:close?[['ghidra','close','--session',reserved.context.session,'--target',target,'--request-id',close.callerId??close.id]]:next});
+        const close=unresolved.find(other=>other.operation==='ghidra.close'),guidance=unresolvedGuidance(this.workspace,reserved.context);
+        // An unfinished close is finished by its own command; anything else waits for a reconciliation that can prove it.
+        const advice=close?`Finish it with \`${cliPrefix(this.workspace)} ghidra close --session ${reserved.context.session} --target ${target} --request-id ${close.callerId??close.id}\`; the saved project and its journals are retained.`:unresolvedAdvice(guidance,true);
+        throw new CliError('This context retains an unproved effect; continuation did not start a second operation. '+advice,{
+          code:'coordinator.blocked',result:{...result,...guidance},next:close?[['ghidra','close','--session',reserved.context.session,'--target',target,'--request-id',close.callerId??close.id]]:ownerNext(guidance)});
       }
       this.workspace.startRequest(request.id);
       try {
@@ -388,7 +437,7 @@ export class Research {
         if(!previous?.conflict)fail('conflict','Explicit resolution requires an existing field conflict.');
         if(!backend.latest||!backend.fields)fail('configuration','Resolution requires verified shared-state inspection.');
         if(this.workspace.activePublication(selected.target)||this.workspace.model(selected.target).state==='unknown')
-          fail('blocked','Shared publication outcome must be reconciled before resolving a field.');
+          failUnresolved(this.workspace,selected,'Shared publication outcome must be reconciled before resolving a field.');
         const shared=await backend.latest(selected.target);this.workspace.observeShared(selected.target,shared.revision,shared.snapshot);
         const current=(await backend.fields(shared.snapshot,[previous]))[fieldKey(previous)];
         if(!current||!current.exists)fail('conflict','The shared field dependency disappeared; transfer work onto a current context.');
@@ -424,8 +473,14 @@ export class Research {
     };
     return this.ordered(selected,()=>resolution?this.sharedOrder(selected.target,action):action());
   }
+  /** A worker parked by native Update/check-in is reopened or stopped before the command ends, whatever its outcome. */
+  private async resuming<T>(selected:Scope,action:()=>Promise<T>):Promise<T>{
+    try{return await action();}
+    finally{const backend=await this.backend().catch(()=>undefined);await backend?.resumeParked?.(selected).catch(()=>{});}
+  }
   private async sharedOrder<T>(target:string,action:()=>Promise<T>):Promise<T> {
-    const key='shared:'+target,previous=this.tasks.get(key),task=(previous?previous.catch(()=>{}):Promise.resolve()).then(action);
+    // The wait is attributed separately: a target lane held by another context's merge is not this command's work.
+    const key='shared:'+target,previous=this.tasks.get(key),task=timed('facade.queue','shared',async()=>{await previous?.catch(()=>{});}).then(action);
     this.tasks.set(key,task);try{return await task;}finally{if(this.tasks.get(key)===task)this.tasks.delete(key);}
   }
   async reconcileRequests(selected:Scope,backend:ResearchBackend) {
@@ -606,16 +661,20 @@ export class Research {
       }
     }
   }
-  async merge(selected:Scope,callerId?:string) {
+  /**
+   * `close` releases the working copy after publication; otherwise the context continues at the published version.
+   * It only chooses what follows a publication, so it is not part of the request identity.
+   */
+  async merge(selected:Scope,callerId?:string,close=false) {
     const reserved=this.workspace.reserveRequest(selected,'ghidra.merge',{},callerId);
-    return this.ordered(selected,()=>this.sharedOrder(selected.target,async()=>{
+    return this.ordered(selected,()=>this.resuming(selected,()=>this.sharedOrder(selected.target,async()=>{
       let request=this.workspace.request(reserved.request.id),backend:ResearchBackend|undefined;
       if(reserved.replay&&['running','unknown'].includes(request.state)){backend=await this.backend();await this.reconcile(selected,backend);request=this.workspace.request(request.id);}
       if(reserved.replay&&request.state!=='accepted'){
         if(request.state==='applied')return request.result;
         fail(request.state==='failed'?'conflict':'unknown','This merge retains its recorded outcome; it is never checked in blindly again.',request.result);
       }
-      if(this.workspace.activePublication(selected.target)||this.workspace.model(selected.target).state==='unknown')fail('blocked','Shared publication is unresolved; retain every working copy.');
+      if(this.workspace.activePublication(selected.target)||this.workspace.model(selected.target).state==='unknown')failUnresolved(this.workspace,selected,'Shared publication is unresolved; every working copy is retained.');
       backend??=await this.backend();
       if(backend.nativeEngine!=='native-checkout-v1'||!backend.updateNative||!backend.publishNative||!backend.dropNative||!backend.finishEmptyNative)
         fail('configuration','The primary CLI requires native checkout/Update/check-in; scalar fallback is disabled.');
@@ -630,7 +689,8 @@ export class Research {
           this.workspace.recordRequest(request.id,'failed',result);fail('conflict','Native conflict preserves the original working copy and checkout.',result);
         }
         if(update.state==='empty'){
-          await backend.finishEmptyNative(selected,request.id);const current=this.workspace.context(selected);
+          // Nothing to publish: a continuing context keeps its checkout exactly as Update left it.
+          if(close||!backend.continueNative)await backend.finishEmptyNative(selected,request.id);const current=this.workspace.context(selected);
           const result={...selected,state:count(context)?'merged':'empty',applied:0,pendingChanges:0,sharedRevision:revision(update.revision),engine:'ghidra-native'};
           this.workspace.completeSavedRequest(selected,request.id,current.generation,{},result);return result;
         }
@@ -647,28 +707,39 @@ export class Research {
         }
         const result={...selected,state:'merged',sharedRevision:revision(published.revision),applied:count(context),pendingChanges:0,engine:'ghidra-native'};
         this.workspace.finishPublication(publication.id,published.revision,result,published.snapshot);
+        // The publication is applied. Continuing is an optimization: when the kept checkout cannot be proved
+        // unchanged at the published version it is disposed exactly as before, and the next open checks out anew.
+        if(!close&&backend.continueNative&&published.observation)try{if(await backend.continueNative(selected,published.observation))return result;}catch{/* Disposal below. */}
         await backend.dropNative(selected);return result;
       }catch(error){
         const state=this.workspace.request(request.id).state;
+        // A native Update or check-in that provably never left this process: nothing was published.
+        if(notSent(error)&&state!=='applied'&&state!=='failed'){
+          const result={...selected,state:'not_published',applied:0,reason:'not_sent',engine:'ghidra-native',...memoryOf(error)};
+          if(publication&&['preparing','commit_intent'].includes(this.workspace.publication(publication.id).state))this.workspace.rejectPublication(publication.id,result);
+          else this.workspace.recordRequest(request.id,'failed',result);
+          throw error;
+        }
         if(state!=='applied'&&state!=='failed'){
           // Proved empty-disposal retention already committed its terminal request atomically above.
           // An uncertain release or any publication still follows the unknown-outcome path below.
           if(publication&&['commit_intent','unknown'].includes(this.workspace.publication(publication.id).state))this.workspace.unknownPublication(publication.id,{state:'unknown',engine:'ghidra-native'});
           this.workspace.recordRequest(request.id,'unknown',{...selected,state:'unknown',engine:'ghidra-native'});
+          throw unknownOutcome(this.workspace,selected,error);
         }
         throw error;
       }
-    }));
+    })));
   }
   async refresh(selected:Scope,callerId?:string) {
     const reserved=this.workspace.reserveRequest(selected,'ghidra.refresh',{},callerId);
-    return this.ordered(selected,()=>this.sharedOrder(selected.target,async()=>{
+    return this.ordered(selected,()=>this.resuming(selected,()=>this.sharedOrder(selected.target,async()=>{
       const request=this.workspace.request(reserved.request.id);
       if(reserved.replay&&request.state!=='accepted'){
         if(request.state==='applied')return request.result;
         fail(request.state==='failed'?'conflict':'unknown','Native Update retains its recorded outcome; its saved checkout is preserved.',request.result);
       }
-      if(this.workspace.activePublication(selected.target)||this.workspace.model(selected.target).state==='unknown')fail('blocked','Shared publication requires reconciliation before Update.');
+      if(this.workspace.activePublication(selected.target)||this.workspace.model(selected.target).state==='unknown')failUnresolved(this.workspace,selected,'Shared publication requires reconciliation before Update.');
       const backend=await this.backend();
       if(backend.nativeEngine!=='native-checkout-v1'||!backend.updateNative)fail('configuration','Native Update is required; scalar refresh fallback is disabled.');
       await backend.open(selected);
@@ -683,8 +754,14 @@ export class Research {
         const result={...selected,state:'updated',engine:'ghidra-native',sharedRevision:revision(update.revision),receivedChanges:update.receivedChanges,
           preservedLocalChanges:count(context),nativeMergeInvocations:update.nativeMergeInvocations,conflicts:[]};
         this.workspace.completeSavedRequest(selected,request.id,context.generation,{},result);return result;
-      }catch(error){if(!['applied','failed'].includes(this.workspace.request(request.id).state))this.workspace.recordRequest(request.id,'unknown',{...selected,state:'unknown',engine:'ghidra-native'});throw error;}
-    }));
+      }catch(error){
+        if(!['applied','failed'].includes(this.workspace.request(request.id).state)){
+          this.workspace.recordRequest(request.id,notSent(error)?'failed':'unknown',notSent(error)?{...selected,state:'not_updated',receivedChanges:0,reason:'not_sent',engine:'ghidra-native',...memoryOf(error)}:{...selected,state:'unknown',engine:'ghidra-native'});
+          if(!notSent(error))throw unknownOutcome(this.workspace,selected,error);
+        }
+        throw error;
+      }
+    })));
   }
   async mutate(selected:Scope,operation:string,parameters:Record<string,unknown>,
     verify:(backend:ResearchBackend,result:Record<string,unknown>)=>Promise<unknown>,callerId?:string,

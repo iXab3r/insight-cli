@@ -36,8 +36,11 @@ boundary in [design](docs/DESIGN.md#native-merge-ownership) and the
 [native integration work](docs/NATIVE-MERGE-PROTOTYPE.md). Existing scalar code is legacy,
 not a pattern for new native merge behavior.
 
-Unknown check-in outcomes freeze the lane until history and independent readback establish the
-result. Preserve journals and local copies; never retry a check-in blindly or expire a live owner.
+Use Ghidra's operation outcome, checkout identity, version and modification status for native
+Update, check-in and release; do not re-prove them by comparing database bytes. If a check-in reply
+is lost, preserve the project and freeze the lane until the request journal and repository history
+establish the outcome; release needs a separate check of local ownership, recovery data and
+remaining private files. Never retry a check-in blindly or expire a live owner.
 Default tests are offline; real writes use only explicitly created disposable fixtures.
 Before every commit inspect the tracked tree and staged diff for credentials, personal paths,
 private logs and accidental runtime artifacts. Close a task only after its scoped acceptance and delivery are verified.

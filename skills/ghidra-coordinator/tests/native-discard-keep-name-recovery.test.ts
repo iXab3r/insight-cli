@@ -19,7 +19,7 @@ test(`completed discard recovery accepts only exact native backup names: ${suffi
   assert.ok(f.calls.every(q=>q.operation==='status'||q.operation==='latest'));assert.equal(await readFile(f.bytes,'utf8'),'synthetic saved local program bytes');
 });
 
-for(const problem of ['foreign basename','missing inventory','old checkout remains','saved bytes changed','independent bytes changed'])
+for(const problem of ['foreign basename','missing inventory','old checkout remains','saved bytes changed'])
 test(`numbered discard backup preserves independent gates: ${problem}`,async t=>{
   const f=await recoveryFixture(t),request='q_'+randomUUID(),name=(problem==='foreign basename'?'foreign.bin':basename(f.checkout.path))+'.keep.1';
   const saved={...f.saved,version:2,fingerprint:String(f.state.shared.fingerprint)},value={state:'discarded',checkoutId:4,baseVersion:2,modified:false,saved,retainedKeepFile:name};
@@ -29,10 +29,8 @@ test(`numbered discard backup preserves independent gates: ${problem}`,async t=>
   if(problem==='missing inventory')f.state.status.projectFiles=[basename(f.checkout.path)];
   if(problem==='old checkout remains')f.state.status.checkouts=[{id:3,version:1},{id:4,version:2}];
   if(problem==='saved bytes changed')f.state.status.saved={...saved,fingerprint:'e'.repeat(64)};
-  if(problem==='independent bytes changed')f.state.shared.fingerprint='e'.repeat(64);
   const before=f.workspace.context(f.scope);
-  try{assert.deepEqual(await f.backend().recoverDiscardNative(f.scope,request,f.checkout),{state:'unknown'});}
-  catch(e){assert.equal(problem,'independent bytes changed');assert.match(String(e),/differs from independent server/);}
+  assert.deepEqual(await f.backend().recoverDiscardNative(f.scope,request,f.checkout),{state:'unknown'});
   assert.deepEqual(f.workspace.context(f.scope),before);assert.ok(f.calls.every(q=>q.operation==='status'||q.operation==='latest'));
 });
 

@@ -40,7 +40,7 @@ test('heuristic confidence is explicitly uncalibrated and output limits are not 
 });
 
 test('native script success alone is insufficient; structured result and placeholder defenses survive adapter boundaries',async()=>{
-  const fake=(console_output:string)=>({call:async()=>({success:true,console_output})}) as unknown as HttpBridge;
+  const fake=(console_output:string)=>({script:async()=>({success:true,console_output})}) as unknown as HttpBridge;
   await assert.rejects(nativeQuery(fake('compiled successfully'),'/program','/get_entry_points',{}),/unique result/);
   await assert.rejects(nativeQuery(fake('INSIGHT_QUERY:{"value":1}\nINSIGHT_QUERY:{"value":2}'),'/program','/get_entry_points',{}),/unique result/);
   await assert.rejects(nativeQuery(fake('INSIGHT_QUERY:{"error":{"code":"unsupported","message":"unsupported language"}}'),'/program','/emulate_function',{}),/unsupported language/);
