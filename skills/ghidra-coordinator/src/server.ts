@@ -1,7 +1,7 @@
 import {ghidraBudget} from './budgets.js';
 import {CliError} from '@eyeauras/cli-factory';
-import {launchProcess,terminateProcess,processStatus,listProcesses,endEvidence} from './tool-runtime/supervisor.js';
-import {processIdentity,birthChanged} from './tool-runtime/identity.js';
+import {launchProcess,terminateProcess,processStatus,listProcesses,recordedProcessGone} from './tool-runtime/supervisor.js';
+import {processIdentity} from './tool-runtime/identity.js';
 import {runTool} from './tool-runtime/run.js';
 import type { CommandContext } from '@eyeauras/cli-factory';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
@@ -35,12 +35,10 @@ async function forgetAuthority(directory:string){await rm(join(directory,'server
 export async function retireReusedServer(directory:string,control:string,local:LocalServer){
   if(!local.pid||!local.toolProcessId)return false;
   const row=await processStatus(control,local.toolProcessId);
-  // Only the supervisor's own decision proves the server ended (it refuses a child this owner still holds). A receipt
-  // with a recorded end additionally needs the PID's current holder to be a different process.
-  const evidence=endEvidence(row);
-  if(!evidence||row.tool!=='ghidra'||row.role!=='server'||row.pid!==local.pid||typeof row.metadata?.serverDirectory!=='string'||await realpath(row.metadata.serverDirectory)!==await realpath(directory))return false;
+  if(row.tool!=='ghidra'||row.role!=='server'||row.pid!==local.pid||typeof row.metadata?.serverDirectory!=='string'||await realpath(row.metadata.serverDirectory)!==await realpath(directory))return false;
+  // Proved freshly from the PID's current holder, never from the receipt's stored state or phase.
+  if(!await recordedProcessGone(control,local.toolProcessId))return false;
   const observed=await processIdentity(local.pid);
-  if(evidence==='recorded'&&observed&&!birthChanged(row.identity,observed))return false;
   await durable(join(directory,'server','retired-local-'+randomUUID()+'.json'),{schema:1,reason:'Original server birth is no longer alive; reused PID was not signaled.',local:{...local},process:row,observedBirth:observed?.birth??null});
   local.phase='stopped';delete local.pid;delete local.toolProcessId;
   await durable(join(directory,'server','local.json'),local);await forgetAuthority(directory);return true;

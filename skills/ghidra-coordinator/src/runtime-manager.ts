@@ -14,7 +14,7 @@ import {GhidraServer,stopLocalServer} from './server.js';
 import {fail,text,digest,object} from './model.js';
 import {atomicWrite,installationStage,removeInstallation,withToolLock,assertUnused} from './tool-runtime/store.js';
 import {lifecycleCommands as sharedLifecycle} from './tool-runtime/definition.js';
-import {processStatus,endEvidence} from './tool-runtime/supervisor.js';
+import {processStatus,recordedProcessGone} from './tool-runtime/supervisor.js';
 import {managedGhidraDebugger,ghidraDebuggerInstaller,prepareGhidraDebugger} from './ghidra-debugger-runtime.js';
 const suffix=process.platform==='win32'?'.exe':'';
 export const runtimeWrite=atomicWrite;
@@ -29,8 +29,8 @@ async function supervisorEnded(control:string,binding:Record<string,unknown>,rol
  try{
   const row=await processStatus(control,binding.toolProcessId),recorded=row.metadata?.[rootKey];
   if(row.tool!=='ghidra'||row.role!==role||row.pid!==binding.pid||typeof recorded!=='string')return false;
-  // Terminal evidence: a valid recorded end, or the supervisor's proof that the PID was reused.
-  if(!endEvidence(row))return false;
+  // The binding's PID is alive: only a fresh proof that it now holds another process settles it.
+  if(!await recordedProcessGone(control,binding.toolProcessId))return false;
   const scanned=await realpath(root);
   if(typeof binding.root==='string'&&await realpath(binding.root)!==scanned)return false;
   return await realpath(recorded)===scanned;

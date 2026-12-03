@@ -25,18 +25,20 @@ const ownedKey=(directory:string,id:string)=>resolve(directory)+'\0'+id;
 export interface TrackedChild extends ChildProcess {toolProcessId:string;toolClosed:Promise<void>}
 export type OwnershipVerifier=(record:ProcessRecord)=>Promise<boolean|undefined>;
 /**
- * How a status row proves its process ended: `recorded` (terminal with a valid recorded end) or `reused` (the
- * supervisor proved the PID now holds another process). Anything else is no proof.
+ * The process a receipt recorded is gone from its PID, proved freshly and never from the receipt's stored state or
+ * phase: no process holds the PID, or its holder has a different canonical birth. A child this owner still holds
+ * alive is never gone. Grants no authority over the PID's current holder.
  */
-export function endEvidence(row:ProcessRecord):'recorded'|'reused'|undefined{
- // A child this owner still holds alive outranks anything its receipt says.
- if(heldByThisOwner(row.id))return undefined;
- if(row.state==='exited'&&row.phase==='pid_identity_changed')return 'reused';
- if(['exited','failed'].includes(row.state)&&validEnd(row.endedAt))return 'recorded';
- return undefined;
+export async function recordedProcessGone(directory:string,id:string){
+ if(!/^[a-f0-9-]{36}$/.test(id))return false;
+ const stored=await readJson<ProcessRecord>(join(directory,'runtime/processes',id+'.json'));
+ if(!stored||stored.id!==id||!stored.pid||heldByThisOwner(id))return false;
+ // A stored terminal state without its exact recorded end is ambiguous; a stored phase is never proof.
+ if(['exited','failed'].includes(stored.state)&&!validEnd(stored.endedAt))return false;
+ const current=await processIdentity(stored.pid);return !current||birthChanged(stored.identity,current);
 }
 /** Exactly what the receipt writer emits (`Date#toISOString`); impossible dates are not normalized into evidence. */
-function validEnd(value:unknown){
+export function validEnd(value:unknown){
  if(typeof value!=='string')return false;const at=Date.parse(value);
  return Number.isFinite(at)&&new Date(at).toISOString()===value;
 }

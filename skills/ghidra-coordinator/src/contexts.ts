@@ -5,7 +5,7 @@ import {ownedDirectory,projectPathWithin,sameDirectory} from './directory-identi
 import {releaseStoppedContextCredential,launchContextCredential} from './context-credential.js';
 import {recordLifecycle,type StopReason} from './context-diagnostics.js';
 import {ghidraBudget} from './budgets.js';
-import {launchProcess,terminateProcess,processStatus} from './tool-runtime/supervisor.js';
+import {launchProcess,terminateProcess,processStatus,recordedProcessGone,validEnd} from './tool-runtime/supervisor.js';
 import {runTool} from './tool-runtime/run.js';
 import {verifyGhidraProcess} from './ghidra-processes.js';
 import {processIdentity} from './tool-runtime/identity.js';
@@ -1932,9 +1932,10 @@ public class ${name} extends GhidraScript {
         row.pid!==binding.pid||row.target!==binding.target||row.session!==binding.session||
         row.installation!==binding.runtimeFingerprint||typeof row.identity!=='string'||!row.identity||typeof row.metadata?.contextRoot!=='string'||
         resolve(row.metadata.contextRoot)!==resolve(binding.root))return false;
-      if(['exited','failed'].includes(row.state)&&typeof row.endedAt==='string'&&Number.isFinite(Date.parse(row.endedAt)))return true;
-      // Only the supervisor's own decision proves reuse: it also refuses a child this owner still holds.
-      return row.state==='exited'&&row.phase==='pid_identity_changed';
+      // A strongly identified receipt with an exactly recorded end, as before.
+      if(['exited','failed'].includes(row.state)&&row.strongIdentity===true&&validEnd(row.endedAt))return true;
+      // Otherwise proved freshly from the PID's current holder, never from the receipt's stored state or phase.
+      return await recordedProcessGone(this.c.appArguments.AppDataDirectory,binding.toolProcessId);
     }catch{return false;}
   }
 }

@@ -178,6 +178,29 @@ test('server retirement follows only the supervisor decision, never a held live 
  // The same receipt naming this live process's own birth proves nothing: retirement is refused.
  await atomicWrite(finalized.path,{...finalized.row,identity:(await processIdentity(process.pid))!.birth});
  assert.equal(await retireReusedServer(workspace,control,local(process.pid,finalized.id) as never),false);
+ // A stored reuse phase proves nothing while the PID still holds the recorded birth.
+ await atomicWrite(finalized.path,{...finalized.row,phase:'pid_identity_changed',endedAt:undefined,identity:(await processIdentity(process.pid))!.birth});
+ assert.equal(await retireReusedServer(workspace,control,local(process.pid,finalized.id) as never),false);
+ // Runtime admission agrees: a terminal receipt whose PID still holds the recorded birth keeps the server listed.
+ const {runtimeProcesses}=await import('../src/runtime-manager.js');
+ await atomicWrite(finalized.path,{...finalized.row,identity:(await processIdentity(process.pid))!.birth});
+ await write(join(workspace,'server/local.json'),JSON.stringify(local(process.pid,finalized.id)));
+ assert.deepEqual((await runtimeProcesses(control)).map(p=>p.kind),['server']);
+});
+
+test('headless worker retirement needs an exact end with strong identity or a fresh reuse proof',async t=>{
+ const {GhidraContexts}=await import('../src/contexts.js'),{processIdentity}=await import('../src/tool-runtime/identity.js');
+ const root=await fixture(t),context=join(root,'workspace/ghidra-native/context/fixture');
+ const binding={toolProcessId:'',pid:process.pid,root:context,target:'t_fixture',session:'s_fixture',kind:'context',mode:'headless',runtimeFingerprint:'fixture',endpoint:'http://127.0.0.1:1',program:'/p',tokenSecret:'context-fixture'};
+ const {id,path,row}=await staleRow(root,{tool:'ghidra',role:'context',target:'t_fixture',session:'s_fixture',metadata:{contextRoot:context}});binding.toolProcessId=id;
+ const backend=new GhidraContexts({directory:join(root,'workspace')} as never,{} as never,{appArguments:{AppDataDirectory:root}} as never) as unknown as {retiredInventoryWorker:(b:unknown)=>Promise<boolean>};
+ assert.equal(await backend.retiredInventoryWorker(binding),true,'fresh reuse proof');
+ const own=(await processIdentity(process.pid))!.birth;
+ for(const patch of [{state:'exited',strongIdentity:false,endedAt:'2026-02-31T12:00:00.000Z'},{state:'exited',strongIdentity:true,endedAt:'2026-02-31T12:00:00.000Z'},
+  {state:'exited',strongIdentity:false,endedAt:new Date().toISOString()},{state:'exited',phase:'pid_identity_changed'}]){
+  await atomicWrite(path,{...row,...patch,identity:own});assert.equal(await backend.retiredInventoryWorker(binding),false,JSON.stringify(patch));
+ }
+ await atomicWrite(path,{...row,state:'exited',strongIdentity:true,endedAt:new Date().toISOString(),identity:own});assert.equal(await backend.retiredInventoryWorker(binding),true,'exact end, strong identity');
 });
 
 test('a PID proven reused between the two status reads of a stop is not signalled or recorded as stopped',async t=>{
