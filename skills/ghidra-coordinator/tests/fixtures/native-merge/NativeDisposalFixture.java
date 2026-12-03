@@ -100,14 +100,16 @@ public final class NativeDisposalFixture {
             JsonObject changed=q.deepCopy();if(key.equals("fileId"))changed.addProperty(key,"other");else changed.addProperty(key,9);
             InsightNativeCheckout.require(!InsightNativeCheckout.sameRelease(current,changed),"Release receipt accepted changed "+key);
         }
-        JsonObject intent=current.deepCopy();intent.addProperty("state","release_intent");
-        var surviving=Map.<String,Object>of("fileId","file");
-        InsightNativeCheckout.require(InsightNativeCheckout.survivingRelease(intent,q,surviving),"Interrupted-undo file of the same release rejected");
-        InsightNativeCheckout.require(!InsightNativeCheckout.survivingRelease(intent,q,Map.of("fileId","other")),"Surviving file accepted changed fileId");
-        JsonObject incomplete=intent.deepCopy();incomplete.remove("fileId");
-        InsightNativeCheckout.require(!InsightNativeCheckout.survivingRelease(incomplete,q,surviving),"An intent without its file authorized a surviving file");
+        JsonObject intent=current.deepCopy();intent.addProperty("state","release_intent");intent.addProperty("localVersion",5);
+        InsightNativeCheckout.require(InsightNativeCheckout.survivingRelease(intent,q,"file",5),"Interrupted-undo file of the same release rejected");
+        InsightNativeCheckout.require(!InsightNativeCheckout.survivingRelease(intent,q,"other",5),"Surviving file accepted changed fileId");
+        InsightNativeCheckout.require(!InsightNativeCheckout.survivingRelease(intent,q,"file",6),"A surviving file saved again was accepted");
+        for(String key:List.of("fileId","localVersion")){
+            JsonObject incomplete=intent.deepCopy();incomplete.remove(key);
+            InsightNativeCheckout.require(!InsightNativeCheckout.survivingRelease(incomplete,q,"file",5),"An intent without its "+key+" authorized a surviving file");
+        }
         JsonObject completed=intent.deepCopy();completed.addProperty("state","released");
-        InsightNativeCheckout.require(!InsightNativeCheckout.survivingRelease(completed,q,surviving),"A non-intent authorized a surviving file");
+        InsightNativeCheckout.require(!InsightNativeCheckout.survivingRelease(completed,q,"file",5),"A non-intent authorized a surviving file");
         JsonObject backup=JsonParser.parseString("{before:{fingerprint:'original'},backupAbsent:true,backupExpected:true,result:{disposableBackups:{'program.keep':{schema:1,fileId:'created',fingerprint:'saveAs-bytes'}}}}").getAsJsonObject();
         var actual=Map.<String,Object>of("fileId","created","fingerprint","saveAs-bytes");
         InsightNativeCheckout.require(InsightNativeCheckout.backupMatches(backup,"program.keep",actual),"Dirty Update saveAs backup rejected");
@@ -144,7 +146,7 @@ public final class NativeDisposalFixture {
                     checkout.getCheckoutVersion()==q.get("verifiedVersion").getAsInt()&&!file.canRecover(),"Fixture release identity changed");
                 InsightNativeCheckout.require(!file.modifiedSinceCheckout(),"Fixture release found private work");
                 var release=new LinkedHashMap<String,Object>();release.put("state","release_intent");release.put("checkoutId",checkout.getCheckoutId());
-                release.put("version",checkout.getCheckoutVersion());release.put("fileId",file.getFileID());
+                release.put("version",checkout.getCheckoutVersion());release.put("fileId",file.getFileID());release.put("localVersion",InsightNativeCheckout.localVersion(file));
                 release.put("disposableBackups",InsightNativeCheckout.releaseFiles(project,root.resolve("operations"),q,owner,true));
                 InsightNativeCheckout.write(root.resolve("released.json"),release);
                 // The same server-only effect as undoCheckout, deliberately omitting its following local deletion.

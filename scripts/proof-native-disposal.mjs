@@ -223,7 +223,7 @@ try{
   assert.deepEqual(await inspectBackup(next),first);assert.deepEqual(await inspectBackup(next,name),changed);assert.equal((await native(next,'status')).checkedOut,true);
   checks.changedNumberedNativeBackupRetained=true;
  }
- // Dirty Update creates its .keep through saveAs, so its actual buffers have a new DB ID, not the original fingerprint.
+ // Dirty Update creates its .keep through saveAs: the backup is another file with its own identity.
  const left=await cli(['ghidra','open','--target',a.target,'--session','new']),right=await cli(['ghidra','open','--target',a.target,'--session','new']);
  await cli(['ghidra','comments','set',...select(left),'--address','1000','--kind','eol','--text','SHARED_DIRTY_UPDATE']);
  await cli(['ghidra','comments','set',...select(right),'--address','1001','--kind','eol','--text','PRIVATE_DIRTY_UPDATE']);
@@ -234,13 +234,12 @@ try{
  try{updateRequest=read.prepare('SELECT id FROM requests WHERE caller_id=?').get('dirty-backup-update').id;}finally{read.close();}
  const update=JSON.parse(await readFile(join(beforeUpdate.root,'operations',updateRequest+'-update.json'))),keepName=right.target+'.bin.keep',backup=update.result.disposableBackups[keepName];
  assert.equal(update.backupAbsent,true);assert.equal(update.backupExpected,true);assert.equal(backup.schema,1);assert.equal(typeof backup.fileId,'string');
- assert.match(backup.fingerprint,/^[a-f0-9]{64}$/);assert.notEqual(backup.fingerprint,update.before.fingerprint,'Pinned saveAs must generate distinct DB-ID buffers');
+ assert.match(backup.fingerprint,/^[a-f0-9]{64}$/);assert.notEqual(backup.fileId,update.before.fileId,'A saveAs backup is another file');
  assert.equal((await cli(['ghidra','comments','get',...select(right),'--address','1000','--kind','eol'])).text,'SHARED_DIRTY_UPDATE');
  assert.equal((await cli(['ghidra','comments','get',...select(right),'--address','1001','--kind','eol'])).text,'PRIVATE_DIRTY_UPDATE');
- // A published checkout whose only other files are backups proved disposable continues; otherwise it is dropped.
+ // A published checkout whose only other files are backups proved disposable continues.
  await cli(['ghidra','merge',...select(right)]);const published=context(right).nativeCheckout;
- if(published.state==='dropped')assert.ok(!(await readdir(beforeUpdate.root)).includes('view.rep'));
- else{assert.equal(published.state,'active');assert.equal(published.root,beforeUpdate.root);} // its warm worker holds the project; the close below releases it
+ assert.equal(published.state,'active');assert.equal(published.root,beforeUpdate.root); // its warm worker holds the project; the close below releases it
  await cli(['ghidra','open',...select(right)]);assert.equal((await cli(['ghidra','comments','get',...select(right),'--address','1001','--kind','eol'])).text,'PRIVATE_DIRTY_UPDATE');
  assert.equal((await cli(['ghidra','close',...select(right)])).checkout,'released');checks.dirtyUpdateBackupPublishedAndReopened=published.state;
  for(const mutation of ['edit','nested','backup']){
@@ -348,13 +347,13 @@ try{
   assert.deepEqual(await inspectBackup(checkout),backup);checks.nativeConflictRetainsExactBackupAndWork=true;
  }
  // Stop at the real server-termination/local-deletion boundary, retaining the native file as hijacked.
- for(const fault of ['none','nested','legacy-intent']){
+ for(const fault of ['none','edit','nested','legacy-intent']){
   const checkout=await directCheckout(a.target),before=await native(checkout,'status'),proof={verifiedVersion:checkout.baseVersion};
   await mutate(checkout,'interrupt-release',proof);
   const interrupted=await native(checkout,'status');assert.equal(interrupted.checkedOut,false);assert.ok(interrupted.projectFiles.includes(checkout.path.slice(1)));
   assert.equal(interrupted.fileId,checkout.fileId);assert.equal(before.modified,false);
   if(fault==='legacy-intent'){
-   const path=join(checkout.root,'released.json'),intent=JSON.parse(await readFile(path));delete intent.fileId;await writeFile(path,JSON.stringify(intent));
+   const path=join(checkout.root,'released.json'),intent=JSON.parse(await readFile(path));delete intent.fileId;delete intent.localVersion;await writeFile(path,JSON.stringify(intent));
   }else if(fault!=='none')await mutate(checkout,fault);
   if(fault==='none'){
    assert.equal((await native(checkout,'release',proof)).state,'released');assert.equal((await native(checkout,'drop',proof)).state,'dropped');assert.ok(!(await readdir(checkout.root)).includes('view.rep'));

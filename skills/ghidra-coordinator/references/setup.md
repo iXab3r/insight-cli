@@ -102,7 +102,7 @@ defaults to 120 (1–3600 seconds). Configure them with `ghidra budgets set
 This uses Factory ProfileStore without invalidating research or stopping native contexts.
 Active requests retain their original budget. Generic `profile set` remains guarded for
 profiles containing research; initial profile creation also accepts these fields. Both are execution policy, independent
-of immutable target/load identity. Native save, opening a saved program (the bridge saves Ghidra's open-time rewrite), Update/check-in, exact-version verification and explicit packed export use the save budget;
+of immutable target/load identity. Native save, opening a saved program, Update/check-in, exact-version verification and explicit packed export use the save budget;
 discovery and ordinary HTTP queries keep their 30-second budget. Each native request has
 its own budget, not a total command deadline. Cancellation remains independent.
 

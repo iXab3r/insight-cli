@@ -67,6 +67,11 @@ public final class InsightNativeCheckout {
         for(DomainFile f:folder.getFiles())if(!f.isVersioned()||f.isCheckedOut()||f.isHijacked()||f.canRecover())names.add(f.getPathname().substring(1));
         for(DomainFolder child:folder.getFolders())if(child.isLinked())names.add(child.getPathname().substring(1)+"/");else local(child,names);
     }
+    /** Ghidra's save counter of the local file: a later save of a file that survived its release is seen without reading it. */
+    static long localVersion(DomainFile file)throws Exception {
+        Program p=(Program)file.getDomainObject(CONSUMER,false,false,MONITOR);
+        try{return InsightNativeFingerprint.localVersion(p);}finally{p.release(CONSUMER);}
+    }
     static boolean sameRelease(JsonObject receipt,JsonObject q){
         // The checkout, its base version and its file identify a release. Receipts of earlier builds also recorded
         // fingerprints, which name nothing comparable any more and are not consulted.
@@ -74,10 +79,11 @@ public final class InsightNativeCheckout {
         return !receipt.has("fileId")||Objects.equals(receipt.get("fileId"),q.get("fileId"));
     }
     /** A new intent can prove the local file left between server termination and native undo's local deletion. */
-    static boolean survivingRelease(JsonObject receipt,JsonObject q,Map<String,Object> saved){
-        // The intent was recorded only after Ghidra reported this checkout unmodified and without recovery data.
-        return receipt.has("fileId")&&Objects.equals(receipt.get("state"),new JsonPrimitive("release_intent"))&&sameRelease(receipt,q)&&
-            Objects.equals(saved.get("fileId"),text(receipt,"fileId"));
+    static boolean survivingRelease(JsonObject receipt,JsonObject q,String fileId,long localVersion){
+        // The intent was recorded only after Ghidra reported this checkout unmodified and without recovery data. The
+        // file left behind is that one only while it was not saved again.
+        return receipt.has("fileId")&&receipt.has("localVersion")&&Objects.equals(receipt.get("state"),new JsonPrimitive("release_intent"))&&sameRelease(receipt,q)&&
+            fileId.equals(text(receipt,"fileId"))&&localVersion>=0&&receipt.get("localVersion").getAsLong()==localVersion;
     }
     static boolean backupName(String program,String name){
         String keep=program+".keep";
@@ -390,13 +396,13 @@ public final class InsightNativeCheckout {
                 if(file.isCheckedOut()){
                     // Ghidra's own answer decides: a checkout it reports modified, or with recoverable changes, holds work.
                     require(file.getCheckoutStatus().getCheckoutVersion()==q.get("verifiedVersion").getAsInt()&&!file.canRecover()&&!file.modifiedSinceCheckout(),"Unpublished native work must be retained");
-                    release.put("disposableBackups",releaseFiles(project,operations,q,owner,true));
+                    release.put("disposableBackups",releaseFiles(project,operations,q,owner,true));release.put("localVersion",localVersion(file));
                     release.put("state","release_intent");write(releaseFile,release);file.undoCheckout(false);
                 }else{
                     var prior=JsonParser.parseString(Files.readString(releaseFile)).getAsJsonObject();
                     require(text(prior,"state").equals("release_intent")&&sameRelease(prior,q),"Release intent changed");
                     boolean surviving=file.isHijacked();
-                    if(surviving)require(!file.canRecover()&&survivingRelease(prior,q,saved(file,owner)),"Unproved surviving native file must be retained");
+                    if(surviving)require(!file.canRecover()&&survivingRelease(prior,q,file.getFileID(),localVersion(file)),"Unproved surviving native file must be retained");
                     release.put("disposableBackups",releaseFiles(project,operations,q,owner,surviving));
                 }
                 require(Arrays.stream(repository.getCheckouts("/",name)).noneMatch(c->c.getCheckoutId()==q.get("checkoutId").getAsLong()),"Owned checkout remains");

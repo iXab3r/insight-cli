@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,writeFile,readFile,rm,readdir} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,dirname,delimiter} from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -17,7 +17,7 @@ import type {Artifact} from '../src/artifacts.js';
 import {Research} from '../src/research.js';
 import {fail} from '../src/model.js';
 
-const base='a'.repeat(64),opened='b'.repeat(64),privateWork='c'.repeat(64);
+const base='a'.repeat(64),privateWork='c'.repeat(64);
 const receiptHome=process.env.INSIGHT_TEST_RECEIPTS_GHIDRA_HOME,receiptJava=process.env.INSIGHT_TEST_RECEIPTS_JAVA;
 test('pure native release/backup receipt controls compile against the SDK without starting Ghidra',{
  skip:!receiptHome||!receiptJava?'Optional SDK-only receipt controls: INSIGHT_TEST_RECEIPTS_GHIDRA_HOME and INSIGHT_TEST_RECEIPTS_JAVA':false,timeout:120000
@@ -348,6 +348,20 @@ for(const operation of ['refresh','merge'] as const)for(const lostReply of [fals
  assert.equal(journal.result.preCallRefusal.invoked,false);assert.equal(journal.result.nativeMergeInvocations,0);
 });
 
+test('a completed Update journaled by an earlier build is recovered by the modification status Ghidra reports, not by its database hash',async t=>{
+ const f=await fixture(t),request=f.workspace.reserveRequest(f.context,'ghidra.refresh',{},'earlier-build-update').request;
+ f.state.fingerprint=privateWork;f.state.modified=true;
+ f.workspace.startRequest(request.id,{kind:'native-update'});f.workspace.recordRequest(request.id,'unknown',{state:'unknown'});
+ await f.updateJournal(request.id,true,'e'.repeat(64));
+ const path=join(f.checkout.root,'operations',request.id+'-update.json'),journal=JSON.parse(await readFile(path,'utf8'));
+ delete journal.result.saved.modified;await writeFile(path,JSON.stringify(journal));
+ Object.assign(f.backend,{serverView:async()=>({revision:1,snapshot:f.workspace.context(f.context).baseSnapshot,value:{}}),observeNativeShared(){}});
+ assert.equal((await f.backend.recoverUpdate(f.context,request.id)).state,'ready');
+ f.state.modified=false;journal.request.request=request.id;
+ const other=f.workspace.reserveRequest(f.context,'ghidra.refresh',{},'earlier-build-changed').request;journal.request.request=other.id;
+ await writeFile(join(f.checkout.root,'operations',other.id+'-update.json'),JSON.stringify(journal));
+ assert.deepEqual(await f.backend.recoverUpdate(f.context,other.id),{state:'unknown'});
+});
 for(const legacy of ['missing result','exception text','incomplete pre-call marker','changed readback'] as const)test('backup protection recovery keeps '+legacy+' unknown without replay',async t=>{
  const f=await fixture(t),research=new Research(f.workspace,async()=>f.backend),request=f.workspace.reserveRequest(f.context,'ghidra.refresh',{},'uncertain-backup').request;
  f.state.fingerprint=privateWork;f.state.modified=true;f.patch({complexChanges:['q_'+randomUUID()]});

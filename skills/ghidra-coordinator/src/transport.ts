@@ -130,6 +130,8 @@ export class HttpBridge {
  */
 export async function openWorkerProgram(http:Pick<HttpBridge,'call'>&Partial<Pick<HttpBridge,'owned'|'ownedRequest'>>,path:string):Promise<unknown>{
   const opened=http.owned&&http.ownedRequest?await http.ownedRequest('/insight/open',{path}):undefined;
+  if(opened&&typeof opened==='object'&&(opened as Record<string,unknown>).recoverable===true)
+    fail('blocked','This checkout holds unsaved changes of an interrupted Ghidra session; they are kept and the program is not opened. Recover or discard them in Ghidra, then run the command again.');
   return opened===undefined?http.call('/open_program',{path}):opened;
 }
 

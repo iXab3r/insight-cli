@@ -27,6 +27,11 @@ public final class InsightNativeFingerprint {
         // Only what the local project knows: a worker's project is not connected to the repository server.
         return identity("local|"+file.getFileID()+"|"+(file.isCheckedOut()?"base "+file.getVersion():"private")+"|"+local.getVersion());
     }
+    /** The version of a program's local buffer file, which Ghidra advances on every save; -1 without a local file. */
+    public static long localVersion(Program p){
+        Object source=((ProgramDB)p).getDBHandle().getBufferMgr().getSourceFile();
+        return source instanceof db.buffers.LocalManagedBufferFile local?local.getVersion():-1;
+    }
     /** Identity of one immutable version of a repository item. */
     public static String version(String fileId,int version)throws Exception {return identity("server|"+fileId+"|"+version);}
     private static String identity(String value)throws Exception {

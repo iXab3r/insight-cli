@@ -90,7 +90,6 @@ export class GhidraContexts {
     private readonly modelTasks = new Map<string,Promise<void>>(),
     private readonly ownedServer = new GhidraServer(workspace.directory,inputs,c),
     private readonly capacity: {slots: Set<string>; inventory?: Promise<void>} = {slots:new Set()}) {}
-  /** Post-checkout observations of creations made by this command instance, consumed by the first launch. */
   fork(c: CommandContext) {return new GhidraContexts(this.workspace,this.inputs,c,this.running,this.modelTasks,this.ownedServer.fork(c),this.capacity);}
   private directory() {return join(this.workspace.directory,'ghidra-native');}
   private server() {return this.ownedServer;}
@@ -416,9 +415,8 @@ export class GhidraContexts {
       if(result.success!==true)fail('save','Private program save was not acknowledged.');
     }catch(error){if(error&&typeof error==='object')unprovedSaves.add(error);throw error;}
     if(context?.nativeCheckout){
-      // One inline pass fingerprints the saved bytes and inspects their debugger metadata.
-      // A native receipt names mutable project bytes. Retain this small metadata witness while
-      // those exact bytes are present; an older receipt cannot be inspected after the next save.
+      // One pass names the saved state and inspects its debugger metadata. A native receipt names a mutable
+      // project: this small metadata witness is kept, because an older receipt cannot be inspected after the next save.
       const {inspected,...saved}=object(await this.nativeView(record,{operation:'capture',parameters:{kind:'debugger_bookmarks'}}));
       return this.nativeReceipt(context.nativeCheckout,{...saved,debuggerMetadata:debuggerMetadataFingerprint(inspected)});
     }
@@ -601,6 +599,7 @@ export class GhidraContexts {
       // Another runtime first proves, without an upgrade, that it can read the saved database.
       if(checkout.runtimeFingerprint!==this.inputs.fingerprint){
         const observed=await this.nativeOperation(checkout,'status');
+        if(observed.recoverable===true)fail('blocked','This checkout holds unsaved changes of an interrupted Ghidra session; they are kept and the program is not opened. Recover or discard them in Ghidra, then run the command again.');
         if(observed.state!=='ready'||observed.checkoutId!==checkout.checkoutId)fail('binding','This runtime cannot open the native checkout without changing it; the project is retained.');
       }
       record=await this.launch(root,target,'context',checkout.path,'headless',context.id);
@@ -699,6 +698,7 @@ export class GhidraContexts {
       return {state:'conflict' as const,conflict:message,revision:checkout.baseVersion};
     }
     if(value.state!=='updated'||value.checkoutId!==checkout.checkoutId)fail('binding','Native Update did not preserve checkout identity.');
+    if(typeof value.modified!=='boolean')fail('binding','Native Update did not report whether the checkout holds work; the project is retained.');
     const next={...checkout,baseVersion:version(value.baseVersion)};delete next.conflict;
     const snapshot=await this.nativeReceipt(next,object(value.saved));
     const shared=await this.serverView(scope.target,next.baseVersion,next.fileId);this.observeNativeShared(scope.target,shared);
@@ -708,7 +708,7 @@ export class GhidraContexts {
     if(value.modified===false&&Object.keys(object(value.disposableBackups??{})).length)
       await this.nativeOperation(next,'prune-backups',{verifiedVersion:next.baseVersion}).catch(()=>undefined);
     // Ghidra's own answer after the Update says whether the checkout holds private work.
-    return {state:value.modified===true?'ready' as const:'empty' as const,revision:next.baseVersion,snapshot,sharedSnapshot:shared.snapshot,
+    return {state:value.modified?'ready' as const:'empty' as const,revision:next.baseVersion,snapshot,sharedSnapshot:shared.snapshot,
       receivedChanges:Number(next.baseVersion!==previousBase),nativeMergeInvocations:Number(value.nativeMergeInvocations??0)};
   }
   async recoverUpdate(scope:Scope,request:string){
@@ -721,8 +721,11 @@ export class GhidraContexts {
     }
     const q=object(journal.request),value=journal.result===undefined?undefined:object(journal.result),{owner}=await this.nativeOwner(checkout);
     if(q.request!==request||q.root!==checkout.root||q.fileId!==checkout.fileId||q.checkoutId!==checkout.checkoutId||stable(q.owner)!==stable(owner)||!value)return {state:'unknown' as const};
-    const observed=await this.nativeOperation(checkout,'status');
-    if(observed.state!=='ready'||observed.recoverable!==false||observed.checkoutId!==checkout.checkoutId||observed.baseVersion!==value.baseVersion||object(observed.saved??{}).fingerprint!==object(value.saved).fingerprint)return {state:'unknown' as const};
+    const observed=await this.nativeOperation(checkout,'status'),journaled=object(value.saved??{});
+    // The project must still be in the state the journal recorded. A journal of an earlier build names that state by a
+    // hash of the database, which nothing computes any more: there Ghidra's modification status is compared instead.
+    const same=typeof journaled.modified==='boolean'?object(observed.saved??{}).fingerprint===journaled.fingerprint:observed.modified===value.modified;
+    if(observed.state!=='ready'||observed.recoverable!==false||observed.checkoutId!==checkout.checkoutId||observed.baseVersion!==value.baseVersion||!same)return {state:'unknown' as const};
     return this.applyNativeUpdate(scope,request,value,version(journal.baseVersion));
   }
   async publishNative(publication:Publication){
@@ -1554,7 +1557,7 @@ public class ${name} extends GhidraScript {
       return this.recoverNativeRefusal(publication,checkout,saved);
     }
     if(value.state!=='verified'||value.version!==revisionNumber)return this.recoverNativeRefusal(publication,checkout,saved);
-    // The marker-verified read already opened this exact version; its identity seeds the version view.
+    // The marker names this exact version; its identity seeds the version view.
     if(value.fileId===checkout.fileId)await this.rememberVersion(publication.target,binding,value);
     const shared=await this.serverView(publication.target,revisionNumber,checkout.fileId);
     return {state:'verified',revision:revisionNumber,snapshot:shared.snapshot};
@@ -1593,7 +1596,7 @@ public class ${name} extends GhidraScript {
         Math.max(...versions as number[])===value.version;
     };
     const prior=await server.programStatus(binding,checkout.path);if(!history(prior))return unknown;
-    // A fresh reader opens the exact observed server version and checks source/file identity and all buffers.
+    // The observed server version is read for its source and file identity.
     const shared=await this.serverView(publication.target,Number(prior.version));
     if(shared.revision!==prior.version||shared.value.fileId!==checkout.fileId||typeof shared.value.fingerprint!=='string')return unknown;
     const after=await server.programStatus(binding,checkout.path);
