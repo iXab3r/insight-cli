@@ -43,12 +43,13 @@ export function text(value: unknown, max = 512): string {
 }
 /**
  * A validated identifier. `option` names the command-line option it came from, so a refusal says which value was
- * wrong and shows it: a caller's script that passes the wrong variable sees what it actually sent.
+ * wrong and shows it: a caller's script that passes the wrong variable sees what it actually sent. The value appears only
+ * in the message, which Factory redacts; the structured result names the option alone.
  */
 export function id(value: unknown, option?: string): string {
   const result = text(value, 128);
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(result))
-    fail('invalid', `${option ?? 'ID'} must use letters, digits, dot, underscore or hyphen; received ${JSON.stringify(result)}.`, option ? {option, received: result} : undefined);
+    fail('invalid', `${option ?? 'ID'} must use letters, digits, dot, underscore or hyphen; received ${JSON.stringify(result)}.`, option ? {option} : undefined);
   return result;
 }
 export function version(value: unknown): number {

@@ -25,11 +25,11 @@ export class Synchronization {
    * research queues remain unchanged, including their cross-context ordering and shared lane. */
   async execute(selected:Scope,path:string,input:Record<string,unknown>,run:(requestId:string)=>Promise<unknown>){
     const configured=this.workspace.context(selected).syncPolicy??manualPolicy;
-    const caller=input.requestId===undefined?undefined:id(input.requestId);
+    const caller=input.requestId===undefined?undefined:id(input.requestId,'--request-id');
     const recorded=caller?this.workspace.scopedRequest(selected,caller):undefined;
     if(caller&&recorded?.id===caller)return run(caller);
     const previous=caller?this.workspace.administrationByCaller(caller):undefined;
-    if(!previous&&(configured.publish==='manual'&&configured.refresh==='manual'||input.requestId!==undefined&&this.workspace.requestByCaller(id(input.requestId))))return run(input.requestId===undefined?'':id(input.requestId));
+    if(!previous&&(configured.publish==='manual'&&configured.refresh==='manual'||input.requestId!==undefined&&this.workspace.requestByCaller(id(input.requestId,'--request-id'))))return run(input.requestId===undefined?'':id(input.requestId,'--request-id'));
     if(previous&&previous.operation!=='ghidra.automatic')fail('idempotency','Request ID already identifies another profile administration operation.');
     const policy=previous?syncPolicy(object(object(previous.intent).parameters).policy):configured;
     const reserved=this.workspace.reserveAdministration('ghidra.automatic',{...selected,path,input,policy},caller);

@@ -381,7 +381,8 @@ export function createDefinition(options: Options = {}): CliDefinition {
             ...(o.language?{language:text(o.language)}:{}),...(o.compilerSpec?{compilerSpec:text(o.compilerSpec)}:{}),
             ...(o.imageBase?{imageBase:text(o.imageBase)}:{}),...(o.loader?{loader:text(o.loader,512)}:{}),
             ...(o.loaderOptions!==undefined?{loaderOptions:object(parseDomainJson(text(o.loaderOptions,16000))) as Record<string,string|number|boolean>}:{})};
-          return selected.research.open(target,text(o.session),settings,o.requestId===undefined?undefined:id(o.requestId,'--request-id'),mode(o.mode));
+          const session=text(o.session);
+          return selected.research.open(target,session==='new'?session:id(session,'--session'),settings,o.requestId===undefined?undefined:id(o.requestId,'--request-id'),mode(o.mode));
           });
         },{permission:Permission.Update,options:[{flags:'--session <id>',description:'Use new for independent work, or an existing session',required:true},
           {flags:'--target <id>',description:'Continue existing input instead of supplying a file'},request,
