@@ -25,11 +25,11 @@ export class Synchronization {
    * research queues remain unchanged, including their cross-context ordering and shared lane. */
   async execute(selected:Scope,path:string,input:Record<string,unknown>,run:(requestId:string)=>Promise<unknown>){
     const configured=this.workspace.context(selected).syncPolicy??manualPolicy;
-    const caller=input.requestId===undefined?undefined:id(input.requestId);
+    const caller=input.requestId===undefined?undefined:id(input.requestId,'--request-id');
     const recorded=caller?this.workspace.scopedRequest(selected,caller):undefined;
     if(caller&&recorded?.id===caller)return run(caller);
     const previous=caller?this.workspace.administrationByCaller(caller):undefined;
-    if(!previous&&(configured.publish==='manual'&&configured.refresh==='manual'||input.requestId!==undefined&&this.workspace.requestByCaller(id(input.requestId))))return run(input.requestId===undefined?'':id(input.requestId));
+    if(!previous&&(configured.publish==='manual'&&configured.refresh==='manual'||input.requestId!==undefined&&this.workspace.requestByCaller(id(input.requestId,'--request-id'))))return run(input.requestId===undefined?'':id(input.requestId,'--request-id'));
     if(previous&&previous.operation!=='ghidra.automatic')fail('idempotency','Request ID already identifies another profile administration operation.');
     const policy=previous?syncPolicy(object(object(previous.intent).parameters).policy):configured;
     const reserved=this.workspace.reserveAdministration('ghidra.automatic',{...selected,path,input,policy},caller);
@@ -81,6 +81,6 @@ export class Synchronization {
 }
 export function synchronizationCommands(service:(c:CommandContext)=>Synchronization):CommandDefinition[]{return [command('sync-policy','Configure opt-in synchronization for one saved tool context',[
   command('get','Read the persisted policy; default is manual',({options:o},c)=>service(c).get(scope(o)),{permission:Permission.ReadOnly,options:selectedOptions}),
-  command('set','Choose manual, publication after edit/save and optional refresh before edit',({options:o},c)=>service(c).set(scope(o),syncPolicy({publish:text(o.publish),refresh:text(o.refresh)}),o.requestId===undefined?undefined:id(o.requestId)),{permission:Permission.Update,options:[...selectedOptions,
+  command('set','Choose manual, publication after edit/save and optional refresh before edit',({options:o},c)=>service(c).set(scope(o),syncPolicy({publish:text(o.publish),refresh:text(o.refresh)}),o.requestId===undefined?undefined:id(o.requestId,'--request-id')),{permission:Permission.Update,options:[...selectedOptions,
     {flags:'--publish <mode>',description:'manual, after-edit or after-save',required:true},{flags:'--refresh <mode>',description:'manual or before-edit',required:true},{flags:'--request-id <id>',description:'Retrieve the recorded policy change'}]}),
 ])];}

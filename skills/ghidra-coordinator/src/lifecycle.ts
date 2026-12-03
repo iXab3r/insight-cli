@@ -194,23 +194,23 @@ export class Lifecycle {
 }
 export function lifecycleCommands(service:(context:CommandContext)=>Lifecycle,runtimeStatus?:(context:CommandContext)=>Promise<unknown>):CommandDefinition[] {
   return [command('changes','Manage unpublished edits in the selected context',[
-    command('discard','Retain native keep data, discard private edits and check out the current server version',({options:o},c)=>service(c).discard(scope(o),o.requestId===undefined?undefined:id(o.requestId)),
+    command('discard','Retain native keep data, discard private edits and check out the current server version',({options:o},c)=>service(c).discard(scope(o),o.requestId===undefined?undefined:id(o.requestId,'--request-id')),
       {permission:'Destructive',options:[...selectedOptions,{flags:'--request-id <id>',description:'Retrieve the same local discard result'}]}),
     command('recover-unsaved','Restore and save the unsaved changes an interrupted Ghidra session left in the working copy',({options:o},c)=>service(c).unsaved(scope(o),true),
       {permission:Permission.Update,options:selectedOptions}),
     command('discard-unsaved','Drop the unsaved changes an interrupted Ghidra session left in the working copy; saved work is kept',({options:o},c)=>service(c).unsaved(scope(o),false),
       {permission:'Destructive',options:selectedOptions}),
-    command('discard-legacy','Give up detached work of an older engine; gc then reclaims it and the next open starts a native checkout',({options:o},c)=>service(c).discardLegacy(scope(o),Boolean(o.acknowledgeLostWork),o.requestId===undefined?undefined:id(o.requestId)),
+    command('discard-legacy','Give up detached work of an older engine; gc then reclaims it and the next open starts a native checkout',({options:o},c)=>service(c).discardLegacy(scope(o),Boolean(o.acknowledgeLostWork),o.requestId===undefined?undefined:id(o.requestId,'--request-id')),
       {permission:'Destructive',options:[...selectedOptions,{flags:'--acknowledge-lost-work',description:'Accept that unpublished edits and unknown outcomes of this context are dropped'},{flags:'--request-id <id>',description:'Retrieve the same discard result'}]}),
-    command('discard-missing','Give up a native checkout whose project directory no longer exists and end its server checkout; the next open starts a new one',({options:o},c)=>service(c).discardMissing(scope(o),Boolean(o.acknowledgeLostWork),o.requestId===undefined?undefined:id(o.requestId)),
+    command('discard-missing','Give up a native checkout whose project directory no longer exists and end its server checkout; the next open starts a new one',({options:o},c)=>service(c).discardMissing(scope(o),Boolean(o.acknowledgeLostWork),o.requestId===undefined?undefined:id(o.requestId,'--request-id')),
       {permission:'Destructive',options:[...selectedOptions,{flags:'--acknowledge-lost-work',description:'Accept that unpublished edits and unknown outcomes of this context are lost'},{flags:'--request-id <id>',description:'Retrieve the same discard result'}]})]),
-    command('save-all','Save every Ghidra context in the explicit session; outcomes are per context',({options:o},c)=>service(c).saveAll(id(o.session),o.requestId===undefined?undefined:id(o.requestId)),
+    command('save-all','Save every Ghidra context in the explicit session; outcomes are per context',({options:o},c)=>service(c).saveAll(id(o.session,'--session'),o.requestId===undefined?undefined:id(o.requestId,'--request-id')),
       {permission:Permission.Update,options:[{flags:'--session <id>',description:'Explicit session whose contexts are saved',required:true},{flags:'--request-id <id>',description:'Retrieve the recorded session save outcomes'}]}),
     command('status','Inspect the installed runtime, or verify a selected context',({options:o},c)=>{
       if(o.session===undefined&&o.target===undefined&&runtimeStatus)return runtimeStatus(c);
       if(o.session===undefined||o.target===undefined)fail('invalid','Context status requires both --session and --target.');
       return service(c).health(scope(o));
     },{permission:Permission.ReadOnly,options:selectedOptions.map(option=>({...option,required:false}))}),
-    ...(['save','close'] as const).map(name=>command(name,name==='save'?'Save private work without publication':'Save and release the owned context; reopen retains local work',({options:o},c)=>service(c).change(scope(o),name,o.requestId===undefined?undefined:id(o.requestId)),
+    ...(['save','close'] as const).map(name=>command(name,name==='save'?'Save private work without publication':'Save and release the owned context; reopen retains local work',({options:o},c)=>service(c).change(scope(o),name,o.requestId===undefined?undefined:id(o.requestId,'--request-id')),
       {permission:Permission.Update,options:[...selectedOptions,{flags:'--request-id <id>',description:'Retrieve the lifecycle outcome after a lost response'}]}))];
 }

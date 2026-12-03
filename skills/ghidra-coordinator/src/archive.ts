@@ -62,7 +62,7 @@ export function archiveCommands(service:(c:CommandContext)=>Archive):CommandDefi
     command('ingest-'+operation,'Prepare documentation and retain every external request outcome',({options:o},c)=>{
       const p:Record<string,unknown>={version:text(o.versionLabel,512),dry_run:Boolean(o.dryRun)};
       if(operation==='function')p.function=address(o.address);else{p.limit=number(o.limit,100000);p.skip_default_named=!o.includeDefaultNamed;}
-      return service(c).ingest(scope(o),operation,p,o.requestId===undefined?undefined:id(o.requestId));
+      return service(c).ingest(scope(o),operation,p,o.requestId===undefined?undefined:id(o.requestId,'--request-id'));
     },{permission:Permission.Update,options:[...selectedOptions,
       ...(operation==='function'?[{flags:'--address <address>',description:'Selected function entry point',required:true}]:[{flags:'--limit <count>',description:'Maximum visited functions (0 means all, at most 100000)',defaultValue:0},{flags:'--include-default-named',description:'Include auto-named functions'}]),
       {flags:'--version-label <name>',description:'Archive version label',defaultValue:'unknown'},{flags:'--dry-run',description:'Validate payloads without sending documentation'},

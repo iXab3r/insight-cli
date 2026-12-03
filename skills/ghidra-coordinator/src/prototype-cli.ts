@@ -93,11 +93,11 @@ export function createDefinition(options: Options = {}): CliDefinition {
       command('targets','Select versioned programs',[
         command('register','Register a complete program identity',async ({options:o},c)=>owner.selected(c).store.register(await jsonFile(c,o.file)),{permission:Permission.Update,options:fileOption}),
         command('list','List registered program identities',(_i,c)=>owner.selected(c).store.targets(),{permission:Permission.ReadOnly}),
-        command('show <target>','Show a registered program identity',({args},c)=>owner.selected(c).store.target(id(args.target)),{permission:Permission.ReadOnly}),
+        command('show <target>','Show a registered program identity',({args},c)=>owner.selected(c).store.target(id(args.target,'target')),{permission:Permission.ReadOnly}),
       ]),
       command('workers','Manage independent reader processes',[
         command('start <target> <worker>','Start a reader and dedicated bridge',async({args},c)=>{
-          const selected=owner.selected(c), target=selected.store.target(id(args.target)), worker=id(args.worker);
+          const selected=owner.selected(c), target=selected.store.target(id(args.target,'target')), worker=id(args.worker);
           if (selected.store.workers().some(w=>w.id===worker)) fail('workerExists','Worker ID is already registered.');
           const binding=await selected.ghidra.startReader(target,worker);
           try { selected.store.putWorker(worker,target.id,binding); }
@@ -118,10 +118,10 @@ export function createDefinition(options: Options = {}): CliDefinition {
       },{permission:Permission.ReadOnly,options:[{flags:'--functions <selectors>',description:'Select up to eight function references',required:true}]}),
       command('findings','Journal scoped comment proposals',[
         command('submit','Persist an idempotent finding proposal',async({options:o},c)=>owner.selected(c).store.submit(await jsonFile(c,o.file)),{permission:Permission.Update,options:fileOption}),
-        command('list','List durable findings',({options:o},c)=>owner.selected(c).store.findings(o.target? id(o.target):undefined),{permission:Permission.ReadOnly,options:[{flags:'--target <id>',description:'Filter by registered target'}]}),
+        command('list','List durable findings',({options:o},c)=>owner.selected(c).store.findings(o.target? id(o.target,'--target'):undefined),{permission:Permission.ReadOnly,options:[{flags:'--target <id>',description:'Filter by registered target'}]}),
         command('show <finding>','Show a finding and its outcome',({args},c)=>owner.selected(c).store.getFinding(id(args.finding)),{permission:Permission.ReadOnly}),
       ]),
-      command('integrate <target>','Publish queued comments for one program',({args},c)=>owner.selected(c).coordinator.integrate(id(args.target)),{permission:Permission.Update}),
+      command('integrate <target>','Publish queued comments for one program',({args},c)=>owner.selected(c).coordinator.integrate(id(args.target,'target')),{permission:Permission.Update}),
       command('status','Show durable publication state',(_i,c)=>{const selected=owner.selected(c);return {ownerPid:process.pid,profile:c.profile.name,targets:selected.store.targets(),workers:selected.store.workers(),batches:selected.store.batches()};},{permission:Permission.ReadOnly}),
       command('recover <batch>','Reconcile an interrupted publication batch',({args,options:o},c)=>owner.selected(c).coordinator.recover(id(args.batch),Boolean(o.abandonStaged)),{permission:Permission.Update,options:[{flags:'--abandon-staged',description:'Abandon a stopped pre-publication stage'}]}),
     ],

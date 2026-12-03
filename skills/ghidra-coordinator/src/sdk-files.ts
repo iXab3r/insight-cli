@@ -94,7 +94,7 @@ export function sdkFileCommands(service:(c:CommandContext)=>SdkFiles):CommandDef
   const databases:CommandDefinition[]=[];
   for(const kind of ['fid','bsim'] as const){
     databases.push(command('build-'+kind,'Build a genuine native '+kind+' database from the saved private snapshot',({options:o},c)=>service(c).export(scope(o),kind+'-build' as 'fid-build'|'bsim-build',
-      {library:text(o.library,512),...(kind==='fid'?{version:text(o.libraryVersion,128)}:{})},resolve(c.cwd,text(o.outputDirectory,4096)),o.requestId===undefined?undefined:id(o.requestId)),
+      {library:text(o.library,512),...(kind==='fid'?{version:text(o.libraryVersion,128)}:{})},resolve(c.cwd,text(o.outputDirectory,4096)),o.requestId===undefined?undefined:id(o.requestId,'--request-id')),
       {permission:Permission.Update,options:[...outputs,{flags:'--library <name>',description:'Native library/database name',required:true},...(kind==='fid'?[{flags:'--library-version <version>',description:'Native library version',required:true}]:[])]}));
     databases.push(command(kind+'-query','Query one explicitly consumed native '+kind+' database with provenance and no-match semantics',({options:o},c)=>{
       const p:Record<string,unknown>={limit:number(o.limit,1000,1)};if(o.function!==undefined)p.function=address(o.function);
@@ -110,12 +110,12 @@ export function sdkFileCommands(service:(c:CommandContext)=>SdkFiles):CommandDef
     command('exporters','Read installed exporters and their actual options for this program',({options:o},c)=>service(c).exporters(scope(o)),{permission:Permission.ReadOnly,options:selectedOptions}),
     command('export','Export through an explicitly selected native exporter with typed options/ranges',({options:o},c)=>{
       const p:Record<string,unknown>={exporter:text(o.exporter,512),options:object(json(o.options))};if(o.ranges!==undefined){const ranges=json(o.ranges);if(!Array.isArray(ranges)||!ranges.length||ranges.length>64)fail('invalid','Export ranges require 1–64 start/end objects.');p.ranges=ranges;}
-      return service(c).export(scope(o),'export',p,resolve(c.cwd,text(o.outputDirectory,4096)),o.requestId===undefined?undefined:id(o.requestId));
+      return service(c).export(scope(o),'export',p,resolve(c.cwd,text(o.outputDirectory,4096)),o.requestId===undefined?undefined:id(o.requestId,'--request-id'));
     },{permission:Permission.Update,options:[...outputs,{flags:'--exporter <id>',description:'Explicit native exporter name/ID',required:true},{flags:'--options <json>',description:'Named primitive native options',defaultValue:'{}'},{flags:'--ranges <json>',description:'Address ranges with start/end; exporter must support restricted output'}]}),
   ]),command('types','Native type archives',[
     command('archive-export','Export 1–256 explicit type paths to a native GDT with checked layout',({options:o},c)=>{
       const types=json(o.types);if(!Array.isArray(types)||!types.length||types.length>256||types.some(v=>typeof v!=='string'||!v.startsWith('/')))fail('invalid','Types must be 1–256 absolute type paths.');
-      return service(c).export(scope(o),'archive-export',{types},resolve(c.cwd,text(o.outputDirectory,4096)),o.requestId===undefined?undefined:id(o.requestId));
+      return service(c).export(scope(o),'archive-export',{types},resolve(c.cwd,text(o.outputDirectory,4096)),o.requestId===undefined?undefined:id(o.requestId,'--request-id'));
     },{permission:Permission.Update,options:[...outputs,{flags:'--types <json>',description:'Selected native type paths',required:true}]}),
   ])];
 }

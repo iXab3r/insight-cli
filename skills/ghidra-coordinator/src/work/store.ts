@@ -1,3 +1,4 @@
+import {id as checkedId} from '../model.js';
 import {timingReport} from './timing.js';
 import {DatabaseSync} from 'node:sqlite';
 import {chmodSync,existsSync,lstatSync} from 'node:fs';
@@ -313,7 +314,7 @@ export class WorkStore {
     }
   }
   create(projectId:string,targetId:string,name:string) {
-    const id=identifier(projectId),target=this.workspace.target(targetId);
+    const id=identifier(projectId),target=this.workspace.target(checkedId(targetId,'--target'));
     if(this.db.prepare('SELECT 1 FROM projects WHERE id=?').get(id))fail('conflict','Project ID already exists.');
     const project:Project={id,target:target.id,binarySha256:target.binarySha256,name:string(name),revision:1,planningRevision:1,epoch:this.incarnation,
       phase:'reverse-engineering',inventory:{complete:false,reportedTotal:null,sources:[]},createdAt:this.clock()};

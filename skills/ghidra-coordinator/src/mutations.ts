@@ -26,7 +26,7 @@ export function mutationCommands(research:(context:CommandContext)=>Research):Co
           fail('invalid','Every comment requires an address and bounded text.');
           parsed({name:'address',type:'string',required:true,semantic:'address'},item.address);}
       }
-      const selected=scope(o),request=o.requestId===undefined?undefined:id(o.requestId);
+      const selected=scope(o),request=o.requestId===undefined?undefined:id(o.requestId,'--request-id');
       mutationInputs(m.path,values);
       if(['/set_program_option','/remove_program_option'].includes(m.path)&&values.group==='Program Information'&&values.name==='Executable SHA256')
         fail('binding','The immutable consumed input identity cannot be rewritten as a program option.');

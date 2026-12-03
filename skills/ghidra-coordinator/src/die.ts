@@ -48,7 +48,7 @@ export function dieCommands(workspace:(c:CommandContext)=>Workspace):CommandDefi
  return [command('die',definition.description,[...lifecycleCommands(definition),command('classify [input]','Read input format/architecture and signature evidence without running the input',async({args,options:o},c)=>{
   if(Boolean(args.input)===Boolean(o.target))fail('invalid','Supply exactly one input path or --target.');
   const limit=number(o.limit,400,1),offset=number(o.offset,1000000,0),timeoutMs=number(o.timeoutSeconds,600,1)*1000;
-  const w=workspace(c),target=args.input?await w.importTarget(resolve(c.cwd,text(args.input,4096))):w.target(id(o.target)),input=await w.artifacts.verify(target.input);
+  const w=workspace(c),target=args.input?await w.importTarget(resolve(c.cwd,text(args.input,4096))):w.target(id(o.target,'--target')),input=await w.artifacts.verify(target.input);
   return dieInstaller(c).use(async selected=>{
    const database=join(contents(selected.executable),'Resources/db'),calls=[];
    for(const mode of ['info','scan']){

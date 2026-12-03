@@ -56,7 +56,7 @@ export function sdkCommands(research:(c:CommandContext)=>Research):CommandDefini
       if(entry.operation==='type-archive-import'){
         const archive=await api.workspace.artifacts.capture(resolve(c.cwd,String(p.input)),'input');if(archive.size>67108864)fail('limit','Type archive exceeds 64 MiB.');delete p.input;p.archive=archive;
       }
-      if(entry.write)return api.mutate(selected,operation,p,async()=>({}),o.requestId===undefined?undefined:id(o.requestId),(backend,snapshot,response)=>verifyMutation(backend,snapshot,operation,p,response));
+      if(entry.write)return api.mutate(selected,operation,p,async()=>({}),o.requestId===undefined?undefined:id(o.requestId,'--request-id'),(backend,snapshot,response)=>verifyMutation(backend,snapshot,operation,p,response));
       const other=entry.pair?{session:o.otherSession===undefined?selected.session:id(o.otherSession),target:id(o.otherTarget)}:undefined;
       const value=object(other?await api.crossRead(selected,other,operation,p):await api.read(selected,operation,p));
       if(Buffer.byteLength(JSON.stringify(value))>1048576)fail('limit','SDK result exceeds 1 MiB; narrow the operation.');

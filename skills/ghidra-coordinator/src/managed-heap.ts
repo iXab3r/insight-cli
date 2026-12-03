@@ -20,7 +20,7 @@ export function managedHeapCommand(workspace:(c:CommandContext)=>Workspace,insta
   const address=o.address===undefined?undefined:text(o.address,18);if((view==='object')!==Boolean(address)||address&&!/^0x[0-9a-fA-F]{1,16}$/.test(address))fail('invalid','Only object view requires a dump-scoped hexadecimal --address.');
   if(o.thread!==undefined&&view!=='stacks')fail('invalid','--thread selects an OS thread in stacks view.');
   const limit=number(o.limit??50,500,1),offset=number(o.offset??0,1000000),maxObjects=number(o.maxObjects??1000000,1000000,1),runtime=number(o.runtimeIndex??0,15);
-  const w=workspace(c),target=args.input?await w.importTarget(resolve(c.cwd,text(args.input,4096))):w.target(id(o.target)),input=await w.artifacts.verify(target.input);
+  const w=workspace(c),target=args.input?await w.importTarget(resolve(c.cwd,text(args.input,4096))):w.target(id(o.target,'--target')),input=await w.artifacts.verify(target.input);
   if(target.input.size>4*1024**3)fail('limit','Dump input exceeds four GiB.');
   return installer(c).use(async selected=>{
    let launch;if(selected.roots.dotnet)launch=dotnetLaunch(selected.roots.dotnet,helper);else{if(!o.dotnetHost)fail('configuration','An external diagnostics selection requires an explicit compatible --dotnet-host and --dac-file.');const host=resolve(c.cwd,text(o.dotnetHost,4096));if(!['dotnet','dotnet.exe'].includes(basename(host).toLowerCase()))fail('invalid','Select a compatible .NET 10 host.');await fileSha256(host);launch={executable:host,arguments:[helper],environment:{DOTNET_ROOT:dirname(host),DOTNET_MULTILEVEL_LOOKUP:'0',DOTNET_CLI_TELEMETRY_OPTOUT:'1'}};}
