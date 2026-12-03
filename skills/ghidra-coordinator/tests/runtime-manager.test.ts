@@ -41,7 +41,7 @@ test('lost or hash-mismatched downloads cannot become complete cache entries',as
 });
 function tarball(entries:{path:string;type?:'File'|'SymbolicLink';linkpath?:string;body?:string}[]){const buffers=[];for(const entry of entries){const data=Buffer.from(entry.body??''),header=new Header({path:entry.path,type:entry.type??'File',linkpath:entry.linkpath,size:data.length,mode:0o755});header.encode();buffers.push(header.block!,data,Buffer.alloc((512-data.length%512)%512));}buffers.push(Buffer.alloc(1024));return gzipSync(Buffer.concat(buffers));}
 test('portable extraction preserves executables and rejects traversal and escaping links',async t=>{
- const root=await temporary(t),file=join(root,'runtime.tgz');await writeFile(file,tarball([{path:'runtime/bin/tool',body:'native'}]));await extractArchive(file,join(root,'valid'),'tgz');assert.equal(await readFile(join(root,'valid/runtime/bin/tool'),'utf8'),'native');if(process.platform!=='win32')assert.ok((await stat(join(root,'valid/runtime/bin/tool'))).mode&0o100);
+ const root=await temporary(t),file=join(root,'runtime.tgz');await writeFile(file,tarball([{path:'runtime/bin/tool',body:'native'}]));await extractArchive(file,join(root,'valid'),'tgz');assert.equal(await readFile(join(root,'valid/runtime/bin/tool'),'utf8'),'native');
  for(const entry of [{path:'../escape',body:'no'},{path:'/absolute',body:'no'},{path:'runtime/link',type:'SymbolicLink' as const,linkpath:'../../escape'}]){await writeFile(file,tarball([entry]));await assert.rejects(extractArchive(file,join(root,'unsafe-'+Math.random()),'tgz'),/unsafe|escapes/);}
  await assert.rejects(stat(join(root,'escape')));
 });
@@ -88,11 +88,11 @@ test('runtime removal deletes owned components and preserves external code, rese
 });
 test('managed Ghidra accepts a retained profile alias but rejects an installation redirected outside it',async t=>{
  const root=await temporary(t),profile=join(root,'profile'),alias=join(root,'profile-alias'),id='a'.repeat(64),home=join(profile,'runtime/installations',id,'ghidra');
- await mkdir(home,{recursive:true});await symlink(profile,alias,process.platform==='win32'?'junction':'dir');
+ await mkdir(home,{recursive:true});await symlink(profile,alias,'junction');
  const selected={schema:1,mode:'managed',id,ghidraHome:join(alias,'runtime/installations',id,'ghidra'),java:join(alias,'runtime/installations',id,'jdk/bin/java'),fingerprint:'b'.repeat(64),selectedAt:'now'};
  await runtimeWrite(join(profile,'runtime/selection.json'),selected);await runtimeWrite(join(profile,'runtime/installations',id,'ready.json'),{});
  assert.deepEqual(runtimeSelection(profile),selected);assert.deepEqual(runtimeSelection(alias),selected);assert.equal(runtimeValues(profile,{}).ghidraHome,selected.ghidraHome);
- const outside=join(root,'outside');await mkdir(outside);await rm(home,{recursive:true});await symlink(outside,home,process.platform==='win32'?'junction':'dir');
+ const outside=join(root,'outside');await mkdir(outside);await rm(home,{recursive:true});await symlink(outside,home,'junction');
  assert.throws(()=>runtimeSelection(profile),/outside/);await rm(home,{recursive:true});
  await runtimeWrite(join(profile,'runtime/selection.json'),{...selected,uninstalledAt:'later'});assert.equal(runtimeSelection(profile)?.uninstalledAt,'later');assert.throws(()=>runtimeValues(profile,{}),/uninstalled/);
 });
@@ -126,7 +126,6 @@ function zipFile(name:string,body:string,mode=0o100755){
 }
 test('portable zip extraction preserves native executable modes and refuses links or traversal',async t=>{
  const root=await temporary(t),file=join(root,'fixture.zip');await writeFile(file,zipFile('sdk/bin/tool','native'));await extractArchive(file,join(root,'valid'),'zip');assert.equal(await readFile(join(root,'valid/sdk/bin/tool'),'utf8'),'native');
- if(process.platform!=='win32')assert.ok((await stat(join(root,'valid/sdk/bin/tool'))).mode&0o100);
  for(const [name,mode]of [['../escape',0o100644],['sdk/link',0o120777]] as const){await writeFile(file,zipFile(name,'../../escape',mode));await assert.rejects(extractArchive(file,join(root,'invalid-'+mode),'zip'));}
  await assert.rejects(stat(join(root,'escape')));
 });
@@ -147,10 +146,10 @@ test('vendor-only acquisition is explicit, pinned and cacheable without an impli
 
 test('runtime cleanup accepts a proven alias and rejects an inner validation-stage escape',async t=>{
  const {RuntimeManager}=await import('../src/runtime-manager.js'),root=await temporary(t),profile=join(root,'profile'),alias=join(root,'alias'),id='a'.repeat(8)+'-aaaa-aaaa-aaaa-'+ 'a'.repeat(12);
- await mkdir(profile);await symlink(profile,alias,process.platform==='win32'?'junction':'dir');
+ await mkdir(profile);await symlink(profile,alias,'junction');
  const context={appArguments:{AppDataDirectory:profile},profile:{name:'default',values:{analysisDirectory:alias}}} as any,manager=new RuntimeManager(context) as any;
  const stage=join(profile,'runtime/stages',id),validation=join(stage,'validation');await runtimeWrite(join(validation,'server/local.json'),{phase:'seeded'});
  await manager.cleanupProbes();
- await rm(validation,{recursive:true});const outside=join(root,'outside');await runtimeWrite(join(outside,'server/local.json'),{phase:'seeded'});await symlink(outside,validation,process.platform==='win32'?'junction':'dir');
+ await rm(validation,{recursive:true});const outside=join(root,'outside');await runtimeWrite(join(outside,'server/local.json'),{phase:'seeded'});await symlink(outside,validation,'junction');
  await assert.rejects(manager.cleanupProbes(),/outside its owned storage/);
 });

@@ -11,11 +11,11 @@ test('directory aliases retain ownership while sibling roots and inner escapes f
   const root=await realpath(await mkdtemp(join(tmpdir(),'insight-identity-')));t.after(()=>rm(root,{recursive:true,force:true}));
   const owner=join(root,'owner'),other=join(root,'other'),alias=join(root,'alias');
   await mkdir(join(owner,'context','id','stage'),{recursive:true});await mkdir(join(other,'context','id','stage'),{recursive:true});
-  await symlink(owner,alias,process.platform==='win32'?'junction':'dir');
+  await symlink(owner,alias,'junction');
   assert.equal(sameDirectory(owner,alias),true);assert.equal(sameDirectory(owner,other),false);
   assert.equal(ownedDirectory(join(alias,'context/id/stage'),owner,['context','id','stage']),true);
   assert.equal(ownedDirectory(join(other,'context/id/stage'),owner,['context','id','stage']),false);
-  await symlink(join(other,'context'),join(owner,'escaped'),process.platform==='win32'?'junction':'dir');
+  await symlink(join(other,'context'),join(owner,'escaped'),'junction');
   assert.equal(ownedDirectory(join(owner,'escaped/id/stage'),owner,['escaped','id','stage']),false);
 });
 
@@ -25,7 +25,7 @@ test('distinct canonical spellings require matching nonzero directory file IDs',
   const owner=join(root,'owner'),alias=join(root,'projection'),other=join(root,'other');
   const id='a'.repeat(64);
   await mkdir(join(owner,'runtime/installations',id,'ghidra'),{recursive:true});await mkdir(other);
-  await symlink(owner,alias,process.platform==='win32'?'junction':'dir');
+  await symlink(owner,alias,'junction');
   const selected={schema:1,mode:'managed',id,ghidraHome:join(alias,'runtime/installations',id,'ghidra'),java:join(alias,'runtime/installations',id,'jdk/bin/java'),fingerprint:'b'.repeat(64),selectedAt:'fixture'};
   await writeFile(join(owner,'runtime/selection.json'),JSON.stringify(selected));
   const canonical=realpathSync.native;
@@ -39,10 +39,10 @@ test('distinct canonical spellings require matching nonzero directory file IDs',
 
 test('native project locators accept both verified root spellings but reject parent traversal',async t=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'insight-project-')));t.after(()=>rm(root,{recursive:true,force:true}));
- const owner=join(root,'owned'),alias=join(root,'projection');await mkdir(owner);await symlink(owner,alias,process.platform==='win32'?'junction':'dir');
+ const owner=join(root,'owned'),alias=join(root,'projection');await mkdir(owner);await symlink(owner,alias,'junction');
  assert.equal(projectPathWithin(join(alias,'view'),alias),true);assert.equal(projectPathWithin(join(owner,'view'),alias),true);
  assert.equal(projectPathWithin(join(root,'foreign/view'),alias),false);assert.equal(projectPathWithin(join(alias,'../foreign/view'),alias),false);
  assert.equal(projectPathWithin(undefined,alias),false);assert.equal(projectPathWithin('relative',alias),false);
- const foreign=join(root,'foreign');await mkdir(join(foreign,'view'),{recursive:true});await symlink(foreign,join(owner,'escape'),process.platform==='win32'?'junction':'dir');
+ const foreign=join(root,'foreign');await mkdir(join(foreign,'view'),{recursive:true});await symlink(foreign,join(owner,'escape'),'junction');
  assert.equal(projectPathWithin(join(alias,'escape/view'),alias),false);assert.equal(projectPathWithin(join(alias,'escape/not-created'),alias),false);assert.equal(projectPathWithin(join(alias,'escape'),alias),false);
 });

@@ -195,7 +195,7 @@ test('a GUI replacement ignores an earlier stop as proof and independently verif
 test('native process authentication accepts a profile projection and rejects foreign ownership or PID',async t=>{
  const {mkdtemp,mkdir,symlink,rm}=await import('node:fs/promises'),{tmpdir}=await import('node:os'),{verifyGhidraProcess}=await import('../src/ghidra-processes.js');
  const directory=await mkdtemp(join(tmpdir(),'insight-auth-alias-'));t.after(()=>rm(directory,{recursive:true,force:true}));
- const profile=join(directory,'profile'),alias=join(directory,'projection'),other=join(directory,'other');await mkdir(profile);await mkdir(other);await symlink(profile,alias,process.platform==='win32'?'junction':'dir');
+ const profile=join(directory,'profile'),alias=join(directory,'projection'),other=join(directory,'other');await mkdir(profile);await mkdir(other);await symlink(profile,alias,'junction');
  const root=join(alias,'workspace/ghidra-native/context/id/stage');await mkdir(root,{recursive:true});
  const binding={pid:process.pid,endpoint:'http://127.0.0.1:19091',root,target:'fixture',runtimeFingerprint:'fixture-runtime',program:'/program',tokenSecret:'fixture-token'};
  await writeFile(join(root,'process.json'),JSON.stringify(binding));let pid=process.pid,requests=0;

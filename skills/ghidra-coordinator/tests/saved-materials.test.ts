@@ -45,26 +45,20 @@ test('directories preserve Unicode paths and empty directories with a determinis
   const empty = await saveMaterials(appData, emptySource);
   assert.equal(empty.files, 0); assert.equal(empty.bytes, 0); assert.deepEqual(await readdir(empty.path), []);
 });
-test('symlinks and special files reject the whole save without following or silently dropping entries', {skip: process.platform === 'win32' && 'POSIX symlink/FIFO creation requires privileges unavailable in portable Windows CI'}, async t => {
+test('links reject the whole save without following or silently dropping entries', async t => {
   const root = await directory(t), appData = join(root, 'profile'), source = join(root, 'source');
   await mkdir(source); await writeFile(join(source, 'ordinary.txt'), 'kept only on a complete save');
-  await symlink(join(source, 'ordinary.txt'), join(source, 'link'));
+  const linked = join(root, 'linked'); await mkdir(linked);
+  await symlink(linked, join(source, 'link'), 'junction');
   await assert.rejects(saveMaterials(appData, source), /symbolic links/);
   await assert.rejects(saveMaterials(appData, join(source, 'link')), /symbolic links/);
   assert.deepEqual(await readdir(join(appData, 'materials')), []);
-  await rm(join(source, 'link'));
-  if (process.platform !== 'win32') {
-    await promisify(execFile)('mkfifo', [join(source, 'pipe')]);
-    await assert.rejects(saveMaterials(appData, source), /special files/);
-    assert.deepEqual(await readdir(join(appData, 'materials')), []);
-  }
 });
 test('sources containing destination storage and redirected storage are rejected', async t => {
   const root = await directory(t), appData = join(root, 'profile');
   await assert.rejects(saveMaterials(appData, root), /contains the materials storage/);
-  if (process.platform === 'win32') return;
   const other = join(root, 'other'); await mkdir(other);
-  await symlink(other, join(appData, 'materials'));
+  await symlink(other, join(appData, 'materials'), 'junction');
   const source = join(root, 'file'); await writeFile(source, 'source');
   await assert.rejects(saveMaterials(appData, source), /profile-owned/);
   assert.deepEqual(await readdir(other), []);

@@ -13,7 +13,8 @@ test('script inventory discovers installation/context scripts, pages determinist
   await writeFile(join(bundled,'Read.py'),'# @category Inspection\nprint(1)');
   await writeFile(join(local,'Private.java'),'// owned context script');
   await writeFile(join(f.root,'outside.java'),'// never part of this inventory');
-  if(process.platform!=='win32')await symlink(join(f.root,'outside.java'),join(local,'Linked.java'));
+  await mkdir(join(f.root,'outside'));await writeFile(join(f.root,'outside','Escaped.java'),'// never part of this inventory');
+  await symlink(join(f.root,'outside'),join(local,'Linked.java'),'junction');
   const first=await scriptInventory(home,context,'',1,0);assert.equal(first.total,3);assert.equal(first.count,1);assert.equal(first.truncated,true);
   assert.equal(first.items[0]!.script,'context:Private.java');
   const installed=await scriptInventory(home,context,'Examples',10,0);assert.equal(installed.total,1);

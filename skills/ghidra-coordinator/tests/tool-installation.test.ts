@@ -34,7 +34,7 @@ test('standard archive installer verifies reuse, external selection, tampering a
  const external=join(root,'external');await writeFile(external,'fixture tool');await installer.install({executable:external,offline:true});await installer.uninstall(true);assert.equal(await readFile(external,'utf8'),'fixture tool');
  // Replacing an owned directory with a link cannot turn uninstall into external deletion.
  const value=await installer.install({archive,offline:true}),{removeInstallation}=await import('../src/tool-runtime/store.js');
- const owned=join(installer.root,'installations',value.installation);await rm(owned,{recursive:true});await symlink(source,owned,process.platform==='win32'?'junction':'dir');
+ const owned=join(installer.root,'installations',value.installation);await rm(owned,{recursive:true});await symlink(source,owned,'junction');
  await assert.rejects(removeInstallation(installer.root,value.installation),/external link/);assert.equal(await readFile(join(source,'bundle/run'),'utf8'),'fixture tool');
 });
 

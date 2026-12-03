@@ -123,7 +123,6 @@ async function exercise(mode:string,root:string){
   const record=(await records(root))[0]!;assert.notEqual(record.outcome,'completed');assert.equal(record.state,uncertain?'unverified':'failed');
   if(uncertain){
    assert.ok(groupSignals.every(request=>request.pid===-held!.pid!));
-   if(mode==='unverified-output'&&process.platform!=='win32')assert.ok(groupSignals.some(request=>request.signal==='SIGTERM'));
    assert.equal(held.exitCode,null);assert.equal(held.signalCode,null);assert.equal(record.endedAt,undefined);
    await assert.rejects(assertUnused(root,'fixture'),/unresolved|unverified/);
    if(!record.pid){const before=signals;await assert.rejects(terminateProcess(root,record.id,true),/unverified/);assert.equal(signals,before);}

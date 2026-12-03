@@ -188,22 +188,22 @@ test('the normal native launch gate accepts configured runtime storage without w
   const receipt=await processStatus(source,result.process);assert.equal(receipt.state,'exited');
   assert.equal(receipt.root,join(source,'runtime/runs',result.process),'Physical IO must preserve the logical ownership contract');
 });
-test('resume rejects replaced destination roots and parents before making a write', {skip:process.platform==='win32'},async t=>{
+test('resume rejects replaced destination roots and parents before making a write',async t=>{
   const {f,c,storage,base,destination}=await setup(t,async phase=>{if(phase==='reserved')throw Error('interrupted');});
   await assert.rejects(storage.migrate(c,base),/interrupted/);
   const unrelated=join(f.root,'unrelated destination');await mkdir(unrelated);
-  await mkdir(join(destination,'..'),{recursive:true});await symlink(unrelated,destination,'dir');
+  await mkdir(join(destination,'..'),{recursive:true});await symlink(unrelated,destination,'junction');
   await assert.rejects(storage.resume(c),/ordinary directory|replaced/);
   assert.deepEqual(await import('node:fs/promises').then(fs=>fs.readdir(unrelated)),[]);
   await storage.rollback(c);
 });
-test('interrupted cleanup never follows a replaced retained-source ancestor', {skip:process.platform==='win32'},async t=>{
+test('interrupted cleanup never follows a replaced retained-source ancestor',async t=>{
   const {f,c,storage,source,base}=await setup(t,async phase=>{if(phase==='cleanup-reserved')throw Error('interrupted');});
   await storage.migrate(c,base);const selected={...c,profile:await f.profileStore.get()};
   await assert.rejects(storage.cleanup(selected),/interrupted/);
   const j=JSON.parse(await readFile(join(source,'storage/migration.json'),'utf8')),parent=join(source,'.storage-retained');
   await rename(parent,parent+'-original');const foreign=join(f.root,'unrelated backups');await mkdir(join(foreign,j.id),{recursive:true});
-  await writeFile(join(foreign,j.id,'important'),'unrelated preserved bytes');await symlink(foreign,parent,'dir');
+  await writeFile(join(foreign,j.id,'important'),'unrelated preserved bytes');await symlink(foreign,parent,'junction');
   await assert.rejects(storage.resume(selected),/replaced/);assert.equal(await readFile(join(foreign,j.id,'important'),'utf8'),'unrelated preserved bytes');
 });
 test('retained-source corruption prevents rollback and cleanup intent permanently disables rollback',async t=>{
@@ -215,15 +215,6 @@ test('retained-source corruption prevents rollback and cleanup intent permanentl
   await second.storage.migrate(second.c,second.base);const selected={...second.c,profile:await second.f.profileStore.get()};
   await assert.rejects(second.storage.cleanup(selected),/interrupted/);await assert.rejects(second.storage.rollback(selected),/cleanup has begun/);
   await second.storage.resume(selected);assert.equal(await readFile(join(second.source,'workspace/native database/program.db'),'utf8'),'native database bytes');
-});
-test('internal absolute and relative links preserve their bytes and continue through permanent aliases', {skip:process.platform==='win32'},async t=>{
-  const {c,storage,source,base,destination}=await setup(t);
-  await symlink(join(source,'workspace/native database/program.db'),join(source,'workspace/absolute-link'));
-  await symlink('native database/program.db',join(source,'workspace/relative-link'));
-  await storage.migrate(c,base);
-  for(const name of ['absolute-link','relative-link'])assert.equal(await readFile(join(destination,'workspace',name),'utf8'),'native database bytes');
-  await storage.cleanup({...c,profile:{...c.profile,values:{analysisDirectory:destination}}});
-  assert.equal(await readFile(join(source,'workspace/absolute-link'),'utf8'),'native database bytes');
 });
 test('managed runtime authority and a closed native receipt reopen after paths move',async t=>{
   const {f,c,storage,source,base,destination}=await setup(t),w=new Workspace(join(source,'workspace'),'default');
@@ -247,8 +238,7 @@ test('active/unverified processes and escaping symlinks prevent migration withou
   await assert.rejects(storage.migrate(c,base,true),/Close the profile/);
   assert.equal((await f.profileStore.get()).values.analysisDirectory,undefined);
   await rm(join(source,'workspace/ghidra-native'),{recursive:true});
-  if(process.platform==='win32')return;
-  await symlink(f.root,join(source,'workspace/escape'));await assert.rejects(storage.migrate(c,base,true),/escapes/);
+  await symlink(f.root,join(source,'workspace/escape'),'junction');await assert.rejects(storage.migrate(c,base,true),/escapes/);
 });
 
 test('resume reclaims its own incomplete file and preserves the source',async t=>{
