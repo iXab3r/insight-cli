@@ -184,6 +184,55 @@ local receipt after a lost ACK. No native context is restored and strict accepte
 If a caller label has outcomes from several incarnations, `work request` marks it ambiguous and
 returns `histories`; every outcome is retained and none authorizes a new mutation.
 
+## Discovery
+
+A `discover` task asks one worker to map the call graph around explicit roots of the project's
+module. Work stores the assignment and the report; the worker walks the graph itself, through Ghidra
+xrefs or a pinned graph inventory. Work starts no agent and no native traversal.
+
+```text
+insight-cli -p RE work next --project client --worker agent-c --kind discover --functions fn:SHA:00401000,fn:SHA:00402000 --strategy breadth --direction callees --max-depth 2 --max-functions 50 --request-id agent-c-next-1 --json
+insight-cli -p RE work handoff --lease LEASE --materialize discover-c --json
+#   fill discover-c/discovery-report.json: model, visited, edges, frontier, summary
+insight-cli -p RE work submit --lease LEASE --file discover-c/discovery-report.json --request-id agent-c-submit-1 --json
+```
+
+`--strategy` is `breadth` (BFS, default) or `depth` (DFS); `--direction` is `callees` (default),
+`callers` or `both`; `--max-depth` counts the roots as 0 (default 2, at most 16); `--max-functions`
+counts every visited function including the roots (default 50, at most 500). Up to 50 roots fit
+`--count`. A discovery reserves nothing: reconstruction and review of the same functions continue,
+and their new versions do not make it stale. Leases, fences, heartbeat, release and cancel work as
+for other tasks. Another scope, strategy or depth is a new task.
+
+The report (`discovery-report.json`, at most 2 MiB) names its task, module and the model it reads:
+
+```json
+{"schema":1,"kind":"discovery-report","task":"w_…","binarySha256":"<module sha256>",
+ "model":{"source":"ghidra","revision":"R387"},
+ "visited":[{"function":"fn:<sha>:00401000","name":"root","depth":0,"xrefs":{"source":"ghidra references-from","complete":true}},
+  {"function":"fn:<sha>:00403000","depth":1,"xrefs":{"source":"ghidra references-from","complete":false}}],
+ "edges":[{"source":"fn:<sha>:00401000","target":"fn:<sha>:00403000","kind":"direct","evidence":"CALL at 0x401020"}],
+ "frontier":[{"reason":"unresolved-indirect","from":"fn:<sha>:00403000","evidence":"CALL [RAX+0x18] at 0x403044"}],
+ "summary":"Two levels of callees from the network dispatcher.",
+ "recommended":["fn:<sha>:00403000"]}
+```
+
+- `visited`: each function once, by full module hash and RVA. The assigned roots, and only they, sit at
+  depth 0; depths stay within `--max-depth` and the list within `--max-functions`.
+- `xrefs` on every visited function states where its references came from and whether that
+  observation was complete. An empty or incomplete xref list does not prove that a function calls
+  nothing.
+- `edges`: `direct` or `indirect`, with evidence; each touches a visited function, none repeats.
+- `frontier`: why the walk stopped there: `depth-limit` or `function-limit` (with the next
+  `function`), `unresolved-indirect`, or `external` (a call into another module, named in
+  `function` as text). `from` is a visited function.
+- `recommended`: up to 50 functions worth taking next.
+
+Submit retains the report as an artifact of the task and completes it; `handoff --task ID`,
+`work events` and `work export` show it, and `work evidence` verifies its payload. Function stages
+and packages do not change: register newly found functions with `work import`. `work timing`
+lists the latest ten discoveries separately.
+
 ## Context, migration and timing
 
 Start with `work context` to read the CLI version, profile and Work schema. Add

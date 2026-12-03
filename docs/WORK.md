@@ -24,7 +24,7 @@ worker must review each package. For a single agent or for free-form research, o
 | Project | One reconstruction of one immutable target (`targets add`), with a revision counter and an epoch |
 | Function | `fn:<binary-sha256>:<rva>`; carries a stage, a version and its current package |
 | Dependency graph | Immutable nodes (`global`, `type`, `vtable`, `dispatch-site`, …) and edges with confidence; writer edges reserve resources |
-| Task | A leased slice of functions of kind `reconstruct` or `review`, guarded by a monotonic fence |
+| Task | A leased slice of functions of kind `reconstruct`, `review` or `discover`, guarded by a monotonic fence. A `discover` task maps the call graph around explicit roots, reserves nothing and retains a discovery report |
 | Package | Retained source + passport submitted for a function version; reviewed by another worker |
 | Event | Durable journal entry; every mutation also stores its request intent and receipt |
 
@@ -51,7 +51,7 @@ Key rules:
 Orchestrator: `targets add` → `work create` → `work import` (function inventory) and optionally
 `work import-graph`. Reconstruction worker: `next` → `handoff --materialize` → `heartbeat`… →
 `submit`. A different worker: `next --kind review` → `handoff --materialize` → `review`. Progress:
-`brief`, `dashboard`, `timing`. `backup`/`verify-backup`/`restore` move a ledger between profiles;
+`brief`, `dashboard`, `timing`. Graph discovery: `next --kind discover --functions ROOTS` → `handoff --materialize` → `submit` of the discovery report. `backup`/`verify-backup`/`restore` move a ledger between profiles;
 `export` writes a JSONL checkpoint of one project. `certify` always fails closed.
 
 The complete command sequence and every input format (function inventory, dependency graph,

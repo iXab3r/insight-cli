@@ -7,7 +7,7 @@ import {randomUUID} from 'node:crypto';
 import {createHash} from 'node:crypto';
 import {openSync,writeSync,fsyncSync,closeSync,unlinkSync} from 'node:fs';
 import {type Workspace} from '../workspace.js';
-import {type Attachment,type Project,type Snapshot,type Task,type WorkFunction,
+import {type DiscoverScope,type TaskKind,discoveryReport,taskKinds,type Attachment,type Project,type Snapshot,type Task,type WorkFunction,
   archivedOutcomes,array,definition,digest,fail,leaseToken,identifier,integer,object,passport,sha,stable,string,reviewState} from './model.js';
 
 export const workTableColumns={
@@ -190,7 +190,8 @@ export class WorkStore {
     if(task.epoch!==project.epoch)fail('staleEpoch','Assignment belongs to another work incarnation.');
     if(task.status!=='leased'||task.worker!==identifier(worker)||task.fence!==integer(fence,1,Number.MAX_SAFE_INTEGER)
       ||task.leaseUntil<=this.clock())fail('staleLease','Lease is expired, reclaimed or belongs to another worker.');
-    for(const id of task.functions)if(this.function(task.project,id).version!==task.versions[id])
+    // A discovery changes no function: reconstruction of its roots meanwhile does not make it stale.
+    if(task.kind!=='discover')for(const id of task.functions)if(this.function(task.project,id).version!==task.versions[id])
       fail('staleFunction','Assigned function changed since planning; preserve work and re-plan.');
     return task;
   }
@@ -364,13 +365,15 @@ export class WorkStore {
   }
   private static readonly reworkSql=`(stage IN ('discovered','mismatch') OR stage='partial' AND (json_extract(data,'$.source') IS NULL
     OR json_extract(data,'$.invalidated') IS NOT NULL OR json_extract(data,'$.review.approved')=0))`;
-  plan(projectId:string,expectedRevision:number,count:number,kind:'reconstruct'|'review',selected?:string[],afterRva=-1,epoch?:string,excludeAuthor?:string) {
+  plan(projectId:string,expectedRevision:number,count:number,kind:TaskKind,selected?:string[],afterRva=-1,epoch?:string,excludeAuthor?:string,discover?:DiscoverScope) {
     const project=this.project(projectId);
     this.planning(project,expectedRevision,epoch);
     count=integer(count,1,50);
-    if(!['reconstruct','review'].includes(kind))fail('invalid','Task kind is reconstruct or review.');
+    if(!taskKinds.includes(kind))fail('invalid','Task kind is reconstruct, review or discover.');
     if(selected&&(!selected.length||selected.length>count||new Set(selected).size!==selected.length))
       fail('scope','Explicit function selection must contain 1..count unique IDs.');
+    if(kind==='discover')return this.planDiscovery(project,selected,discover);
+    if(discover)fail('invalid','Traversal options apply only to --kind discover.');
     // Explicit reconstruct selection may rework any package that is not reviewed/reconstructed;
     // automatic selection serves new functions first, then packages that need rework.
     const eligible=(fn:WorkFunction)=>kind==='review'?WorkStore.reviewable(fn)
@@ -432,6 +435,20 @@ export class WorkStore {
     for(const resource of resources)this.db.prepare('INSERT INTO locks VALUES(?,?,?)').run(project.id,resource,task.id);
     this.event(project,'task.planned',{task});return {task,revision:project.revision};
   }
+  /**
+   * A discovery task reads the call graph around explicit roots and changes no function, so it reserves nothing:
+   * reconstruction and review of the same functions continue meanwhile.
+   */
+  private planDiscovery(project:Project,roots:string[]|undefined,scope:DiscoverScope|undefined) {
+    if(!roots)fail('invalid','Discovery needs explicit root function IDs: --functions.');
+    if(!scope)fail('invalid','Discovery needs its traversal scope.');
+    const functions=roots.map(id=>this.function(project.id,id));
+    const task:Task={id:'w_'+randomUUID(),project:project.id,kind:'discover',status:'queued',
+      functions:functions.map(f=>f.id),versions:Object.fromEntries(functions.map(f=>[f.id,f.version])),
+      resources:[],fence:0,leaseUntil:0,createdAt:this.clock(),epoch:project.epoch,discover:scope};
+    this.db.prepare('INSERT INTO tasks VALUES(?,?,?,?)').run(task.id,project.id,task.status,stable(task));
+    this.event(project,'task.planned',{task});return {task,revision:project.revision};
+  }
   claim(taskId:string,worker:string,ttl:number) {
     const task=this.task(taskId),project=this.project(task.project);worker=identifier(worker);ttl=integer(ttl,30,3600);
     if(task.status==='cancelled')this.cancelled(task);
@@ -439,20 +456,20 @@ export class WorkStore {
       fail('alreadyClaimed','Task is submitted or has an active lease.');
     if(task.kind==='review'&&task.functions.some(id=>this.function(task.project,id).author===worker))
       fail('selfReview','Reviewer must differ from every reconstruction author in this slice.');
-    for(const id of task.functions)if(this.function(task.project,id).version!==task.versions[id])
+    if(task.kind!=='discover')for(const id of task.functions)if(this.function(task.project,id).version!==task.versions[id])
       fail('staleFunction','Task inputs changed. Cancel this reservation and plan a fresh task.');
     task.status='leased';task.worker=worker;task.fence=integer(task.fence+1,1,Number.MAX_SAFE_INTEGER);task.leaseUntil=this.clock()+ttl*1000;
     this.putTask(task);this.event(project,'task.claimed',{task:task.id,worker,fence:task.fence,leaseUntil:task.leaseUntil},false);
     return {task,revision:project.revision,lease:leaseToken(task)};
   }
   /** Plan and claim one slice atomically at the current state; no observed revision is needed. */
-  next(projectId:string,worker:string,count:number,kind:'reconstruct'|'review',ttl:number,epoch?:string,selected?:string[]) {
+  next(projectId:string,worker:string,count:number,kind:TaskKind,ttl:number,epoch?:string,selected?:string[],discover?:DiscoverScope) {
     const project=this.project(projectId);worker=identifier(worker);
     if(selected)count=Math.max(count,selected.length);
     // A worker retry may only take packages that still need rework; plan --functions remains the orchestrator override.
     if(selected&&kind==='reconstruct')for(const id of selected)if(!WorkStore.needsRework(this.function(project.id,id)))
       fail('conflict','Function no longer needs rework (already resubmitted or awaiting review); take plain work next.',{function:id});
-    const planned=this.plan(project.id,project.revision,count,kind,selected,-1,epoch,worker);
+    const planned=this.plan(project.id,project.revision,count,kind,selected,-1,epoch,worker,discover);
     return this.claim(planned.task.id,worker,ttl);
   }
   heartbeat(taskId:string,worker:string,fence:number,ttl:number,epoch?:string) {
@@ -475,7 +492,7 @@ export class WorkStore {
   }
   submit(taskId:string,worker:string,fence:number,entries:{id:string;source:Attachment;contract:Attachment;passport:unknown}[],epoch?:string) {
     const task=this.lease(taskId,worker,fence,epoch),project=this.project(task.project);
-    if(task.kind!=='reconstruct')fail('invalid','Use review for a review assignment.');
+    if(task.kind!=='reconstruct')fail('invalid',task.kind==='review'?'Use review for a review assignment.':'A discover assignment takes a discovery report.');
     if(entries.length!==task.functions.length||new Set(entries.map(e=>e.id)).size!==entries.length
       ||entries.some(e=>!task.functions.includes(e.id)))fail('scope','Submission must cover exactly the assigned slice.');
     for(const entry of entries){
@@ -488,6 +505,18 @@ export class WorkStore {
     task.status='submitted';task.leaseUntil=0;task.result={functions:entries.map(e=>e.id),accepted1to1:false};
     this.putTask(task);this.db.prepare('DELETE FROM locks WHERE task=?').run(task.id);
     this.event(project,'reconstruction.submitted',{task:task.id,worker,functions:entries.map(e=>e.id)});
+    return {task,revision:project.revision,accepted1to1:false};
+  }
+  /**
+   * Retains the discovery report of a leased discover task and completes it. Function stages and packages are
+   * untouched; newly found functions are registered only through an explicit work import.
+   */
+  submitDiscovery(taskId:string,worker:string,fence:number,report:unknown,artifact:Attachment,epoch?:string) {
+    const task=this.lease(taskId,worker,fence,epoch),project=this.project(task.project);
+    if(task.kind!=='discover'||!task.discover)fail('invalid','Only a discover assignment takes a discovery report.');
+    const summary=discoveryReport(report,{task:task.id,binarySha256:project.binarySha256,roots:task.functions,scope:task.discover});
+    task.status='submitted';task.leaseUntil=0;task.result={report:artifact,...summary,accepted1to1:false};this.putTask(task);
+    this.event(project,'discovery.submitted',{task:task.id,worker,report:artifact.sha256,visited:summary.visited,edges:summary.edges,frontier:summary.frontier});
     return {task,revision:project.revision,accepted1to1:false};
   }
   review(taskId:string,worker:string,fence:number,decisions:{id:string;sourceSha256:string;approved:boolean;note:Attachment}[],epoch?:string) {
@@ -670,6 +699,11 @@ export class WorkStore {
   }
   handoff(taskId:string) {
     return this.tx(()=>{const task=this.task(taskId),project=this.project(task.project);
+      if(task.kind==='discover')return {project,task,functions:task.functions.map(id=>this.function(project.id,id)),discover:task.discover,
+        instructions:['Walk the call graph from these roots yourself, through Ghidra xrefs or a pinned graph inventory, within discover.',
+          'Visit each function once (module hash + RVA); roots are depth 0. Record calls you cannot resolve or that leave the depth/function limit as frontier.',
+          'State for every visited function where its xrefs came from and whether that observation was complete: empty xrefs do not prove no calls.',
+          'Submit one discovery-report with work submit. Register new functions only with work import. Another scope or strategy is a new task.']};
       return {project,task,functions:task.functions.map(id=>this.function(project.id,id)),
         instructions:['Reconstruct only this assigned slice. Do not implement game/subsystems.',
           'Preserve ABI, exact effects, errors, ordering, unknowns and source evidence.',

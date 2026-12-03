@@ -63,10 +63,79 @@ export interface Project {
   inventory:{complete:false;reportedTotal:number|null;sources:Attachment[]};createdAt:number;
 }
 export interface Task {
-  id:string;project:string;kind:'reconstruct'|'review';status:'queued'|'leased'|'submitted'|'cancelled';
+  id:string;project:string;kind:TaskKind;status:'queued'|'leased'|'submitted'|'cancelled';
   functions:string[];versions:Record<string,number>;resources:string[];
   worker?:string;fence:number;leaseUntil:number;createdAt:number;result?:unknown;
   epoch?:string;
+  /** Traversal parameters of a discover task; its functions are the roots. */
+  discover?:DiscoverScope;
+}
+export type TaskKind='reconstruct'|'review'|'discover';
+export const taskKinds:readonly TaskKind[]=['reconstruct','review','discover'];
+export interface DiscoverScope {strategy:'breadth'|'depth';direction:'callees'|'callers'|'both';maxDepth:number;maxFunctions:number}
+export const discoverLimits={maxDepth:16,maxFunctions:500,edges:10000,frontier:5000,recommended:50,reportBytes:2*1024*1024};
+/** Traversal parameters; defaults are breadth-first callees, depth 2, at most 50 functions. Roots are at depth 0. */
+export function discoverScope(value:Record<string,unknown>):DiscoverScope {
+  const strategy=value.strategy??'breadth',direction=value.direction??'callees';
+  if(strategy!=='breadth'&&strategy!=='depth')fail('invalid','Discovery strategy is breadth or depth.');
+  if(direction!=='callees'&&direction!=='callers'&&direction!=='both')fail('invalid','Discovery direction is callees, callers or both.');
+  return {strategy,direction,maxDepth:integer(value.maxDepth??2,0,discoverLimits.maxDepth),maxFunctions:integer(value.maxFunctions??50,1,discoverLimits.maxFunctions)};
+}
+const functionPattern=/^fn:([a-f0-9]{64}):([0-9a-f]{8})$/;
+/** A full module hash plus RVA, in the form work import gives it; the module must be the project's. */
+function discoveredFunction(value:unknown,binarySha:string,field:string):string {
+  const id=string(value,256),match=functionPattern.exec(id);
+  if(!match)fail('invalid',`${field} must be fn:<full module sha256>:<8-digit rva>.`,{field});
+  if(match[1]!==binarySha)fail('binding',`${field} names another module; record calls into other modules as external frontier.`,{field});
+  return id;
+}
+/**
+ * Validates a discovery report against its task. The traversal itself happened outside Work (Ghidra xrefs or a
+ * pinned graph inventory): this checks shape, identity and bounds, not that the graph is complete. Every visited
+ * function appears once, roots and only roots sit at depth 0, and each function states where its xrefs came from
+ * and whether that observation was complete, so an empty xref list is never read as proof of no calls.
+ */
+export function discoveryReport(value:unknown,expected:{task:string;binarySha256:string;roots:string[];scope:DiscoverScope}) {
+  const report=object(value);
+  if(report.schema!==1||report.kind!=='discovery-report')fail('invalid','Discovery report needs schema 1 and kind discovery-report.');
+  if(report.task!==expected.task)fail('binding','Discovery report names another task.');
+  if(sha(report.binarySha256)!==expected.binarySha256)fail('binding','Discovery report names another module.');
+  const model=object(report.model);string(model.source,128);string(model.revision,128);
+  const visited=array(report.visited,expected.scope.maxFunctions).map((row,i)=>{
+    const entry=object(row),field=`visited[${i}]`,id=discoveredFunction(entry.function,expected.binarySha256,field+'.function');
+    const depth=integer(entry.depth,0,expected.scope.maxDepth),xrefs=object(entry.xrefs);string(xrefs.source,256);
+    if(typeof xrefs.complete!=='boolean')fail('invalid',`${field}.xrefs.complete must be a JSON boolean.`,{field:field+'.xrefs.complete'});
+    if(entry.name!==undefined)string(entry.name,512);
+    return {id,depth};
+  });
+  const seen=new Set(visited.map(v=>v.id));
+  if(seen.size!==visited.length)fail('invalid','Each function is visited once; deduplicate by module hash and RVA.');
+  for(const root of expected.roots)if(visited.find(v=>v.id===root)?.depth!==0)fail('scope','Every root is visited at depth 0.',{root});
+  if(visited.some(v=>v.depth===0&&!expected.roots.includes(v.id)))fail('scope','Only the assigned roots sit at depth 0.');
+  const edgeKeys=new Set<string>();
+  const edges=array(report.edges,discoverLimits.edges).map((row,i)=>{
+    const edge=object(row),field=`edges[${i}]`,source=discoveredFunction(edge.source,expected.binarySha256,field+'.source');
+    const target=discoveredFunction(edge.target,expected.binarySha256,field+'.target');
+    if(edge.kind!=='direct'&&edge.kind!=='indirect')fail('invalid',`${field}.kind is direct or indirect.`);
+    string(edge.evidence,4000);
+    if(!seen.has(source)&&!seen.has(target))fail('scope',`${field} touches no visited function.`);
+    const key=source+'>'+target+'>'+edge.kind;if(edgeKeys.has(key))fail('invalid',`${field} repeats an edge.`);edgeKeys.add(key);
+    return edge;
+  });
+  const reasons=['depth-limit','function-limit','unresolved-indirect','external'];
+  const frontier=array(report.frontier,discoverLimits.frontier).map((row,i)=>{
+    const entry=object(row),field=`frontier[${i}]`;
+    if(!reasons.includes(String(entry.reason)))fail('invalid',`${field}.reason is one of ${reasons.join(', ')}.`);
+    const from=discoveredFunction(entry.from,expected.binarySha256,field+'.from');
+    if(!seen.has(from))fail('scope',`${field}.from must be a visited function.`);
+    if(entry.reason==='depth-limit'||entry.reason==='function-limit')discoveredFunction(entry.function,expected.binarySha256,field+'.function');
+    else if(entry.function!==undefined)string(entry.function,512);
+    string(entry.evidence,4000);return entry;
+  });
+  string(report.summary,8000);
+  const recommended=array(report.recommended??[],discoverLimits.recommended).map((x,i)=>discoveredFunction(x,expected.binarySha256,`recommended[${i}]`));
+  return {model:{source:String(model.source),revision:String(model.revision)},visited:visited.length,edges:edges.length,frontier:frontier.length,
+    maxDepthReached:Math.max(...visited.map(v=>v.depth)),recommended};
 }
 export interface Snapshot {
   project:Project;counts:Record<Stage,number>;trackedFunctions:number;accepted1to1:0;
