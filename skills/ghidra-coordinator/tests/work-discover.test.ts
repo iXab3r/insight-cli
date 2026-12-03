@@ -120,6 +120,12 @@ test('a discovery report is bounded and bound to its task, module, roots and tra
   const shortcut={visited:[visit(f.id(0),0),visit(f.id(1),0),visit(f.id(2),1),visit(f.id(3),2)],frontier:[],
     edges:[{source:f.id(0),target:f.id(2),kind:'direct',evidence:'a'},{source:f.id(2),target:f.id(3),kind:'direct',evidence:'b'},{source:f.id(0),target:f.id(3),kind:'direct',evidence:'c'}]};
   refused(shortcut,/Breadth-first depth of .* is 1 by the reported edges, not 2/);
+  // A shorter path through a function the report did not visit still counts: root→X→C makes C depth 2, not 3.
+  const wide=plan(f,'wide-scout',discoverScope({maxDepth:3,maxFunctions:5})).task;
+  assert.throws(()=>f.mutate(()=>f.store.submitDiscovery(wide.id,'wide-scout',wide.fence,report(f,wide.id,{frontier:[],
+    visited:[visit(f.id(0),0),visit(f.id(1),0),visit(f.id(2),1),visit(f.id(3),2),visit(f.id(4),3)],
+    edges:[{source:f.id(0),target:f.id(2),kind:'direct',evidence:'a'},{source:f.id(2),target:f.id(3),kind:'direct',evidence:'b'},{source:f.id(3),target:f.id(4),kind:'direct',evidence:'c'},
+      {source:f.id(1),target:f.id(5),kind:'direct',evidence:'d'},{source:f.id(5),target:f.id(4),kind:'direct',evidence:'e'}]}),artifact)),/is 2 by the reported edges, not 3/);
   const deep=plan(f,'deep-scout',discoverScope({strategy:'depth'})).task;
   assert.equal(f.mutate(()=>f.store.submitDiscovery(deep.id,'deep-scout',deep.fence,report(f,deep.id,shortcut),artifact)).task.status,'submitted');
   refused({frontier:[{reason:'depth-limit',from:f.id(0),function:f.id(4),evidence:'x'}]},/only from depth 2/);

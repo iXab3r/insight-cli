@@ -143,7 +143,8 @@ export function discoveryReport(value:unknown,expected:{task:string;binarySha256
     fail('scope',`Visited ${v.id} at depth ${v.depth} is not reached by an edge from depth ${v.depth-1} in direction ${expected.scope.direction}.`,{function:v.id});
   if(expected.scope.strategy==='breadth'){
     const distance=new Map(expected.roots.map(root=>[root,0])),queue=[...expected.roots];
-    for(let i=0;i<queue.length;i++)for(const to of next.get(queue[i]!)??[])if(!distance.has(to)&&depth.has(to)){distance.set(to,distance.get(queue[i]!)!+1);queue.push(to);}
+    // Over every reported edge, also through functions the report did not visit: their edges still shorten the path.
+    for(let i=0;i<queue.length;i++)for(const to of next.get(queue[i]!)??[])if(!distance.has(to)){distance.set(to,distance.get(queue[i]!)!+1);queue.push(to);}
     for(const v of visited)if(distance.get(v.id)!==v.depth)
       fail('scope',`Breadth-first depth of ${v.id} is ${distance.get(v.id)} by the reported edges, not ${v.depth}.`,{function:v.id});
   }
