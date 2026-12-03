@@ -2,7 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';
 import {mkdtemp,writeFile,readFile,mkdir}from'node:fs/promises';import{tmpdir}from'node:os';import{join}from'node:path';
 import{Workspace,type ResearchTarget}from'../src/workspace.js';
 import{migrateLegacy,migrationDurable,migrationProcessBlockers,type MigrationPort}from'../src/legacy-migration.js';
-import{retireReusedServer}from'../src/server.js';import{processIdentity}from'../src/tool-runtime/identity.js';
+import{retireReusedServer}from'../src/server.js';import{processIdentity}from'../src/tool-runtime/identity.js';import{otherBirth}from'./birth-fixture.js';
 import{spawn}from'node:child_process';import{once}from'node:events';
 import{createCliFixture}from'@eyeauras/cli-factory/testing';import{createInsightCli}from'../src/cli.js';import{SessionBackend}from'./fixtures/session-backend.js';
 import{digest}from'../src/model.js';import{resolve}from'node:path';
@@ -119,14 +119,14 @@ test('moved terminal direct-helper receipts require both absent PIDs and acknowl
  }
 });
 
-test('a strongly proved reused server PID is never signaled and its binding is retained',async t=>{
- const identity=await processIdentity(process.pid);if(!identity?.strong){t.skip('Requires strong OS birth identity');return;}
+test('a proved reused server PID is never signaled and its binding is retained',async t=>{
+ const identity=(await processIdentity(process.pid))!,original=await otherBirth();
  const f=await createCliFixture(t,{applicationId:'insight-cli'}),control=f.appArguments.AppDataDirectory,directory=join(control,'workspace'),id='33333333-3333-3333-3333-333333333333';
  await mkdir(join(control,'runtime/processes'),{recursive:true});await mkdir(join(directory,'server'),{recursive:true});
  const local={mode:'local' as const,instance:'server_fixture',origin:'ghidra://127.0.0.1:1234',repository:'retained',readerUser:'reader',publisherUser:'publisher',readerSecret:'reader-ref',publisherSecret:'publisher-ref',keySecret:'key-ref',tokenSecret:'token-ref',port:1234,identityPort:1237,phase:'running' as const,pid:process.pid,toolProcessId:id};
  const path=join(control,'runtime/processes',id+'.json'),record={schema:1,id,tool:'ghidra',role:'server',root:join(control,'runtime/runs',id),profileBinding:digest(resolve(control)),state:'running',pid:process.pid,ownerPid:process.pid,identity:identity.birth,strongIdentity:true,metadata:{serverDirectory:directory}};
  await writeFile(path,JSON.stringify(record));assert.equal(await retireReusedServer(directory,control,{...local}),false);
- await writeFile(path,JSON.stringify({...record,identity:'different-original-server-birth'}));const before=await readFile(path,'utf8');
+ await writeFile(path,JSON.stringify({...record,identity:original}));const before=await readFile(path,'utf8');
  const retained={...local};assert.equal(await retireReusedServer(directory,control,retained),true);assert.equal(await readFile(path,'utf8'),before);process.kill(process.pid,0);
  assert.equal(retained.repository,local.repository);assert.equal(retained.origin,local.origin);assert.equal('pid' in retained,false);
  assert.equal(JSON.parse(await readFile(join(directory,'server/local.json'),'utf8')).phase,'stopped');

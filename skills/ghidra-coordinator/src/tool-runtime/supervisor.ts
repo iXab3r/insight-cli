@@ -9,7 +9,7 @@ import {Writable} from 'node:stream';
 import {setTimeout as delay} from 'node:timers/promises';
 import {CliError} from '@eyeauras/cli-factory';
 import {atomicWrite,readJson,toolRoot,withToolLock,prepareRunRoot} from './store.js';
-import {processIdentity} from './identity.js';
+import {processIdentity,birthChanged} from './identity.js';
 import {javaClasspathArguments} from './java-arguments.js';
 import {digest} from '../model.js';
 import {timed} from '../internal-timing.js';
@@ -24,6 +24,37 @@ const owned=new Map<string,Owned>();
 const ownedKey=(directory:string,id:string)=>resolve(directory)+'\0'+id;
 export interface TrackedChild extends ChildProcess {toolProcessId:string;toolClosed:Promise<void>}
 export type OwnershipVerifier=(record:ProcessRecord)=>Promise<boolean|undefined>;
+/**
+ * The process a receipt recorded is gone from its PID, proved freshly and never from the receipt's stored state or
+ * phase: no process holds the PID, or its holder has a different canonical birth. A child this owner still holds
+ * alive is never gone. Grants no authority over the PID's current holder.
+ */
+export async function recordedProcessGone(directory:string,id:string):Promise<ProcessRecord|undefined>{
+ if(!/^[a-f0-9-]{36}$/.test(id))return undefined;
+ // One snapshot: the receipt whose profile is checked is the one whose birth is compared, and callers validate
+ // their own fields (tool, role, PID, root) on this returned snapshot.
+ const stored=await readJson<ProcessRecord>(join(directory,'runtime/processes',id+'.json'));
+ if(!stored||stored.id!==id||!Number.isSafeInteger(stored.pid)||Number(stored.pid)<1||heldByThisOwner(id)||!ownedByProfile(directory,id,stored))return undefined;
+ // A stored terminal state without its exact recorded end is ambiguous; a stored phase is never proof.
+ if(['exited','failed'].includes(stored.state)&&!validEnd(stored.endedAt))return undefined;
+ const current=await processIdentity(Number(stored.pid));return !current||birthChanged(stored.identity,current)?stored:undefined;
+}
+/** The receipt belongs to this profile directory, directly or through a proven alias of it. */
+function ownedByProfile(directory:string,id:string,record:ProcessRecord){
+ if(record.root===join(directory,'runtime/runs',id)&&record.profileBinding===digest(resolve(directory)))return true;
+ try{const recorded=resolve(record.root,'../../..');return record.root===join(recorded,'runtime/runs',id)&&record.profileBinding===digest(recorded)&&sameDirectory(recorded,directory);}
+ catch{return false;}
+}
+/** Exactly what the receipt writer emits (`Date#toISOString`); impossible dates are not normalized into evidence. */
+export function validEnd(value:unknown){
+ if(typeof value!=='string')return false;const at=Date.parse(value);
+ return Number.isFinite(at)&&new Date(at).toISOString()===value;
+}
+/** This owner launched the record's process and still holds it alive, whatever the record or its path spelling now says. */
+function heldByThisOwner(id:string){
+ for(const current of owned.values())if(current.record.id===id&&current.child.exitCode===null&&current.child.signalCode===null)return true;
+ return false;
+}
 /** Receipts report pending lifetime only; they never authorize a signal to another PID. */
 async function nativeChildren(record:ProcessRecord){
  if(record.metadata?.nativeChildDeadlines!==true)return [];
@@ -113,9 +144,8 @@ export async function processStatus(directory:string,id:string,verify?:Ownership
  const record=await readJson<ProcessRecord>(join(directory,'runtime/processes',id+'.json'));if(!record||record.id!==id)throw new CliError('Unknown tool process.',{code:'tool.process.missing'});
  if(record.root!==join(directory,'runtime/runs',id)||record.profileBinding!==digest(resolve(directory))){
   // Retain the recorded spelling/digest, but prove its owner is this same directory.
-  let alias=false;
-  try{const recorded=resolve(record.root,'../../..');alias=record.root===join(recorded,'runtime/runs',id)&&record.profileBinding===digest(recorded)&&sameDirectory(recorded,directory);}catch{}
-  if(!alias)return {...record,state:'unverified',phase:'profile_binding_changed'};
+  // A moved or copied receipt grants no authority and stays unresolved; storage migration has its own stricter proof.
+  if(!ownedByProfile(directory,id,record))return {...record,state:'unverified',phase:'profile_binding_changed'};
  }
  const finishing=owned.get(ownedKey(directory,id));if(finishing&&(finishing.child.exitCode!==null||finishing.child.signalCode!==null)){await finishing.closed;return processStatus(directory,id,verify);}
  let children:Awaited<ReturnType<typeof nativeChildren>>;
@@ -127,7 +157,12 @@ export async function processStatus(directory:string,id:string,verify?:Ownership
   try{process.kill(record.ownerPid,0);return record;}catch{return {...record,state:record.gated?'failed':'unverified',phase:'owner_lost_before_pid'};}
  }
  const identity=await processIdentity(record.pid);if(!identity)return {...observed,state:pending?'unverified':'exited',phase:pending?'native_children_pending':'observed_exit',outcome:'unknown'};
- if(identity.birth!==record.identity)return {...record,state:'unverified',phase:'pid_identity_changed'};
+ if(identity.birth!==record.identity){
+  // A different comparable birth proves the recorded process ended and its PID was reused. The new holder is never
+  // adopted or signalled; pending native helpers keep the record unresolved.
+  if(!pending&&!heldByThisOwner(record.id)&&birthChanged(record.identity,identity))return {...observed,state:'exited',phase:'pid_identity_changed',outcome:record.outcome??'unknown'};
+  return {...observed,state:'unverified',phase:pending?'native_children_pending':'pid_identity_changed'};
+ }
  const current=owned.get(ownedKey(directory,id)),local=current?.child.pid===record.pid&&current.record.identity===record.identity&&current.child.exitCode===null&&current.child.signalCode===null;
  const proof=verify?await verify(record):undefined;
  if(local||proof===true||proof===undefined&&record.strongIdentity&&identity.strong)return {...observed,state:'running'};
@@ -147,6 +182,8 @@ export async function terminateProcess(directory:string,id:string,force:boolean,
  if(record.state!=='running'||!record.pid)throw new CliError('Process ownership is unverified; no signal was sent.',{code:'tool.process.unverified'});
  if(!force&&graceful)await graceful(record);
  let current=await processStatus(directory,id,verify);
+ // The PID was proven reused before any signal: report the ended process without claiming a stop or kill.
+ if(current.state==='exited'&&current.phase==='pid_identity_changed')return {process:id,state:'already_exited'};
  if(!['exited','failed'].includes(current.state)){
   if(current.state!=='running'||current.pid!==record.pid)throw new CliError('Process identity changed during stop.',{code:'tool.process.unverified'});
   current.requestedStop=force?'kill':'stop';await atomicWrite(path,current);

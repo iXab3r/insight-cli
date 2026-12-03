@@ -5,7 +5,7 @@ import {ownedDirectory,projectPathWithin,sameDirectory} from './directory-identi
 import {releaseStoppedContextCredential,launchContextCredential} from './context-credential.js';
 import {recordLifecycle,type StopReason} from './context-diagnostics.js';
 import {ghidraBudget} from './budgets.js';
-import {launchProcess,terminateProcess,processStatus} from './tool-runtime/supervisor.js';
+import {launchProcess,terminateProcess,processStatus,recordedProcessGone,validEnd} from './tool-runtime/supervisor.js';
 import {runTool} from './tool-runtime/run.js';
 import {verifyGhidraProcess} from './ghidra-processes.js';
 import {processIdentity} from './tool-runtime/identity.js';
@@ -135,7 +135,7 @@ export class GhidraContexts {
   async administration(operation:string,parameters:Record<string,unknown>) {
     if(operation==='stop'){
       if(this.c.profile.values.server)fail('authorization','External server lifecycle is owned by its operator. Use server disconnect.');
-      const processes=await runtimeProcesses(dirname(this.workspace.directory));if(processes.some(p=>p.kind!=='server'))fail('busy','Close active Ghidra contexts before stopping their server.');
+      const processes=await runtimeProcesses(dirname(this.workspace.directory),this.c.appArguments?.AppDataDirectory);if(processes.some(p=>p.kind!=='server'))fail('busy','Close active Ghidra contexts before stopping their server.');
     }
     return this.server().administration(operation,parameters);
   }
@@ -851,7 +851,7 @@ export class GhidraContexts {
     catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;pending=false;}
     if(pending||context.nativeCheckout)fail('blocked','A native checkout belongs to this context; it is not detached work.');
     // A worker whose owner died before its current receipt is still found by its process receipt.
-    if((await runtimeProcesses(dirname(this.workspace.directory))).some(p=>p.kind!=='server'&&(p.sessionContext??context.id)===context.id))return false;
+    if((await runtimeProcesses(dirname(this.workspace.directory),this.c.appArguments?.AppDataDirectory)).some(p=>p.kind!=='server'&&(p.sessionContext??context.id)===context.id))return false;
     return this.neverStartedOrClosed(context);
   }
   /** Absence is proved by the owned storage that remains: nothing of the context may survive beside the lost root. */
@@ -879,7 +879,7 @@ export class GhidraContexts {
       }
     // This owner's own idle native services are not foreign helpers; busy ones refuse.
     await this.requireIdleServices();
-    const process=await runtimeProcesses(dirname(this.workspace.directory));
+    const process=await runtimeProcesses(dirname(this.workspace.directory),this.c.appArguments?.AppDataDirectory);
     if(this.capacity.slots.has(context.id)||process.some(p=>p.kind!=='server')||(await migrationProcessBlockers(this.c.appArguments.AppDataDirectory)).length)
       fail('busy','Stop or reconcile every Ghidra worker and native helper before giving up a missing checkout.');
     return checkout;
@@ -1925,18 +1925,18 @@ public class ${name} extends GhidraScript {
   private async retiredInventoryWorker(binding:ProcessBinding):Promise<boolean>{
     if(!binding.toolProcessId)return false;
     try{
-      const row=await processStatus(this.c.appArguments.AppDataDirectory,binding.toolProcessId);
       // Read-only retirement evidence: old locators may no longer exist. Exact
       // persisted locator equality is sufficient here; it never authorizes a signal.
-      if(row.id!==binding.toolProcessId||row.tool!=='ghidra'||row.role!==binding.kind||
-        row.pid!==binding.pid||row.target!==binding.target||row.session!==binding.session||
-        row.installation!==binding.runtimeFingerprint||row.strongIdentity!==true||
-        typeof row.identity!=='string'||!row.identity||typeof row.metadata?.contextRoot!=='string'||
-        resolve(row.metadata.contextRoot)!==resolve(binding.root))return false;
-      if(['exited','failed'].includes(row.state)&&typeof row.endedAt==='string'&&Number.isFinite(Date.parse(row.endedAt)))return true;
-      if(row.phase!=='pid_identity_changed')return false;
-      const current=await processIdentity(binding.pid);
-      return current?.strong===true&&current.birth!==row.identity;
+      const matches=(row:Awaited<ReturnType<typeof processStatus>>)=>row.id===binding.toolProcessId&&row.tool==='ghidra'&&row.role===binding.kind&&
+        row.pid===binding.pid&&row.target===binding.target&&row.session===binding.session&&
+        row.installation===binding.runtimeFingerprint&&typeof row.identity==='string'&&Boolean(row.identity)&&typeof row.metadata?.contextRoot==='string'&&
+        resolve(row.metadata.contextRoot)===resolve(binding.root);
+      const row=await processStatus(this.c.appArguments.AppDataDirectory,binding.toolProcessId);
+      // A strongly identified receipt with an exactly recorded end, as before.
+      if(matches(row)&&['exited','failed'].includes(row.state)&&row.strongIdentity===true&&validEnd(row.endedAt))return true;
+      // Otherwise proved freshly from the PID's current holder, on the same receipt snapshot that is validated.
+      const gone=await recordedProcessGone(this.c.appArguments.AppDataDirectory,binding.toolProcessId);
+      return gone!==undefined&&matches(gone);
     }catch{return false;}
   }
 }

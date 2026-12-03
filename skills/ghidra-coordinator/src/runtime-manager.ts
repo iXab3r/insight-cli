@@ -14,21 +14,39 @@ import {GhidraServer,stopLocalServer} from './server.js';
 import {fail,text,digest,object} from './model.js';
 import {atomicWrite,installationStage,removeInstallation,withToolLock,assertUnused} from './tool-runtime/store.js';
 import {lifecycleCommands as sharedLifecycle} from './tool-runtime/definition.js';
+import {processStatus,recordedProcessGone} from './tool-runtime/supervisor.js';
 import {managedGhidraDebugger,ghidraDebuggerInstaller,prepareGhidraDebugger} from './ghidra-debugger-runtime.js';
 const suffix=process.platform==='win32'?'.exe':'';
 export const runtimeWrite=atomicWrite;
 const live=(pid:unknown)=>{if(!Number.isSafeInteger(pid)||Number(pid)<1)return false;try{process.kill(Number(pid),0);return true;}catch(error){if((error as NodeJS.ErrnoException).code==='ESRCH')return false;throw error;}};
-/** Passive, conservative inventory: a reused PID blocks deletion; it never grants kill authority. */
-export async function runtimeProcesses(directory:string){
+/**
+ * A Ghidra binding bound to a supervisor receipt is settled by that receipt when it is the same Ghidra role, PID and
+ * root and has provably ended (including a proven PID reuse). Bindings without a matching receipt stay conservative.
+ * Receipts live in the Factory control directory, which can differ from the scanned analysis directory.
+ */
+async function supervisorEnded(control:string,binding:Record<string,unknown>,role:string,root:string,rootKey:'contextRoot'|'serverDirectory'){
+ if(typeof binding.toolProcessId!=='string')return false;
+ try{
+  // The binding's PID is alive: only a fresh proof, on one validated receipt snapshot, settles it.
+  const row=await recordedProcessGone(control,binding.toolProcessId),recorded=row?.metadata?.[rootKey];
+  if(!row||row.tool!=='ghidra'||row.role!==role||row.pid!==binding.pid||typeof recorded!=='string')return false;
+  const scanned=await realpath(root);
+  if(typeof binding.root==='string'&&await realpath(binding.root)!==scanned)return false;
+  return await realpath(recorded)===scanned;
+ }catch{return false;}
+}
+/** Passive, conservative inventory: an unproved PID blocks deletion; it never grants kill authority. */
+export async function runtimeProcesses(directory:string,control=directory){
  const items:Record<string,unknown>[]=[];
  async function walk(path:string,depth=0):Promise<void>{if(depth>6)return;let entries;try{entries=await readdir(path,{withFileTypes:true});}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}
   for(const entry of entries){const at=join(path,entry.name);if(entry.isDirectory())await walk(at,depth+1);else if(entry.name==='process.json'){
    const p=object(JSON.parse(await readFile(at,'utf8')));let stopped=false;try{const s=object(JSON.parse(await readFile(join(path,'stopped.json'),'utf8')));stopped=s.pid===p.pid&&s.tokenSecret===p.tokenSecret;}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
-   if(!stopped&&live(p.pid))items.push({kind:p.kind,pid:p.pid,sessionContext:p.context,...(typeof p.session==='string'?{session:p.session}:{}),target:p.target,mode:p.mode});
+   // A GUI worker can own debugger state; it is settled only with debugger cleanup evidence (#153).
+   if(!stopped&&live(p.pid)&&(p.mode==='gui'||!await supervisorEnded(control,p,String(p.kind),path,'contextRoot')))items.push({kind:p.kind,pid:p.pid,sessionContext:p.context,...(typeof p.session==='string'?{session:p.session}:{}),target:p.target,mode:p.mode});
   }}
  }
  await walk(join(directory,'workspace','ghidra-native'));
- try{const s=object(JSON.parse(await readFile(join(directory,'workspace/server/local.json'),'utf8')));if(live(s.pid))items.push({kind:'server',pid:s.pid});}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
+ try{const s=object(JSON.parse(await readFile(join(directory,'workspace/server/local.json'),'utf8')));if(live(s.pid)&&!await supervisorEnded(control,s,'server',join(directory,'workspace'),'serverDirectory'))items.push({kind:'server',pid:s.pid});}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
  return items;
 }
 export async function externalGhidra(path:string){
