@@ -342,8 +342,15 @@ workers, native checkouts that follow Ghidra's own answers instead of database h
 `ghidra changes recover-unsaved` / `discard-unsaved` for Ghidra recovery data. The owner closed the
 work for release with these items open:
 
-- The independent review of the last commit before the version change had not reported when the
-  release was prepared; its findings, if any, are follow-up work.
+- The independent review of `9119702..ad4c8d5` reported eight findings. Four are fixed in the release:
+  a failed recovery save no longer lets Ghidra delete the recovery data, an edit with an unknown
+  outcome no longer blocks `recover-unsaved`, an `empty` check-in journal is not reconciled as
+  published, and the checkout base is checked before recovery data is discarded. The fixes have
+  offline tests only; the live disposal proof was not repeated after them. Four remain open:
+  - a lease acquire whose reply is lost leaves its first holder registered for up to three minutes;
+  - a lease reply that stalls after its headers ends in `binding` instead of the worker health check;
+  - a GUI worker of an earlier build is not replaced and cannot compile the current saved-view helper;
+  - a direct native operation refused for recovery data answers `unknown`, not `blocked`.
 - No session-lifecycle measurement on a database of about 215 MB.
 - Worker lease coverage: the Java lease is exercised only by an opt-in SDK test; heartbeat cadence,
   a worker surviving its owner's exit and capacity release have no executable test.
