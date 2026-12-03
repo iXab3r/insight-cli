@@ -139,6 +139,32 @@ test('a marker in history does not override a journal that records the request e
   assert.deepEqual(await backend.recover(f.workspace.publication(f.q.id)),{state:'unknown'});
   assert.equal(f.workspace.request(f.q.id).state,'unknown');assert.equal(dropped,0);assert.equal(await readFile(f.path,'utf8'),journal);
 });
+/** As `issued`, with the head still at the expected version: the check-in was sent while nothing else had been published. */
+async function sentAtHead(f:Awaited<ReturnType<typeof refusalFixture>>){
+  const {result,...journal}=JSON.parse(await readFile(f.path,'utf8'));await writeFile(f.path,JSON.stringify({...journal,headVersion:1,marker:'insight native '+f.q.id}));
+  f.state.history.version=1;f.state.history.versions=[{version:1,comment:'initial'}];f.state.shared={...f.state.shared,version:1};
+}
+test('a check-in that was sent and created no version is settled as not published; the private work stays for a new merge',async t=>{
+  const f=await refusalFixture(t);await sentAtHead(f);const journal=await readFile(f.path,'utf8'),before=f.workspace.context(f.scope);
+  const backend=f.backend(),research=new Research(f.workspace,async()=>backend);
+  Object.assign(backend,{open:async()=>f.workspace.context(f.scope),dropNative:async()=>{throw Error('Unpublished work must not be disposed');}});
+  await assert.rejects(research.merge(f.scope,'lost-refusal'),(error:any)=>error.code==='coordinator.conflict');
+  assert.equal(f.workspace.request(f.q.id).state,'failed');assert.equal(f.workspace.publication(f.q.id).state,'conflict');
+  assert.equal(f.workspace.activePublication(f.scope.target),undefined);assert.deepEqual(f.workspace.context(f.scope),before);
+  assert.equal(await readFile(f.path,'utf8'),journal);assert.ok(f.calls.every(q=>['verify','latest','status','history'].includes(String(q.operation))));
+});
+for(const [name,change] of Object.entries({
+  'its marker is in history':(f:any)=>{f.state.history.versions=[{version:1,comment:'initial'},{version:2,comment:'insight native '+f.q.id}];f.state.history.version=2;},
+  'a check-in is still active':(f:any)=>{f.state.history.checkinActive=true;},
+  'the checkout moved to another version':(f:any)=>{f.state.status={...f.state.status,baseVersion:2};},
+  'Ghidra reports the checkout unmodified':(f:any)=>{f.state.status={...f.state.status,modified:false};},
+  'the checkout has recovery data':(f:any)=>{f.state.status={...f.state.status,recoverable:true};},
+  'the server no longer lists the checkout':(f:any)=>{f.state.history.checkouts=[];},
+}))test('a sent check-in stays unknown when '+name,async t=>{
+  const f=await refusalFixture(t);await sentAtHead(f);change(f);
+  assert.deepEqual(await f.backend().recover(f.workspace.publication(f.q.id)),{state:'unknown'});
+  assert.equal(f.workspace.request(f.q.id).state,'unknown');assert.ok(f.calls.every(q=>q.operation!=='checkin'));
+});
 test('a lost check-in reply is settled by its request marker at the expected version',async t=>{
   const f=await refusalFixture(t);await issued(f);f.state.verify={state:'verified',version:2};f.state.shared.fingerprint=f.saved.fingerprint;
   const backend=f.backend();let dropped=0;Object.assign(backend,{dropNative:async()=>{dropped++;}});
