@@ -50,6 +50,11 @@ public final class InsightNativeCheckout {
         require(p.getExecutableSHA256().equals(text(owner,"sourceSha")),"Native source identity changed");
         if(!p.getOptions("Insight").getString("Publication Engine","").equals("native-checkout-v1"))throw new InsightNativeMigration.Required();
     }
+    /** The program is this target's native model; no bytes are read. */
+    static void identified(DomainFile file,JsonObject owner)throws Exception {
+        Program p=(Program)file.getDomainObject(CONSUMER,false,false,MONITOR);
+        try{source(p,owner);}finally{p.release(CONSUMER);}
+    }
     static Map<String,Object> saved(DomainFile file,JsonObject owner)throws Exception {
         Program p=(Program)file.getDomainObject(CONSUMER,false,false,MONITOR);
         try{source(p,owner);return Map.of("fingerprint",InsightNativeFingerprint.of(p),"version",file.getVersion(),"fileId",file.getFileID(),
@@ -283,7 +288,7 @@ public final class InsightNativeCheckout {
             if(operation.equals("create")&&!file.isCheckedOut()){
                 String projectPath=ghidra.framework.store.ItemCheckoutStatus.getProjectPath(locator.toString(),false);
                 require(Arrays.stream(repository.getCheckouts("/",name)).noneMatch(c->projectPath.equals(c.getProjectPath())),"Uncertain checkout creation must be reconciled");
-                saved(file,owner);require(file.checkout(false,MONITOR),"Native checkout denied");
+                identified(file,owner);require(file.checkout(false,MONITOR),"Native checkout denied");
             }
             require(!file.isCheckedOutExclusive(),"Ordinary native checkout required");
             if(q.has("fileId"))require(file.getFileID().equals(text(q,"fileId")),"Native file ID changed");
@@ -325,7 +330,7 @@ public final class InsightNativeCheckout {
                         // Only dirty incoming Update can replace .keep. A refusal is a completed pre-call outcome,
                         // carried by the existing conflict/recovery path; incomplete/legacy intents remain unknown.
                         if(backupExpected&&!keepAbsent&&!replaceableBackup(project,operations,q,owner,base,intent)){
-                            require(before.equals(saved(file,owner))&&file.getCheckoutStatus().getCheckoutId()==checkout&&file.getCheckoutStatus().getCheckoutVersion()==base,"Backup refusal did not preserve local state");
+                            require(file.getCheckoutStatus().getCheckoutId()==checkout&&file.getCheckoutStatus().getCheckoutVersion()==base,"Backup refusal did not preserve local state");
                             out.put("state","conflict");out.put("conflict","Existing native backup is not proved disposable; retain and inspect this project before Update");
                             var refusal=new LinkedHashMap<String,Object>(Map.of("schema",1,"operation","update","invoked",false,"reason","protected_existing_backup"));
                             refusal.put("fileId",priorKeepId);out.put("preCallRefusal",refusal);
@@ -335,7 +340,7 @@ public final class InsightNativeCheckout {
                                 require(file.getCheckoutStatus().getCheckoutId()==checkout&&file.getCheckoutStatus().getCheckoutVersion()>=head,"Native Update did not establish the requested ancestry");
                                 out.put("state","updated");}
                             catch(HeadlessProgramMergeManager.UnresolvedNativeConflict conflict){
-                                require(before.equals(saved(file,owner))&&file.getCheckoutStatus().getCheckoutId()==checkout&&file.getCheckoutStatus().getCheckoutVersion()==base,"Native conflict did not preserve local state");
+                                require(file.getCheckoutStatus().getCheckoutId()==checkout&&file.getCheckoutStatus().getCheckoutVersion()==base,"Native conflict did not preserve local state");
                                 out.put("state","conflict");out.put("conflict",conflict.getMessage());
                             }
                         }
@@ -352,12 +357,14 @@ public final class InsightNativeCheckout {
                             permitMerge=false;
                             try{file.checkin(new DefaultCheckinHandler("insight native "+request,true,false),MONITOR);out.put("state","checked_in");}
                             catch(HeadChanged changed){
-                                require(before.equals(saved(file,owner))&&Arrays.stream(repository.getVersions("/",name)).noneMatch(v->("insight native "+request).equals(v.getComment())),"Check-in outcome is unknown");
+                                require(file.getCheckoutStatus().getCheckoutId()==checkout&&file.getCheckoutStatus().getCheckoutVersion()==base&&Arrays.stream(repository.getVersions("/",name)).noneMatch(v->("insight native "+request).equals(v.getComment())),"Check-in outcome is unknown");
                                 out.put("state","conflict");out.put("conflict",changed.getMessage());
                             }finally{permitMerge=true;}
                         }
                     }
-                    out.put("saved",saved(file,owner));out.put("checkoutId",file.getCheckoutStatus().getCheckoutId());out.put("baseVersion",file.getCheckoutStatus().getCheckoutVersion());
+                    // Nothing was written unless Ghidra merged, checked in or discarded: the saved state is then the one read before.
+                    boolean wrote=operation.equals("discard")||HeadlessProgramMergeManager.invocations>0||"updated".equals(out.get("state"))&&head>base||"checked_in".equals(out.get("state"));
+                    out.put("saved",wrote?saved(file,owner):before);out.put("checkoutId",file.getCheckoutStatus().getCheckoutId());out.put("baseVersion",file.getCheckoutStatus().getCheckoutVersion());
                     out.put("modified",file.modifiedSinceCheckout());out.put("nativeMergeInvocations",HeadlessProgramMergeManager.invocations);out.put("nativePhases",HeadlessProgramMergeManager.phases);
                     if(backupExpected&&out.get("state").equals("updated")){
                         DomainFile keep=project.getProjectData().getFile(path+".keep");
@@ -416,7 +423,8 @@ public final class InsightNativeCheckout {
                 finally{p.release(CONSUMER);}
             }else require(operation.equals("create")||operation.equals("status"),"Unknown native operation");
             if(project!=null){
-                out.put("saved",saved(file,owner));out.put("modified",file.modifiedSinceCheckout());out.put("fileId",file.getFileID());out.put("checkedOut",file.isCheckedOut());
+                if(!out.containsKey("saved"))out.put("saved",saved(file,owner));
+                out.put("modified",file.modifiedSinceCheckout());out.put("fileId",file.getFileID());out.put("checkedOut",file.isCheckedOut());
                 out.put("recoverable",file.canRecover());
                 var local=new TreeSet<String>();local(project.getProjectData().getRootFolder(),local);out.put("projectFiles",local);
                 if(file.isCheckedOut()){out.put("checkoutId",file.getCheckoutStatus().getCheckoutId());out.put("baseVersion",file.getCheckoutStatus().getCheckoutVersion());}

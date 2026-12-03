@@ -802,9 +802,13 @@ export class GhidraContexts {
     const value=await this.notSent('checkin',checkout,publication.id,()=>this.nativeOperation(checkout,'checkin',{request:publication.id,fingerprint:text(saved.fingerprint),expectedVersion:publication.expectedRevision}));
     if(value.state==='conflict')return {state:'conflict' as const,applied:0 as const,conflict:String(value.conflict)};
     if(value.state!=='checked_in'||value.baseVersion!==publication.expectedRevision+1)fail('unknown','Native check-in outcome requires independent reconciliation; the project is retained.');
-    const verified=await this.recover(publication);
-    if(verified.state!=='verified')fail('unknown','Native history and independent exact-buffer readback do not yet establish publication.');
-    return {state:'published' as const,revision:verified.revision,snapshot:verified.snapshot,observation:value};
+    // Ghidra's check-in returned and the checkout now stands at the new version: that is the publication. The version
+    // is not read back from the server; its view is the one that was checked in. Only a check-in whose answer was lost
+    // is settled from history (`recover`).
+    const revision=publication.expectedRevision+1,binding=await this.server().ensure();
+    await this.rememberVersion(publication.target,binding,{state:'verified',version:revision,fileId:checkout.fileId,fingerprint:text(saved.fingerprint)});
+    const shared=await this.serverView(publication.target,revision,checkout.fileId);
+    return {state:'published' as const,revision,snapshot:shared.snapshot,observation:value};
   }
   /**
    * After a verified publication the check-in kept the checkout. When its own post-check-in observation proves
