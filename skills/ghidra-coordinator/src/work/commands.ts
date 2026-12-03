@@ -3,9 +3,10 @@ import {basename,dirname,resolve} from 'node:path';
 import {lstat,readFile,mkdir,copyFile,writeFile} from 'node:fs/promises';
 import {type Workspace} from '../workspace.js';
 import {type Attachment,array,fail,identifier,integer,object,parseLease,passport,rva,sha,string} from './model.js';
+import {packageVersion} from '../package-version.js';
 import {WorkStore} from './store.js';
 import {saveDashboard} from './dashboard.js';
-import {backupWork,verifyWorkBackup,prepareWorkRestore} from './backup.js';
+import {backupWork,verifyWorkBackup,prepareWorkRestore,loadManifest} from './backup.js';
 
 type Access=<T>(c:CommandContext,action:(workspace:Workspace)=>Promise<T>)=>Promise<T>;
 const project={flags:'--project <id>',description:'Project in this explicit profile',required:true};
@@ -42,7 +43,7 @@ async function capture(workspace:Workspace,path:string,max:number):Promise<Attac
 }
 async function json(workspace:Workspace,path:string) {
   const artifact=await capture(workspace,path,8*1024*1024);
-  const saved=await workspace.artifacts.verify({...artifact,kind:'input'});
+  const saved=workspace.artifacts.path({...artifact,kind:'input'});
   let value:unknown;try{value=JSON.parse(await readFile(saved,'utf8'));}catch{fail('invalid','Input must be valid UTF-8 JSON.');}
   return {value,artifact};
 }
@@ -86,18 +87,26 @@ async function materialize(w:Workspace,handoff:ReturnType<WorkStore['handoff']>,
         +'then: work submit --lease LEASE --file '+manifest};
 }
 export function workCommands(access:Access) {
-  const run=<T>(c:CommandContext,action:(store:WorkStore,workspace:Workspace)=>Promise<T>|T)=>access(c,async workspace=>{
-    const store=new WorkStore(workspace);try{return await action(store,workspace);}finally{store.close();}
+  const run=<T>(c:CommandContext,action:(store:WorkStore,workspace:Workspace)=>Promise<T>|T,readOnly=true)=>access(c,async workspace=>{
+    const store=new WorkStore(workspace,Date.now,readOnly);try{return await action(store,workspace);}finally{store.close();}
   });
   const changing=(name:string,description:string,options:OptionDefinition[],action:(s:WorkStore,w:Workspace,o:Record<string,unknown>,c:CommandContext)=>Promise<{input:unknown;apply:()=>unknown;project:string}>)=>
     command(name,description,async({options:o},c)=>run(c,async(s,w)=>{
       const prepared=await action(s,w,o,c);
       const result=s.mutate(name,prepared.input,string(o.requestId),prepared.apply);
       // Saved workflow state is authoritative even if the derived view cannot be refreshed.
-      let dashboard:unknown;try{dashboard=await saveDashboard(w,s,prepared.project);}catch(error){dashboard={state:'stale',message:error instanceof Error?error.message:'View unavailable; rerun work dashboard'};}
+      let dashboard:unknown={state:"deferred",project:prepared.project};if(o.refreshDashboard)try{dashboard=await saveDashboard(w,s,prepared.project);}catch(error){dashboard={state:'stale',message:error instanceof Error?error.message:'View unavailable; rerun work dashboard'};}
       return {result,dashboard};
-    }),{permission:Permission.Update,options:[...options,request]});
+    },false),{permission:Permission.Update,options:[...options,request,{flags:"--refresh-dashboard",description:"Also regenerate the profile HTML view"}]});
   return [command('work','Shared strict-reconstruction ledger, fenced assignments and read-only progress views',[
+    command('migrate','Initialize or migrate this profile ledger',(_,c)=>run(c,s=>({schema:2,epoch:s.incarnation}),false),{permission:Permission.Update}),
+    command('timing','Measure reconstruction and independent review from recorded server events',
+      ({options:o},c)=>run(c,s=>s.timing(identifier(o.project),o.tasks===undefined?undefined:String(o.tasks).split(','))),
+      {permission:Permission.ReadOnly,options:[project,{flags:'--tasks <ids>',description:'Comma-separated reconstruction IDs; default latest ten'}]}),
+    command('context','Identify the CLI, profile and selected project',({options:o},c)=>run(c,(s,w)=>({
+      cliVersion:packageVersion,profile:w.profile,workSchema:2,project:o.project===undefined?null:s.context(identifier(o.project)),
+      registrationOrder:['import','plan','claim'],atomicAssignment:'next'
+    })),{permission:Permission.ReadOnly,options:[{...project,required:false}]}),
     command('projects','List projects in this profile',(_,c)=>run(c,s=>({projects:s.projects()})),{permission:Permission.ReadOnly}),
     changing('create','Bind an RE project to an existing immutable target',[project,{flags:'--target <id>',required:true,description:'Immutable Workspace target'},
       {flags:'--name <name>',required:true,description:'Display name'}],async(s,w,o,c)=>({input:{project:o.project,target:o.target,name:o.name},project:identifier(o.project),apply:()=>s.create(identifier(o.project),string(o.target),string(o.name))})),
@@ -117,24 +126,24 @@ export function workCommands(access:Access) {
       {permission:Permission.ReadOnly,options:[project,functionId,pageLimit,{flags:'--after-version <n>',description:'Exclusive retained version',defaultValue:0}]}),
     command('backup','Copy work metadata and referenced payloads to an exclusive new directory',({options:o},c)=>run(c,(s,w)=>backupWork(s,w,resolve(c.cwd,string(o.output)))),
       {permission:Permission.Update,options:[{flags:'--output <path>',description:'New directory outside the source workspace',required:true}]}),
-    command('verify-backup','Verify metadata and retained work artifact availability',({options:o},c)=>run(c,async()=>{const verified=await verifyWorkBackup(resolve(c.cwd,string(o.directory)));
-      return {path:verified.root,backupId:verified.manifest.id,manifestSha256:verified.sha256,...verified.summary,scope:verified.manifest.scope,accepted1to1:0};}),
+    command('verify-backup','Verify metadata and retained work artifact availability',async({options:o},c)=>{const verified=await verifyWorkBackup(resolve(c.cwd,string(o.directory)));
+      return {path:verified.root,backupId:verified.manifest.id,manifestSha256:verified.sha256,...verified.summary,scope:verified.manifest.scope,accepted1to1:0};},
       {permission:Permission.ReadOnly,options:[{flags:'--directory <path>',description:'Backup root containing manifest.json',required:true}]}),
     command('restore','Restore into empty work storage with a fresh epoch and cancelled historical leases',({options:o},c)=>run(c,async(s,w)=>{
       s.assertCurrentRequestId(identifier(o.requestId));
-      const directory=resolve(c.cwd,string(o.directory)),verified=await verifyWorkBackup(directory);
+      const directory=resolve(c.cwd,string(o.directory)),verified=await loadManifest(directory);
       const intent={backupId:verified.manifest.id,manifestSha256:verified.sha256,stateSha256:verified.manifest.state.sha256};
       const reservation=w.reserveAdministration('work.restore',intent,identifier(o.requestId));
       if(reservation.request.state==='failed')s.mutate('restore',intent,identifier(o.requestId),()=>{throw Error('retained failure');});
       if(s.request(identifier(o.requestId)).receipt)return {result:s.mutate('restore',intent,identifier(o.requestId),()=>{throw Error('receipt must replay');}),cleanup:{state:'not-needed'}};
       let prepared:Awaited<ReturnType<typeof prepareWorkRestore>>;
-      try{prepared=await prepareWorkRestore(s,w,directory);}
+      try{prepared=await prepareWorkRestore(s,w,verified);}
       catch(error){w.administrationState(reservation.request.id,'failed',{metadataCommitted:false,stagedImmutableMaterialsMayRemain:true,message:String(error)});throw error;}
       let result:unknown,cleanup:unknown;
       try{result=s.mutate('restore',intent,identifier(o.requestId),()=>s.restoreState(prepared.stage,prepared.targets,prepared.origin));}
       finally{try{await prepared.cleanup();cleanup={state:'confirmed'};}catch(error){cleanup={state:'incomplete',message:String(error)};}}
       return {result,cleanup};
-    }),{permission:Permission.Update,options:[request,{flags:'--directory <path>',description:'Verified backup; work storage must be empty',required:true}]}),
+    },false),{permission:Permission.Update,options:[request,{flags:'--directory <path>',description:'Verified backup; work storage must be empty',required:true}]}),
     command('brief','Current consistent overview with bounded rows and explicit limits',({options:o},c)=>run(c,s=>s.snapshot(identifier(o.project),integer(o.limit,1,1000))),{permission:Permission.ReadOnly,options:[project,pageLimit]}),
     command('request','Recover a saved work intent and its local transaction receipt',({options:o},c)=>run(c,s=>s.request(identifier(o.requestId))),{permission:Permission.ReadOnly,options:[request]}),
     command('events','Keyset page of durable project events and originating request references',({options:o},c)=>run(c,s=>s.events(identifier(o.project),integer(o.after,0,Number.MAX_SAFE_INTEGER),integer(o.limit,1,1000))),{permission:Permission.ReadOnly,options:[project,pageLimit,{flags:'--after <seq>',description:'Exclusive global event sequence',defaultValue:0}]}),

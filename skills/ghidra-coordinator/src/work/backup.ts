@@ -72,7 +72,7 @@ async function verifyPayload(storage:Artifacts,ref:Artifact) {
   if(size!==ref.size||hash.digest('hex')!==ref.sha256)fail('backup','Backup payload hash/size mismatch.');
   return path;
 }
-async function loadManifest(directory:string) {
+export async function loadManifest(directory:string) {
   if((await lstat(directory)).isSymbolicLink())fail('backup','Backup root must not be a symbolic link.');
   const root=await realpath(directory),path=join(root,'manifest.json'),handle=await ordinary(path,manifestLimit);
   const parts:Buffer[]=[];let length=0;
@@ -212,11 +212,13 @@ function validateStage(db:DatabaseSync,targets:Map<string,Record<string,unknown>
       fail('backup','Reservation disagrees with its frozen task.');
   }
 }
-export async function prepareWorkRestore(store:WorkStore,workspace:Workspace,directory:string) {
-  const verified=await verifyWorkBackup(directory);
+export async function prepareWorkRestore(store:WorkStore,workspace:Workspace,input:string|Awaited<ReturnType<typeof loadManifest>>) {
+  const verified=typeof input==="string"?await loadManifest(resolve(input)):input;
   const manifestRef:Attachment={...await workspace.artifacts.capture(verified.path,'input'),name:'manifest.json'};
   if(manifestRef.sha256!==verified.sha256)fail('backup','Manifest changed during capture.');
-  const statePath=join(verified.root,'state.jsonl'),stateRef:Attachment={...await workspace.artifacts.capture(statePath,'input'),name:'state.jsonl'};
+  const statePath=join(verified.root,'state.jsonl');
+  await (await ordinary(statePath,stateLimit)).close();
+  const stateRef:Attachment={...await workspace.artifacts.capture(statePath,'input'),name:'state.jsonl'};
   if(stateRef.sha256!==verified.manifest.state.sha256)fail('backup','State changed during capture.');
   const stageDirectory=join(workspace.directory,'work-restore-'+randomUUID());await mkdir(stageDirectory,{mode:0o700});
   const stagePath=join(stageDirectory,'stage.sqlite'),stage=new DatabaseSync(stagePath),targets=new Map<string,Record<string,unknown>>();

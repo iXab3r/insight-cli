@@ -21,7 +21,12 @@ test('CLI and Factory RPC share state, retain immutable source and render a pass
   const input=join(f.root,'synthetic.bin');await writeFile(input,'Offline synthetic input');
   const target=await f.json(app,['targets','add',input]) as {target:string;binarySha256:string};
   const create=['work','create','--project','demo','--target',target.target,'--name','Fixture','--request-id','create-demo'];
+  const context=await f.json(app,['work','context']) as any;
+  assert.equal(context.profile,'default');assert.ok(context.cliVersion);assert.equal(context.project,null);
   const first=await f.json(app,create) as any,again=await f.json(app,create) as any;assert.deepEqual(first.result,again.result);
+  assert.equal(first.dashboard.state,'deferred');
+  const bound=await f.json(app,['work','context','--project','demo']) as any;
+  assert.equal(bound.project.binarySha256,target.binarySha256);assert.ok(bound.project.epoch);
   const inventory=join(f.root,'inventory.json');await writeFile(inventory,JSON.stringify({schema:1,kind:'function-definitions',binarySha256:target.binarySha256,reportedTotal:2,functions:[{rva:'0x1000',name:'fixture_a'},{rva:'0x1010',name:'fixture_b'}]}));
   await f.json(app,['work','import','--project','demo','--file','inventory.json','--request-id','import-demo']);
   const brief=await f.json(app,['work','brief','--project','demo']) as Snapshot;

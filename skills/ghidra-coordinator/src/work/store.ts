@@ -1,3 +1,4 @@
+import {timingReport} from './timing.js';
 import {DatabaseSync} from 'node:sqlite';
 import {chmodSync,existsSync,lstatSync} from 'node:fs';
 import {join} from 'node:path';
@@ -49,18 +50,26 @@ export class WorkStore {
   readonly db:DatabaseSync;
   readonly incarnation:string;
   private currentRequest?:string;
-  constructor(readonly workspace:Workspace,private readonly clock:()=>number=Date.now) {
+  constructor(readonly workspace:Workspace,private readonly clock:()=>number=Date.now,readOnly=false) {
     const path=join(workspace.directory,'work.sqlite');
     if(existsSync(path)&&(!lstatSync(path).isFile()||lstatSync(path).isSymbolicLink()))
       fail('storage','Work database must be an ordinary profile-owned file.');
-    this.db=new DatabaseSync(path);chmodSync(path,0o600);
+    const present=existsSync(path);
+    this.db=new DatabaseSync(readOnly&&!present?':memory:':path,{readOnly:readOnly&&present});
+    if(!readOnly&&!present)chmodSync(path,0o600);
     try {
       const version=Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
       if(version>2)fail('storage','Work schema is newer; preserve it and use its matching build.');
+      if(version===2){
+        const epoch=this.db.prepare("SELECT value FROM work_metadata WHERE key='incarnation'").get()?.value;
+        if(!epoch)fail('storage','Work incarnation is missing; preserve and recover the database.');
+        this.incarnation=String(epoch);
+        this.db.exec('PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;');
+        return;
+      }
+      if(readOnly&&present)fail('migrationRequired','Run work migrate with Update permission before reading this older ledger.');
       this.db.exec(workSchema);
       this.tx(()=>{
-        if(version===2&&!this.db.prepare("SELECT value FROM work_metadata WHERE key='incarnation'").get())
-          fail('storage','Work incarnation is missing; preserve and recover the database.');
         this.db.prepare('INSERT OR IGNORE INTO work_metadata VALUES(?,?)').run('incarnation',randomUUID());
         const epoch=String(this.db.prepare("SELECT value FROM work_metadata WHERE key='incarnation'").get()!.value);
         if(version<2){
@@ -190,9 +199,12 @@ export class WorkStore {
   /** Retained packages (with source) of the given functions become invalid; packages without source are untouched. */
   private invalidatePackages(project:Project,reason:string,functionIds?:ReadonlySet<string>) {
     const changed=new Set<string>();
-    for(const row of this.db.prepare('SELECT data FROM functions WHERE project=? ORDER BY id').all(project.id)){
+    const lookup=this.db.prepare('SELECT data FROM functions WHERE project=? AND id=?');
+    const rows=functionIds?Array.from(functionIds,id=>lookup.get(project.id,id)!):
+      this.db.prepare('SELECT data FROM functions WHERE project=? ORDER BY id').iterate(project.id);
+    for(const row of rows){
       const fn=JSON.parse(String(row.data)) as WorkFunction;
-      if(functionIds&&!functionIds.has(fn.id)||functionIds&&!fn.source)continue;
+      if(functionIds&&!fn.source)continue;
       fn.version++;fn.invalidated={reason,at:this.clock(),request:this.currentRequest};
       if(fn.source)fn.stage='partial';this.putFunction(project.id,fn,'dependencies.changed');changed.add(fn.id);
     }
@@ -515,6 +527,7 @@ export class WorkStore {
     const nodes=array(manifest.nodes,5000).map(object),edges=array(manifest.edges,10000).map(object);
     const kinds=['global','type','vtable','dispatch-site','packet','asset-package','subsystem','source-declaration'];
     const affected=new Set<string>();
+    const expanded=new Set<string>();
     const put=(table:string,row:Record<string,unknown>)=>{
       const id=string(row.id,256),data=stable(row),prior=this.db.prepare(`SELECT data FROM ${table} WHERE project=? AND id=?`).get(project.id,id);
       if(prior&&prior.data!==data)fail('conflict','Graph evidence is additive. Correct with a new record ID.');
@@ -537,12 +550,17 @@ export class WorkStore {
       if(!['observed','reported','hypothesis','rejected'].includes(String(edge.confidence)))fail('invalid','Edge confidence is explicit.');
       if(put('graph_edges',edge)&&edge.confidence!=='rejected')for(const end of [edge.source,edge.target])
         if(this.db.prepare('SELECT 1 FROM functions WHERE project=? AND id=?').get(project.id,String(end)))affected.add(String(end));
-      this.retainGraphResources(project.id,edge);
+      if(this.retainGraphResources(project.id,edge)){
+        const owner=this.db.prepare('SELECT task FROM locks WHERE project=? AND resource=?').get(project.id,String(edge.source));
+        if(owner&&!this.db.prepare('SELECT 1 FROM locks WHERE project=? AND task=? AND resource=?').get(project.id,String(owner.task),String(edge.target)))
+          expanded.add(String(edge.source));
+      }
     }
     // Only endpoints of new non-rejected edges are affected: their retained packages become invalid and
     // assignments that froze those packages are cancelled. Nodes and rejected edges invalidate nothing.
     const invalidated=affected.size?this.invalidatePackages(project,'Dependency graph changed at this function',affected):new Set<string>();
-    const cancelled=invalidated.size?this.invalidateTasks(project,'New dependency evidence changed an assigned package',invalidated):[];
+    const replan=new Set([...invalidated,...expanded]);
+    const cancelled=replan.size?this.invalidateTasks(project,'Dependency evidence changed the package or its exclusive reservations',replan):[];
     // Counts are exact; ID lists are bounded to the first 100 and say so.
     const ids=(values:Iterable<string>)=>{const all=[...values].sort();return {ids:all.slice(0,100),truncated:all.length>100};};
     const impact={affectedFunctionIds:ids(affected),invalidatedPackageIds:ids(invalidated),cancelledTaskIds:ids(cancelled)};
@@ -551,6 +569,13 @@ export class WorkStore {
     return {project:project.id,revision:project.revision,nodes:nodes.length,edges:edges.length,changed,affectedFunctions:affected.size,
       invalidatedPackages:invalidated.size,cancelledTasks:cancelled.length,...impact,graphComplete:false,
       impact:'Endpoint-scoped invalidation; only writer edges reserve resources. This is not proved dependency closure.'};
+  }
+  timing(projectId:string,selected?:string[]){
+    return this.tx(()=>({project:this.context(projectId),...timingReport(this.db,projectId,selected)}));
+  }
+  context(projectId:string){
+    const {id,target,binarySha256,epoch,revision}=this.project(projectId);
+    return {id,target,binarySha256,epoch,revision};
   }
   projects(){return this.tx(()=>this.db.prepare('SELECT data FROM projects ORDER BY id').all().map(r=>JSON.parse(String(r.data)) as Project));}
   request(callerId:string) {

@@ -9,7 +9,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {Workspace} from '../src/workspace.js';
 import {WorkStore} from '../src/work/store.js';
-import {backupWork,verifyWorkBackup,prepareWorkRestore} from '../src/work/backup.js';
+import {backupWork,verifyWorkBackup,prepareWorkRestore,loadManifest} from '../src/work/backup.js';
 import {functionIdentity,parseLease,type Attachment} from '../src/work/model.js';
 
 async function fixture(t:TestContext,count=20) {
@@ -290,7 +290,11 @@ test('restore rejects a rehashed backup with an incomplete frozen version scope 
 
 test('legacy schema migration seeds only the retained current version and preserves original requests',async t=>{
   const f=await fixture(t,1),directory=f.workspace.directory,revision=f.store.snapshot('demo').project.revision;f.close();legacyFixture(directory);
-  const w=new Workspace(directory,'default'),s=new WorkStore(w);
+  const w=new Workspace(directory,'default');
+  const dbPath=join(directory,'work.sqlite'),prior=await readFile(dbPath);
+  assert.throws(()=>new WorkStore(w,Date.now,true),/migrate/);
+  assert.deepEqual(await readFile(dbPath),prior);
+  const s=new WorkStore(w);
   try{
     const current=s.snapshot('demo');assert.equal(current.project.planningRevision,revision);
     const versions=s.history('demo',f.id(0),0,100);assert.equal(versions.items.length,1);
@@ -342,4 +346,45 @@ test('backup restores 5000 long project IDs with a bounded durable receipt and n
     assert.equal(w.administrationByCaller('restore-many')!.state,'applied');
     assert.deepEqual(s.mutate('restore',prepared.intent,'restore-many',()=>{throw Error('must not rerun');}),receipt);
   }finally{s.close();w.close();}
+});
+
+test('a new exclusive edge fences an existing source-less lease before another writer can claim',async t=>{
+  const f=await fixture(t,2),s=f.store,g='global:'+f.target.binarySha256+':shared';
+  const leased=f.mutate(()=>s.next('demo','first',1,'reconstruct',600)).task;
+  const delta=f.mutate(()=>s.importGraph('demo',{schema:1,kind:'dependency-graph',binarySha256:f.target.binarySha256,
+    nodes:[{id:g,kind:'global',label:'shared',confidence:'observed',evidence:'fixture'}],
+    edges:[0,1].map(i=>({id:'writes-'+i,source:f.id(i),target:g,kind:'writes',confidence:'observed',evidence:'fixture'}))},f.attachment));
+  assert.deepEqual(delta.cancelledTaskIds.ids,[leased.id]);
+  assert.throws(()=>f.mutate(()=>s.heartbeat(leased.id,'first',leased.fence,60)),/cancelled/i);
+  const next=f.mutate(()=>s.next('demo','second',1,'reconstruct',60));
+  assert.ok(next.task.resources.includes(g));
+  assert.throws(()=>f.mutate(()=>s.plan('demo',s.context('demo').revision,1,'reconstruct',[f.id(1)])),/reserved/);
+});
+
+test('restore binds preparation to the manifest reserved by the caller',async t=>{
+  const f=await fixture(t,1),directory=join(f.root,'backup');
+  await backupWork(f.store,f.workspace,directory);
+  const pinned=await loadManifest(directory);
+  await chmod(pinned.path,0o600);
+  await writeFile(pinned.path,JSON.stringify({...pinned.manifest,id:'different-valid-backup'}));
+  await assert.rejects(prepareWorkRestore(f.store,f.workspace,pinned),/Manifest changed/);
+  assert.equal(f.store.context('demo').revision,2);
+});
+
+test('timing correlates versions across rework and reports incomplete cohorts',async t=>{
+  const f=await fixture(t,2),s=f.store,m=f.mutate,ids:string[]=[];
+  for(const approved of [false,true]){
+    const author=m(()=>s.next('demo','writer',1,'reconstruct',600,undefined,[f.id(0)])).task;
+    ids.push(author.id);
+    assert.equal(s.timing('demo',ids).batchToDecisionMs,null);
+    m(()=>s.submit(author.id,'writer',author.fence,[{id:f.id(0),source:f.attachment,contract:f.attachment,passport}]));
+    const reviewer=m(()=>s.next('demo','reviewer',1,'review',600,undefined,[f.id(0)])).task;
+    m(()=>s.review(reviewer.id,'reviewer',reviewer.fence,[{id:f.id(0),sourceSha256:f.attachment.sha256,approved,note:f.attachment}]));
+  }
+  const report=s.timing('demo',ids);
+  assert.deepEqual(report.rows.map(r=>r.approved),[false,true]);
+  assert.ok(report.batchToDecisionMs!==null);
+  assert.equal(report.byFunction[f.id(0)]?.firstVerdict,false);
+  assert.equal(report.byFunction[f.id(0)]?.firstApprovalAt,report.rows[1]?.decisionAt);
+  assert.deepEqual(report.queue,[]);
 });

@@ -5,8 +5,10 @@ evidence. All clients use the same explicit profile and its Factory IPC owner. `
 neither agents nor native tools. Its profile-owned SQLite is local, never shared over SMB.
 
 ```text
+insight-cli -p RE work context --json
 insight-cli -p RE targets add CLIENT.exe --json
 insight-cli -p RE work create --project client --target TARGET --name Client --request-id create-client --json
+insight-cli -p RE work context --project client --json
 insight-cli -p RE work import --project client --file functions.json --request-id import-page-1 --json
 insight-cli -p RE work next --project client --worker agent-a --count 10 --request-id agent-a-next-1 --json
 insight-cli -p RE work handoff --lease LEASE --json
@@ -26,8 +28,8 @@ fresh `brief`/`handoff`. Every retry with changed input needs a new request ID.
 Read generated leaf help. Mutations require Factory Update and a unique request ID (local
 dashboard/export/backup outputs instead require a new destination). After a
 lost response reuse the same ID with identical captured inputs: the saved receipt is replayed,
-and changed intent fails. `result` is the saved mutation; `dashboard` describes the current
-view and can have a later revision. A rendering failure does not undo saved workflow state.
+and changed intent fails. `result` is the saved mutation. Dashboard refresh is deferred by default;
+use `--refresh-dashboard` on a mutation to render the current revision. A rendering failure does not undo saved workflow state.
 
 Plan at a freshly observed revision, then pass `handoff` to an independent agent. Queued and
 leased tasks reserve function IDs, explicit resource keys and the targets of the function's own
@@ -56,7 +58,7 @@ Migration seeds only the current retained version. A new reconstruction submissi
 old finite comparisons/reviews cannot validate a changed definition. A new non-rejected edge invalidates
 retained packages (functions with source) at its function endpoints and cancels assignments that froze
 those packages. New nodes, rejected edges and identical imports invalidate nothing; in-flight work on
-functions without a package keeps its lease. Automatic planning skips a function whose exclusive
+functions without a package keeps its lease unless a new exclusive edge expands its reserved scope. Automatic planning skips a function whose exclusive
 resource frontier exceeds 10,000 keys and pages beyond busy frontiers.
 `--functions ID,ID` selects an exact slice. `--after-rva` advances a bounded planning frontier.
 Functions and graph keyset pages include revisions; restart multi-page reads if it changes.
@@ -129,7 +131,8 @@ Address it in a new reconstruction submission; corpus equality cannot resolve re
 All strict accepted counts are zero. Tags, approvals, passed flags and finite matches cannot
 unlock them. Unknown boundaries and unproven capture coverage remain blockers.
 
-The canonical HTML refreshes after mutations and reloads every 8s when opened as a file.
+Generate the HTML on demand with `work dashboard`, or refresh it on selected mutations with
+`--refresh-dashboard`. The open file reloads every 8s; it reflects the last render.
 `--output NEW.html` writes a static snapshot without overwriting files. Revision/time and
 limits are visible: 200 functions,100 tasks,50 events; graph draws at most12 edges/16 nodes.
 No global game-completion percentage is inferred. Keyset commands expose rows beyond the view.
@@ -174,3 +177,21 @@ The restore receipt exposes the total and at most 100 project summaries, with ex
 local receipt after a lost ACK. No native context is restored and strict accepted counts stay zero.
 If a caller label has outcomes from several incarnations, `work request` marks it ambiguous and
 returns `histories`; every outcome is retained and none authorizes a new mutation.
+
+## Context, migration and timing
+
+Start with `work context` to read the CLI version, profile and Work schema. Add
+`--project ID` to see the bound target, binary SHA, epoch and revision. Register missing
+definitions with `import` before assigning them. An older work database requires an Update
+command such as `work migrate`. Read-only access never migrates it. Standalone
+`verify-backup` reads the supplied backup without opening the active ledger.
+
+`work timing --project ID` reports the latest ten reconstruction tasks. Use
+`--tasks ID1,ID2` for a reproducible cohort of up to 100. Queue counts cover the full
+project. Rows pair each function's submitted version with its independent review.
+Intervals are wall-clock milliseconds from recorded server events. Author and reviewer
+durations use the final claim of each completed task; time to decision starts at the
+author's first claim. A missing event yields null. The batch span is complete when
+every selected row has a decision. For selected rework attempts, byFunction reports
+the first verdict and first approval observed in that cohort. Approval is bounded by the
+contract. Both pages and timing read stored metadata; neither rehashes the input binary.
