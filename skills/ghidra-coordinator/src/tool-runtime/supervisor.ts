@@ -158,6 +158,8 @@ export async function terminateProcess(directory:string,id:string,force:boolean,
  if(record.state!=='running'||!record.pid)throw new CliError('Process ownership is unverified; no signal was sent.',{code:'tool.process.unverified'});
  if(!force&&graceful)await graceful(record);
  let current=await processStatus(directory,id,verify);
+ // The PID was proven reused before any signal: report the ended process without claiming a stop or kill.
+ if(current.state==='exited'&&current.phase==='pid_identity_changed')return {process:id,state:'already_exited'};
  if(!['exited','failed'].includes(current.state)){
   if(current.state!=='running'||current.pid!==record.pid)throw new CliError('Process identity changed during stop.',{code:'tool.process.unverified'});
   current.requestedStop=force?'kill':'stop';await atomicWrite(path,current);

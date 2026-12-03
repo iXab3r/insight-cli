@@ -138,12 +138,14 @@ remain reported prerequisites where redistribution/automatic installation is una
   executable tests. Process groups alone do not establish cross-platform ownership or containment.
 - Stop uses graceful shutdown and a bounded wait; kill uses explicit escalation only after ownership
   checks. Terminate owned descendants only where ownership can be proved. A reused PID or ambiguous
-  orphan is never adopted or killed. A different birth of this platform's comparable shape at the
-  recorded PID proves the recorded process ended: its record is reported exited with an unknown
-  outcome and reserves nothing, unless native helpers are still pending or this owner still holds
-  the child. An unreadable, malformed or missing birth proves nothing and stays unverified, as does a
-  receipt moved or copied from another profile location. A runtime
-  binding bound to a supervisor receipt is settled by that receipt for the same PID. Windows and Unix guarantees have
+  orphan is never adopted or killed. A different canonical birth (exactly what this platform's probe
+  emits) at the recorded PID proves the recorded process ended: its record is reported exited with
+  an unknown outcome and reserves nothing, unless native helpers are still pending or this owner
+  still holds the child; a stop that observes this between its reads sends no signal and records no
+  stop. An unreadable, malformed or missing birth proves nothing and stays unverified, as does a
+  receipt moved or copied from another profile location (a moved collector keeps blocking because
+  its helpers cannot be inspected). A Ghidra worker or server binding is settled by its bound
+  supervisor receipt only for the same tool, role, PID and root. Windows and Unix guarantees have
   separate acceptance evidence; an unsupported guarantee is a visible limitation.
 - After restart, reconcile records without automatically replaying scripts, publication or debuggee
   execution. External installations are never deleted. External running servers/processes are not

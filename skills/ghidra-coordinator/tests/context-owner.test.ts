@@ -11,6 +11,7 @@ import type {NativeInputs} from '../src/native-inputs.js';
 import {randomUUID} from 'node:crypto';
 import {digest} from '../src/model.js';
 import {processIdentity} from '../src/tool-runtime/identity.js';
+import {otherBirth} from './birth-fixture.js';
 
 test('native discard reconciliation requires a completed owned journal and the new checkout saved state',async t=>{
  const f=await createCliFixture(t,{applicationId:'insight-cli'}),scope={session:'s',target:'t'},root=join(f.root,'owned');await mkdir(join(root,'operations'),{recursive:true});
@@ -38,7 +39,7 @@ test('native discard reconciliation requires a completed owned journal and the n
 });
 
 test('inventory ignores a proven reused worker PID before resolving a removed target, retaining its journal',async t=>{
- const identity=await processIdentity(process.pid);if(!identity?.strong){t.skip('Requires strong OS process birth identity');return;}
+ const identity=(await processIdentity(process.pid))!,original=await otherBirth();
  const f=await createCliFixture(t,{applicationId:'insight-cli'}),directory=join(f.root,'workspace');
  const root=join(f.root,'previous-installation','missing-stage'),context='old-context',id=randomUUID();
  const receiptDirectory=join(directory,'ghidra-native/context',context);await mkdir(receiptDirectory,{recursive:true});
@@ -50,12 +51,12 @@ test('inventory ignores a proven reused worker PID before resolving a removed ta
  const processRoot=join(f.root,'runtime/runs',id);await mkdir(processRoot,{recursive:true});
  const record={schema:1,id,tool:'ghidra',role:'context',installation:binding.runtimeFingerprint,root:processRoot,
   profileBinding:digest(resolve(f.root)),state:'running',pid:process.pid,target:binding.target,session:binding.session,
-  identity:'different-original-worker-birth',strongIdentity:true,metadata:{contextRoot:root}};
+  identity:original,strongIdentity:true,metadata:{contextRoot:root}};
  const recordPath=join(f.root,'runtime/processes',id+'.json');
  const workspace={directory,target:()=>{throw Error('Removed target lookup');}} as unknown as Workspace;
  const backend=new GhidraContexts(workspace,{} as NativeInputs,{appArguments:{AppDataDirectory:f.root}} as CommandContext);
  for(const changed of [{target:'foreign'},{session:'foreign'},{role:'gui'},{installation:'foreign'},
-  {strongIdentity:false},{identity:identity.birth},{metadata:{contextRoot:directory}}]){
+  {identity:'malformed-birth'},{identity:identity.birth},{metadata:{contextRoot:directory}}]){
   await writeFile(recordPath,JSON.stringify({...record,...changed}));
   await assert.rejects((backend as any).inventory(),/Removed target lookup/);
  }

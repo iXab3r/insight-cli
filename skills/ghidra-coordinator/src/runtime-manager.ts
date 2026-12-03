@@ -20,25 +20,29 @@ const suffix=process.platform==='win32'?'.exe':'';
 export const runtimeWrite=atomicWrite;
 const live=(pid:unknown)=>{if(!Number.isSafeInteger(pid)||Number(pid)<1)return false;try{process.kill(Number(pid),0);return true;}catch(error){if((error as NodeJS.ErrnoException).code==='ESRCH')return false;throw error;}};
 /**
- * A binding bound to a supervisor receipt is settled by that receipt when it records the same PID and has provably
- * ended (including a proven PID reuse). Bindings without a receipt stay conservative.
+ * A Ghidra binding bound to a supervisor receipt is settled by that receipt when it is the same Ghidra role, PID and
+ * root and has provably ended (including a proven PID reuse). Bindings without a matching receipt stay conservative.
+ * Receipts live in the Factory control directory, which can differ from the scanned analysis directory.
  */
-async function supervisorEnded(directory:string,binding:Record<string,unknown>){
+async function supervisorEnded(control:string,binding:Record<string,unknown>,role:string,root:string,rootKey:'contextRoot'|'serverDirectory'){
  if(typeof binding.toolProcessId!=='string'||!/^[a-f0-9-]{36}$/.test(binding.toolProcessId))return false;
- try{const row=await processStatus(directory,binding.toolProcessId);return row.pid===binding.pid&&['exited','failed'].includes(row.state);}
- catch{return false;}
+ try{
+  const row=await processStatus(control,binding.toolProcessId),recorded=row.metadata?.[rootKey];
+  if(row.tool!=='ghidra'||row.role!==role||row.pid!==binding.pid||!['exited','failed'].includes(row.state)||typeof recorded!=='string')return false;
+  return await realpath(recorded)===await realpath(root);
+ }catch{return false;}
 }
 /** Passive, conservative inventory: an unproved PID blocks deletion; it never grants kill authority. */
-export async function runtimeProcesses(directory:string){
+export async function runtimeProcesses(directory:string,control=directory){
  const items:Record<string,unknown>[]=[];
  async function walk(path:string,depth=0):Promise<void>{if(depth>6)return;let entries;try{entries=await readdir(path,{withFileTypes:true});}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}
   for(const entry of entries){const at=join(path,entry.name);if(entry.isDirectory())await walk(at,depth+1);else if(entry.name==='process.json'){
    const p=object(JSON.parse(await readFile(at,'utf8')));let stopped=false;try{const s=object(JSON.parse(await readFile(join(path,'stopped.json'),'utf8')));stopped=s.pid===p.pid&&s.tokenSecret===p.tokenSecret;}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
-   if(!stopped&&live(p.pid)&&!await supervisorEnded(directory,p))items.push({kind:p.kind,pid:p.pid,sessionContext:p.context,...(typeof p.session==='string'?{session:p.session}:{}),target:p.target,mode:p.mode});
+   if(!stopped&&live(p.pid)&&!await supervisorEnded(control,p,p.mode==='gui'?'gui':String(p.kind),typeof p.root==='string'?p.root:path,'contextRoot'))items.push({kind:p.kind,pid:p.pid,sessionContext:p.context,...(typeof p.session==='string'?{session:p.session}:{}),target:p.target,mode:p.mode});
   }}
  }
  await walk(join(directory,'workspace','ghidra-native'));
- try{const s=object(JSON.parse(await readFile(join(directory,'workspace/server/local.json'),'utf8')));if(live(s.pid)&&!await supervisorEnded(directory,s))items.push({kind:'server',pid:s.pid});}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
+ try{const s=object(JSON.parse(await readFile(join(directory,'workspace/server/local.json'),'utf8')));if(live(s.pid)&&!await supervisorEnded(control,s,'server',join(directory,'workspace'),'serverDirectory'))items.push({kind:'server',pid:s.pid});}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
  return items;
 }
 export async function externalGhidra(path:string){

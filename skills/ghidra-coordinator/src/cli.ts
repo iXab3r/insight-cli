@@ -147,7 +147,7 @@ class Owner {
       await (await selected.backend()).quiesce?.();
       // A missing private-worker receipt does not prove an interrupted native helper stopped.
       const helpers=await migrationProcessBlockers(c.appArguments.AppDataDirectory);
-      const workers=(await runtimeProcesses(analysisDirectory(c))).filter(p=>p.kind!=='server');
+      const workers=(await runtimeProcesses(analysisDirectory(c),c.appArguments.AppDataDirectory)).filter(p=>p.kind!=='server');
       if(helpers.length||workers.length)fail('busy','Stop or reconcile retained Ghidra workers and native helpers before '+name+'; no takeover is performed.',{helpers,workers});
       return await action(await selected.backend());
     }

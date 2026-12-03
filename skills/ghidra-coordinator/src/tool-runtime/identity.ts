@@ -6,13 +6,23 @@ import {timed} from '../internal-timing.js';
 const exec=promisify(execFile);
 function unavailable(pid:number):ProcessIdentity|undefined {try{process.kill(pid,0);}catch(e){if((e as NodeJS.ErrnoException).code==='ESRCH')return;}return {birth:'unavailable',strong:false};}
 export interface ProcessIdentity {birth:string;strong:boolean;group?:number}
-/** The exact shape this platform's probe produces; placeholders and foreign or malformed values never match. */
-const birthShape:Partial<Record<NodeJS.Platform,RegExp>>={
- linux:/^[0-9a-f-]{36}:\d+$/,                                  // boot ID : start ticks
- darwin:/^[A-Z][a-z]{2} [A-Z][a-z]{2} [ \d]\d \d{2}:\d{2}:\d{2} \d{4}$/, // ps lstart, C locale, UTC
- win32:/^\d+$/,                                                 // UTC creation ticks
-};
-export function comparableBirth(birth:unknown):birth is string{const shape=birthShape[process.platform];return typeof birth==='string'&&shape!==undefined&&shape.test(birth);}
+const weekdays=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'],months=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+/** macOS `ps -o lstart` in the C locale and UTC, e.g. `Thu Dec  3 21:56:45 2026`, naming a real instant. */
+function canonicalDarwinBirth(birth:string){
+ const m=/^([A-Z][a-z]{2}) ([A-Z][a-z]{2}) ([ 1-3]\d) (\d{2}):(\d{2}):(\d{2}) (\d{4})$/.exec(birth);if(!m)return false;
+ const [,weekday,monthName,day,hours,minutes,seconds,year]=m as unknown as string[],month=months.indexOf(monthName!);if(month<0)return false;
+ const at=new Date(Date.UTC(Number(year),month,Number(day),Number(hours),Number(minutes),Number(seconds)));
+ return at.getUTCFullYear()===Number(year)&&at.getUTCMonth()===month&&at.getUTCDate()===Number(day)&&at.getUTCHours()===Number(hours)&&
+  at.getUTCMinutes()===Number(minutes)&&at.getUTCSeconds()===Number(seconds)&&weekdays[at.getUTCDay()]===weekday&&String(Number(day)).padStart(2,' ')===day;
+}
+/** Exactly what this platform's probe emits; placeholders and foreign, malformed or non-canonical values never compare. */
+export function comparableBirth(birth:unknown):birth is string{
+ if(typeof birth!=='string')return false;
+ if(process.platform==='linux')return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:(0|[1-9]\d*)$/.test(birth); // boot ID : start ticks
+ if(process.platform==='win32')return /^(0|[1-9]\d*)$/.test(birth); // UTC creation ticks
+ if(process.platform==='darwin')return canonicalDarwinBirth(birth);
+ return false;
+}
 /**
  * The process now at a recorded PID has a different start identity of the same comparable shape: the recorded
  * process ended and the PID was reused. This proves absence only; it never grants authority over the new holder.

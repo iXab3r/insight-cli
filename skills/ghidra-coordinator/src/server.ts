@@ -1,7 +1,7 @@
 import {ghidraBudget} from './budgets.js';
 import {CliError} from '@eyeauras/cli-factory';
 import {launchProcess,terminateProcess,processStatus,listProcesses} from './tool-runtime/supervisor.js';
-import {processIdentity} from './tool-runtime/identity.js';
+import {processIdentity,comparableBirth,birthChanged} from './tool-runtime/identity.js';
 import {runTool} from './tool-runtime/run.js';
 import type { CommandContext } from '@eyeauras/cli-factory';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
@@ -35,9 +35,9 @@ async function forgetAuthority(directory:string){await rm(join(directory,'server
 export async function retireReusedServer(directory:string,control:string,local:LocalServer){
   if(!local.pid||!local.toolProcessId)return false;
   const row=await processStatus(control,local.toolProcessId);
-  if(row.phase!=='pid_identity_changed'||row.tool!=='ghidra'||row.role!=='server'||row.pid!==local.pid||!row.strongIdentity||typeof row.identity!=='string'||typeof row.metadata?.serverDirectory!=='string'||await realpath(row.metadata.serverDirectory)!==await realpath(directory))return false;
+  if(row.phase!=='pid_identity_changed'||row.tool!=='ghidra'||row.role!=='server'||row.pid!==local.pid||!comparableBirth(row.identity)||typeof row.metadata?.serverDirectory!=='string'||await realpath(row.metadata.serverDirectory)!==await realpath(directory))return false;
   const observed=await processIdentity(local.pid);
-  if(!observed?.strong||observed.birth===row.identity)return false;
+  if(!observed||!birthChanged(row.identity,observed))return false;
   await durable(join(directory,'server','retired-local-'+randomUUID()+'.json'),{schema:1,reason:'Original server birth is no longer alive; reused PID was not signaled.',local:{...local},process:row,observedBirth:observed.birth});
   local.phase='stopped';delete local.pid;delete local.toolProcessId;
   await durable(join(directory,'server','local.json'),local);await forgetAuthority(directory);return true;
