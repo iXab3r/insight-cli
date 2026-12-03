@@ -36,7 +36,7 @@ export class HttpBridge {
     // Import includes synchronous auto-analysis. Keep discovery/ordinary requests short,
     // while allowing a real executable to finish its first analysis without losing the reply.
     // The headless bridge saves inside open_program (Ghidra's open-time rewrite), so it shares the save budget.
-    const saving=path==='/save_program'||path==='/export_program'||path==='/open_program';
+    const saving=path==='/save_program'||path==='/export_program'||path==='/open_program'||path==='/insight/open';
     const timeoutMilliseconds=this.timeoutMilliseconds??(saving?this.saveTimeoutMilliseconds:path==='/import_file'?600000:30000);
     const signal=this.signal?AbortSignal.any([this.signal,AbortSignal.timeout(timeoutMilliseconds)]):AbortSignal.timeout(timeoutMilliseconds);
     const transportFailure=(error:unknown,phase:TransportPhase)=>{
@@ -105,6 +105,12 @@ export class HttpBridge {
     if(!source.includes(declaration))fail('configuration','Installed package omitted a native helper source.');
     return this.call('/run_script_inline',{program,code:source.replace(declaration,'class '+base+'_'+randomUUID().replaceAll('-','')+' '),...(args===undefined?{}:{args})});
   }
+  /** One request to the worker's own listener; undefined when it said, before doing anything, that it cannot serve it. */
+  async ownedRequest(path:string,body:Record<string,unknown>):Promise<unknown>{
+    if(!this.owned)return undefined;
+    const result=await this.request(path,'POST',{},body,this.owned.port);
+    return result===notExecuted?undefined:result;
+  }
   async call(path: string, params: Record<string, unknown> = {}): Promise<unknown> {
     const tool=await this.descriptor(path);
     const query: Record<string, unknown> = {}, body: Record<string, unknown> = {};
@@ -115,6 +121,16 @@ export class HttpBridge {
     }
     return this.request(path, tool.method, query, body);
   }
+}
+
+/**
+ * Open the working program of a worker's project. A leased worker opens it and writes nothing; the bridge's own open
+ * also clears the analysis prompt and saves, so that Ghidra would report an untouched checkout as modified. A worker
+ * without that listener (GUI, unleased or of an earlier build) uses the bridge's open as before.
+ */
+export async function openWorkerProgram(http:Pick<HttpBridge,'call'>&Partial<Pick<HttpBridge,'owned'|'ownedRequest'>>,path:string):Promise<unknown>{
+  const opened=http.owned&&http.ownedRequest?await http.ownedRequest('/insight/open',{path}):undefined;
+  return opened===undefined?http.call('/open_program',{path}):opened;
 }
 
 export function decodeMcp(result: unknown): unknown {

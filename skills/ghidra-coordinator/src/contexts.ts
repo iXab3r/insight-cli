@@ -24,7 +24,7 @@ import { Workspace, type ResearchTarget, type Scope, type GhidraContext, type Sc
 import { type Artifact } from './artifacts.js';
 import { object, fail, text, version, stable, digest } from './model.js';
 import {failUnresolved} from './unresolved-guidance.js';
-import { oversizedReplies, HttpBridge } from './transport.js';
+import { oversizedReplies, openWorkerProgram, HttpBridge } from './transport.js';
 import {scriptInventory,scriptPath} from './scripts.js';
 import {logicalPrograms} from './cross-results.js';
 import {uiResult} from './ui-results.js';
@@ -514,7 +514,7 @@ export class GhidraContexts {
     try {
       await record.http.call('/server/connect');
       await record.http.call('/open_project',{path:binding.origin+'/'+binding.repository});
-      const opened=object(await record.http.call('/open_program',{path:record.binding.program}));
+      const opened=object(await openWorkerProgram(record.http,record.binding.program));
       if(opened.read_only!==true||opened.path!==record.binding.program)fail('authorization','Shared baseline must open through verified read-only authority.');
       await this.verified(record.binding,target);return record;
     } catch(error){await this.stopRecord(record,false);throw error;}
@@ -611,7 +611,7 @@ export class GhidraContexts {
       record=await this.launch(root,target,'context',checkout.path,'headless',context.id);
       const project=object(await record.http.call('/open_project',{path:join(root,'view.gpr')}));
       if(project.success===false)fail('launch','Native working project could not be reopened.');
-      const opened=object(await record.http.call('/open_program',{path:record.binding.program}));
+      const opened=object(await openWorkerProgram(record.http,record.binding.program));
       if(opened.path!==record.binding.program||opened.read_only===true)fail('binding','Native checkout did not open its saved writable program.');
       await this.verified(record.binding,target);
       record.binding.baseRevision=context.baseRevision??this.workspace.model(context.target).sharedRevision;
@@ -1890,12 +1890,12 @@ public class ${name} extends GhidraScript {
       if(await this.holdLease(binding)!=='held')fail('busy','Parked context worker is retiring.');
       const project=object(await record.http.call('/open_project',{path:join(binding.root,'view.gpr')}));
       if(project.success===false)fail('launch','Native working project could not be reopened.');
-      const opened=object(await record.http.call('/open_program',{path:binding.program}));
+      // The worker's own listener serves again from here: the reopening itself goes through it.
+      if(!['held','idle'].includes((await this.lease(binding,'unpark')).state))fail('binding','Resumed worker did not admit helper scripts again.');
+      const opened=object(await openWorkerProgram(record.http,binding.program));
       if(opened.path!==binding.program||opened.read_only===true)fail('binding','Native checkout did not reopen its saved writable program.');
       binding.baseRevision=context.baseRevision;binding.viewEpoch=context.viewEpoch??0;
       await durable(join(binding.root,'process.json'),binding);await durable(join(this.directory(),'context',context.id,'current.json'),binding);
-      // Helper scripts are admitted again; a worker that cannot confirm it is stopped by the handler below.
-      if(!['held','idle'].includes((await this.lease(binding,'unpark')).state))fail('binding','Resumed worker did not admit helper scripts again.');
       await rm(join(binding.root,'parked.json'),{force:true});
       const live=await this.verified(binding,target);
       await recordLifecycle(this.workspace,context.id,{at:new Date().toISOString(),event:'restore',reason:'saved_snapshot',pid:binding.pid});

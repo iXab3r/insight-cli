@@ -72,6 +72,40 @@ final class InsightOwnedScripts {
     synchronized boolean truncated(){return truncated;}
   }
 
+  /**
+   * Opens the working program of this worker's project and nothing else. The bridge's own open also clears the
+   * "ask to analyze" prompt and saves, which makes Ghidra report an untouched checkout as modified; a private
+   * headless checkout has no prompt to suppress.
+   */
+  static void open(HttpExchange exchange,byte[] expected)throws java.io.IOException{
+    try{
+      String authorization=exchange.getRequestHeaders().getFirst("Authorization");
+      if(!"POST".equals(exchange.getRequestMethod())||authorization==null||!MessageDigest.isEqual(expected,authorization.getBytes(StandardCharsets.UTF_8))){
+        exchange.sendResponseHeaders(401,-1);return;
+      }
+      String refusal=InsightWorkerLease.admitScript();if(refusal!=null){reply(exchange,409,refused(refusal));return;}
+      try{
+        String path;
+        try{path=JsonParser.parseString(new String(exchange.getRequestBody().readNBytes(8192),StandardCharsets.UTF_8)).getAsJsonObject().get("path").getAsString();}
+        catch(RuntimeException malformed){exchange.sendResponseHeaders(400,-1);return;}
+        EXECUTION.lock();
+        try{
+          ProgramProvider provider=programs();
+          if(!(provider instanceof com.xebyte.core.ProjectProgramProvider project)||project.getProject()==null){reply(exchange,409,refused("provider"));return;}
+          ghidra.framework.model.DomainFile file=project.getProject().getProjectData().getFile(path);
+          if(file==null){reply(exchange,409,refused("program"));return;}
+          Map<String,Object> result=new LinkedHashMap<>();
+          try{
+            Program program=project.openDomainFile(file);
+            result.put("success",true);result.put("path",program.getDomainFile().getPathname());result.put("name",program.getName());
+            result.put("read_only",!program.getDomainFile().canSave()||!program.isChangeable());
+          }catch(Exception failure){result.put("success",false);result.put("error",describe(failure));}
+          reply(exchange,200,result);
+        }catch(Exception unavailable){reply(exchange,409,refused("unavailable"));}
+        finally{EXECUTION.unlock();}
+      }finally{InsightWorkerLease.finishScript();}
+    }finally{exchange.close();}
+  }
   static void handle(HttpExchange exchange,byte[] expected)throws java.io.IOException{
     try{
       String authorization=exchange.getRequestHeaders().getFirst("Authorization");

@@ -246,7 +246,7 @@ test('a parked worker reopens its project at the new base and serves again',asyn
     const reply:Record<string,unknown>=path==='/mcp/schema'?{tools:[['/open_project',['path']],['/open_program',['path']],['/get_program_options',['program','group']],['/get_metadata',['program']]]
         .map(([p,params])=>({path:p,method:'GET',params:(params as string[]).map(name=>({name,source:'query'}))}))}:
       path==='/mcp/instance_info'?{pid:process.pid,tcp_port:port,project_path:join(f.checkout.root,'view')}:
-      path==='/open_program'?{path:binding.program,read_only:false}:
+      path==='/open_program'||path==='/insight/open'?{success:true,path:binding.program,read_only:false}:
       path==='/get_program_options'?{options:[{name:'Executable SHA256',value:target.binarySha256}]}:{success:true};
     return Response.json(reply);
   });
@@ -254,7 +254,8 @@ test('a parked worker reopens its project at the new base and serves again',asyn
   (backend as unknown as {running:Map<string,unknown>}).running.set(binding.root,{binding,http:{call:async()=>{throw Error('cancelled command bridge');}}});
   // Reopening saves, so the resuming command holds the worker first (a replayed request has no earlier hold).
   await withWorkerLeases(()=>backend.resumeParked(f.scope));
-  assert.deepEqual(paths.filter(p=>p.startsWith('/open')),['/open_project','/open_program']);
+  // The leased worker reopens its program through its own listener, which writes nothing.
+  assert.deepEqual(paths.filter(p=>p.startsWith('/open')||p==='/insight/open'),['/open_project','/insight/open']);
   assert.equal(leases[0],'acquire');assert.ok(paths.indexOf('/insight/lease')<paths.indexOf('/open_project'));
   // A hold kept from before the native operation may have expired in the worker: it is reaffirmed there, not trusted.
   await writeFile(join(f.checkout.root,'parked.json'),JSON.stringify({schema:2,closed:true,pid:process.pid,tokenSecret:binding.tokenSecret,at:new Date().toISOString()}));

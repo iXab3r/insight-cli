@@ -101,6 +101,7 @@ final class InsightWorkerLease {
     // Owned helper scripts run on this listener too. At most MAX_SCRIPTS requests hold a thread, so a heartbeat
     // always finds one; lease decisions stay serialized under LOCK.
     server.createContext("/insight/script",exchange->InsightOwnedScripts.handle(exchange,expected));
+    server.createContext("/insight/open",exchange->InsightOwnedScripts.open(exchange,expected));
     server.setExecutor(Executors.newFixedThreadPool(MAX_SCRIPTS+4,r->{Thread t=new Thread(r,"insight-worker-lease");t.setDaemon(true);return t;}));
     server.start();
     Thread watchdog=new Thread(()->{
