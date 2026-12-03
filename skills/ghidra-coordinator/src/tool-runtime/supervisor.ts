@@ -24,6 +24,10 @@ const owned=new Map<string,Owned>();
 const ownedKey=(directory:string,id:string)=>resolve(directory)+'\0'+id;
 export interface TrackedChild extends ChildProcess {toolProcessId:string;toolClosed:Promise<void>}
 export type OwnershipVerifier=(record:ProcessRecord)=>Promise<boolean|undefined>;
+/** This owner launched the record's process and still holds it alive, whatever the record now says. */
+export function heldByThisOwner(directory:string,id:string){
+ const current=owned.get(ownedKey(directory,id));return Boolean(current&&current.child.exitCode===null&&current.child.signalCode===null);
+}
 /** Receipts report pending lifetime only; they never authorize a signal to another PID. */
 async function nativeChildren(record:ProcessRecord){
  if(record.metadata?.nativeChildDeadlines!==true)return [];

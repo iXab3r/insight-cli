@@ -56,13 +56,17 @@ export async function assertUnused(directory:string,tool:string){
  let names:string[];const root=join(directory,'runtime/processes');try{names=await readdir(root);}catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')return;throw e;}
  for(const name of names){if(!/^[a-f0-9-]{36}\.json$/.test(name))continue;
   const retained=await readJson<{tool:string}>(join(root,name));if(!retained||retained.tool!==tool)continue;
-  const {processStatus}=await import('./supervisor.js'),record=await processStatus(directory,name.slice(0,-5));
+  const {processStatus,heldByThisOwner}=await import('./supervisor.js'),record=await processStatus(directory,name.slice(0,-5));
   if(['exited','failed'].includes(record.state))continue;
   if(record.phase==='native_children_pending'||record.phase==='native_children_unverified')fail('busy','Tool has an active or unverified native helper; inspect its retained records before changing installations.');
   if(!record.pid){
    if(record.gated&&record.ownerPid)try{process.kill(record.ownerPid,0);}catch(e){if((e as NodeJS.ErrnoException).code==='ESRCH')continue;throw e;}
    fail('busy','Tool has an unresolved process launch; inspect its process record.');
   }
+  // A different readable birth at the recorded PID proves the recorded process ended and the PID was reused,
+  // as for native helper receipts. That frees the installation; the record stays unverified and grants no signal.
+  // A process this owner still holds keeps blocking even when its record disagrees.
+  if(!heldByThisOwner(directory,record.id)){const {processIdentity,birthChanged}=await import('./identity.js');if(birthChanged(record.identity,await processIdentity(record.pid)))continue;}
   try{process.kill(record.pid,0);fail('busy','Tool has an active or unverified process; stop it before changing installations.');}
   catch(e){if((e as NodeJS.ErrnoException).code!=='ESRCH')throw e;}
  }

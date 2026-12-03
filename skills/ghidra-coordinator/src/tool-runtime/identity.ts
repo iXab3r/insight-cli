@@ -6,6 +6,15 @@ import {timed} from '../internal-timing.js';
 const exec=promisify(execFile);
 function unavailable(pid:number):ProcessIdentity|undefined {try{process.kill(pid,0);}catch(e){if((e as NodeJS.ErrnoException).code==='ESRCH')return;}return {birth:'unavailable',strong:false};}
 export interface ProcessIdentity {birth:string;strong:boolean;group?:number}
+/** A start identity that was actually read, as opposed to a placeholder for an unreadable one. */
+export function readableBirth(birth:unknown):birth is string{return typeof birth==='string'&&birth!==''&&birth!=='unavailable'&&birth!=='unverified';}
+/**
+ * The process now at a recorded PID has a different readable start identity: the recorded process ended and the
+ * PID was reused. This proves absence only; it never grants authority over the process now holding the PID.
+ */
+export function birthChanged(recorded:unknown,current:ProcessIdentity|undefined):boolean{
+ return readableBirth(recorded)&&current!==undefined&&readableBirth(current.birth)&&current.birth!==recorded;
+}
 export async function processIdentity(pid:number):Promise<ProcessIdentity|undefined>{
  return timed('tool.identity',process.platform,()=>probeIdentity(pid));
 }

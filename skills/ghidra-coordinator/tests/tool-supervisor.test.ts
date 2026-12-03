@@ -73,3 +73,22 @@ test('terminal receipts retain their outcome through a proven profile alias, ign
  assert.equal((await processStatus(other,id)).state,'unverified');await assert.rejects(assertUnused(other,'fixture'),/active or unverified/);
  for(const malformed of [null,undefined,42]){await atomicWrite(join(profile,'runtime/processes',id+'.json'),{...row,root:malformed});assert.equal((await processStatus(profile,id)).state,'unverified');}
 });
+
+test('a record whose PID now belongs to another process frees the installation without authorizing a signal',async t=>{
+ const {randomUUID}=await import('node:crypto'),{digest}=await import('../src/model.js'),{resolve}=await import('node:path');
+ const root=await fixture(t),id=randomUUID(),path=join(root,'runtime/processes',id+'.json');
+ // The PID is alive (this test process) but its readable birth differs from the recorded one: the recorded process ended.
+ const row={schema:1,id,tool:'fixture',role:'context',installation:'fixture',state:'running',executable:process.execPath,root:join(root,'runtime/runs',id),
+  profileBinding:digest(resolve(root)),pid:process.pid,ownerPid:2147483646,identity:'Thu Jan  1 00:00:00 1970',strongIdentity:true,gated:false,createdAt:'fixture'};
+ await atomicWrite(path,row);
+ const status=await processStatus(root,id);assert.equal(status.state,'unverified');assert.equal(status.phase,'pid_identity_changed');
+ await assertUnused(root,'fixture');
+ await assert.rejects(terminateProcess(root,id,true),/unverified/);process.kill(process.pid,0);
+ // Placeholders for an unreadable birth prove nothing; neither does a record without a birth.
+ for(const identity of ['unavailable','unverified',undefined]){
+  await atomicWrite(path,{...row,identity});await assert.rejects(assertUnused(root,'fixture'),/active or unverified/);
+ }
+ // The same proof frees a record copied from another profile location, which stays unverified.
+ const other=join(root,'other');await atomicWrite(join(other,'runtime/processes',id+'.json'),row);
+ assert.equal((await processStatus(other,id)).state,'unverified');await assertUnused(other,'fixture');
+});
