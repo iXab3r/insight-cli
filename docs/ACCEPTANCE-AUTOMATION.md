@@ -116,7 +116,6 @@ and CI refusal), so read them before running.
 
 - `scripts/acceptance-initial-import.mjs` — crashes a real first import at successive phases
   through the installed CLI and checks snapshot reuse, one canonical version and no second create.
-- `scripts/acceptance-re-skill.mjs` — prepares and then checks a live RE-skill agent run on 7zr.exe.
 - `scripts/benchmark-cli-before-after.mjs` — counterbalanced comparison of two packages using
   `scripts/benchmark-cli-overhead.mjs` (one-shot versus persistent transport).
 
