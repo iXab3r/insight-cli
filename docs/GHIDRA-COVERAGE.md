@@ -1,23 +1,16 @@
 # Pinned Ghidra functionality coverage
 
-This ledger accounts for the pinned functionality and its current command/equivalence mapping.
-The owner selected the complete catalog, with equivalent logical operations allowed.
-`scripts/audit-coverage.mjs` checks that all 210 mappings resolve to the actual command tree and
-that the eight bridge controls remain accounted for. This structural check is separate from
-behavioral acceptance: exact-revision native/installed evidence is required before final delivery.
-No generic raw-MCP passthrough satisfies this ledger.
+This ledger maps every operation of the pinned GhidraMCP catalog to its `insight-cli` command or
+logical equivalent. `scripts/audit-coverage.mjs` (part of `npm test`) parses the tables below and
+checks that all 210 mappings resolve to the actual command tree and that the eight bridge controls
+remain accounted for. Keep the table format intact when editing. This structural check is separate
+from behavioral acceptance, and no generic raw-MCP passthrough satisfies this ledger.
 
-See [native SDK → MCP → facade gaps](gaps_api_ghidra.md) for the per-operation native API mapping
-and **G01–G07 P0/P1 closure**. The upstream `/find_dead_code` and `/detect_crypto_constants` stubs now
-have bounded native facade replacements; nested placeholders fail. Audited memory/prototype input
-variants and stronger semantic/result contracts are implemented. [Current closure evidence](verification/api-gaps.json)
-identifies the newer implementation and affected native/installed regressions. The historical 210/8/215 count
-does not imply complete SDK breadth or an exhaustive parameter matrix. The current 271-leaf tree
-adds [selected native P2 workflows](verification/api-gaps-p2.json), including genuine VT/FID/BSim,
-DB differences, byte/assembly/context editing, formats, GDT, namespaces, typed IR and live/trace
-operations. P3 adds managed ready-built SDK modules, native capability inventories, owned GUI
-plugin enablement and opt-in per-context synchronization; [its evidence](verification/api-gaps-p3.json)
-is separate from the historical reports. Those extensions do not change the 210 pinned operation mappings or eight controls.
+The command tree also has surfaces beyond the 210 pinned operations: bounded native replacements
+for the upstream `/find_dead_code` and `/detect_crypto_constants` stubs, VT/FID/BSim, DB differences,
+byte/assembly/context editing, formats, GDT, namespaces, typed IR, live/trace operations, managed SDK
+modules, native capability inventories, owned GUI plugin enablement and per-context synchronization.
+They do not change the 210 mappings or the eight controls.
 
 ## Facade-owned byte reference candidates
 
@@ -25,20 +18,7 @@ is separate from the historical reports. Those extensions do not change the 210 
 210 operation mappings. Its V1 contract is exact-target x86-64 E8 rel32, RIP LEA/GPR MOV and
 FF /2 pointer-slot candidates with native decode, explicit widths/boundary evidence, bounded
 coverage and stateless continuation. It does not broaden stored-xref or control-flow claims.
-See [candidate semantics](../skills/ghidra-coordinator/references/sparse-navigation.md) and
-[disposable evidence](verification/code-references.json).
-
-## Completed combined evidence
-
-The [current full acceptance report](verification/full-facade-current.json) binds 33 passing native
-groups, 118 offline tests, installed CLI/IPC/keyring and nine actual owner SIGKILL phases to one
-unchanged build/artifact. It repeats M0–M5 and selected P0–P3; the current audit resolves all 210
-rows and eight controls against the 271-leaf command tree. [Reproduce the gate](FINAL-ACCEPTANCE.md).
-
-The [original full report](verification/full-facade.json) and its
-[machine-readable operation joins](verification/coverage-evidence.json) retain the original
-implementation identity. Current evidence does not widen automatic merge semantics or claim an
-exhaustive matrix of every input combination.
+See [candidate semantics](../skills/ghidra-coordinator/references/sparse-navigation.md).
 
 ## Source baseline
 
@@ -436,7 +416,6 @@ instances; debugger acceptance uses a supported macOS native fixture; archive ex
 configured matching external service. Unit/contract fixtures establish adapter behavior, not the
 production behavior of an independently deployed archive service.
 
-The final coverage report must reference exact source/artifact versions, tested modes and fixture
-classes, and retain unimplemented entries as open. The [plan](PLAN.md) requires combined acceptance
-after all categories are present. Counts/annotations by themselves do not establish correctness,
+A coverage claim must name exact source/artifact versions, tested modes and fixture classes, and
+retain unimplemented entries as open. Counts/annotations by themselves do not establish correctness,
 capacity, isolation or automatic merge semantics.

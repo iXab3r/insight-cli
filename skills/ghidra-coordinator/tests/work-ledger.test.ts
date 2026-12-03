@@ -14,11 +14,11 @@ import {functionIdentity,parseLease,type Attachment} from '../src/work/model.js'
 
 async function fixture(t:TestContext,count=20) {
   const root=await mkdtemp(join(tmpdir(),'insight-m0-'));
-  const input=join(root,'fixture.bin');await writeFile(input,'Synthetic offline M0 input; no game or native execution.');
+  const input=join(root,'fixture.bin');await writeFile(input,'Synthetic offline work input; no game or native execution.');
   const workspace=new Workspace(join(root,'workspace'),'default'),store=new WorkStore(workspace),target=await workspace.importTarget(input);
   const attachment:Attachment={...target.input,name:'fixture.bin'};let serial=0,closed=false;
   const mutate=<T>(action:()=>T)=>store.mutate('fixture',{serial:++serial},'fixture-'+serial,action);
-  mutate(()=>store.create('demo',target.id,'M0 fixture'));
+  mutate(()=>store.create('demo',target.id,'Work fixture'));
   mutate(()=>store.importInventory('demo',{schema:1,kind:'function-definitions',binarySha256:target.binarySha256,
     functions:Array.from({length:count},(_,i)=>({rva:0x1000+i*16,name:'f_'+i,resources:[]}))},attachment));
   const close=()=>{if(!closed){closed=true;store.close();workspace.close();}};
@@ -171,7 +171,7 @@ test('work next skips hubs, walks past a busy frontier, excludes self-review and
   assert.throws(()=>m(()=>s.plan('demo',latest,1,'reconstruct',[hub])),/10000/);
 });
 
-test('M0.2: unknowns go to review, not back to reconstruction; approval keeps them partial',async t=>{
+test('unknowns go to review, not back to reconstruction; approval keeps them partial',async t=>{
   const f=await fixture(t,4),s=f.store,m=f.mutate;
   const honest={...passport,unknowns:['Out-slot semantics unresolved']};
   const a=m(()=>s.next('demo','a',2,'reconstruct',600));assert.deepEqual(a.task.functions,[f.id(0),f.id(1)]);

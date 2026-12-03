@@ -5,12 +5,12 @@ import {writeFile,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createInsightCli} from '../src/cli.js';
 
-test('M0 commands share CLI/RPC state and restore requires the new project epoch',async t=>{
+test('work commands share CLI/RPC state and restore requires the new project epoch',async t=>{
   const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']},{name:'restored',permissions:['ReadOnly','Update']},{name:'second',permissions:['ReadOnly','Update']},{name:'reader'}]});
   const app=f.createApplication(runtime=>createInsightCli({runtime,backend:()=>{throw Error('No native tools');}}));
   const input=join(f.root,'input.bin');await writeFile(input,'Offline fixture');
   const target=await f.json(app,['targets','add',input]) as any;
-  await f.json(app,['work','create','--project','demo','--target',target.target,'--name','M0','--request-id','create']);
+  await f.json(app,['work','create','--project','demo','--target',target.target,'--name','Demo','--request-id','create']);
   const path=join(f.root,'inventory.json');await writeFile(path,JSON.stringify({schema:1,kind:'function-definitions',binarySha256:target.binarySha256,functions:[{rva:'0x1000',name:'one'},{rva:'0x1010',name:'two'}]}));
   await f.json(app,['work','import','--project','demo','--file',path,'--request-id','import']);
   const brief=await f.json(app,['work','brief','--project','demo']) as any;
@@ -66,7 +66,7 @@ test('a failed fresh-destination historical restore ID remains inspectable throu
   const app=f.createApplication(runtime=>createInsightCli({runtime,backend:()=>{throw Error('No native tools');}}));
   const input=join(f.root,'input.bin');await writeFile(input,'Offline collision fixture');
   const target=await f.json(app,['targets','add',input]) as any;
-  await f.json(app,['work','create','--project','demo','--target',target.target,'--name','M0','--request-id','create']);
+  await f.json(app,['work','create','--project','demo','--target',target.target,'--name','Demo','--request-id','create']);
   let backup=join(f.root,'backup-0');await f.json(app,['work','backup','--output',backup]);
   const rejected=await f.run(app,['work','restore','--profile','restored','--directory',backup,'--request-id','create','--json']);
   assert.notEqual(rejected.exitCode,0);assert.match(rejected.stderr,/collid/i);

@@ -107,7 +107,7 @@ test('partial contract remains partial after matching corpora; foreign hash and 
   m(()=>s.compare('demo',f.id(0),f.attachment.sha256,a,negative,[],f.layout));assert.equal(s.snapshot('demo').counts.mismatch,1);
   m(()=>s.compare('demo',f.id(0),f.attachment.sha256,a,b,[],f.layout));assert.equal(s.snapshot('demo').counts.partial,1);
   const revision=s.snapshot('demo').project.revision;
-  // M0.2: a partial package with current source is reviewable; it does not return to reconstruction.
+  // A partial package with current source is reviewable; it does not return to reconstruction.
   assert.throws(()=>m(()=>s.plan('demo',revision,1,'reconstruct')),/No unreserved/);
   const review=m(()=>s.plan('demo',revision,1,'review')).task;assert.deepEqual(review.functions,[f.id(0)]);
   const planned=s.snapshot('demo').project.revision;m(()=>s.cancel(review.id,planned,'fixture'));

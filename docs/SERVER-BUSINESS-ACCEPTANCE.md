@@ -51,29 +51,13 @@ the transfer route would not prove that capability. Safe refusal alone cannot pa
 settlement. Failures in the new expectations remain failures, with their observed
 values and complete command transcripts retained.
 
-## Observed gaps in installed 0.5.9
+## Known gaps
 
-The complete development attempt on the same installed artifact exposed these gaps.
-The corrected full run and diagnostic selections retain their own actual outcomes and
-failure phases; an earlier observation cannot replace an assertion they did not reach.
-
-| Scenario | Expected result | Observed result |
-| --- | --- | --- |
-| GS-11 | Independently choosing the same name completes without a false disagreement. | A publishes `agreed`; B's Update returns `coordinator.unknown`. Native stderr records `java.io.IOException: Concurrent database modification error (4)`. B's ordinary close is blocked; the project and unresolved journal remain retained. B's final saved contents were not established by this case. |
-| GS-13 | The agent can inspect the affected function and original/private/shared names. | Status supplies only the native `listing` conflict message, without the address or three alternatives. Preservation passed before this assertion failed. |
-| GS-15, GS-18 | Contradictory structure definitions require a decision and inspectable alternatives before the chosen result is delivered. | Both Updates report success without a conflict. Supplemental GS-15 reads find the incoming `float` definition in the private copy. Settlement in GS-15 and the three-way detail assertion in GS-18 are not reached. |
-
-A separate minimal disposable control for GS-15 reads both definitions before receiving:
-`Record0.count` is `float`/4 bytes in A and `double`/8 bytes in B. After A publishes,
-B still reads `double` immediately before Update. Update returns `updated`, no conflicts,
-and `preservedLocalChanges: 1`; B then reads `float`/4 bytes. A public enumeration finds
-only that `Record0` definition. History gains no additional publication, and all control
-workers close successfully. These supplementary receipts are separate from the 32 case
-outcomes. Backup recovery and attribution to Ghidra or the adapter remain unverified.
-The passing GS-05/06 checks concern function return types, a different case.
-The inspection scripts contain no explicit data edits but still append ordinary CLI
-mutation bookkeeping. Their receipts are post-failure observations; they are not
-untouched forensic snapshots.
+Earlier runs failed GS-11 (independently choosing the same name led to an unknown Update
+outcome), GS-13 (status lacked the address and the three alternatives of a listing conflict) and
+GS-15/GS-18 (contradictory structure definitions were received without a conflict). Rerun these
+scenarios on the current build before relying on the behavior; see also the
+[open native gaps](BUSINESS-ACCEPTANCE.md#open-native-gaps).
 
 ## Fixture and evidence boundary
 
@@ -92,7 +76,7 @@ custom product entrypoints, direct MCP requests or replacement merge implementat
 These constructed Program fixtures isolate collaboration over Ghidra's data model.
 They do not satisfy the original catalogue's compiled-EXE research corpus, target-version
 comparison or performance acceptance. Those BS scenarios retain their own prerequisites
-and require a separate native rerun before their historical results can be renewed.
+and need their own native run.
 
 The actual installed package must match every payload file in the supplied archive
 before and after the run. The runner records hashes for the business sources, verifies
@@ -121,37 +105,15 @@ machines/workspaces, exclusive memory-layout or language changes, native in-plac
 conflict choice/resume, or abrupt process failure inside check-in. Repository account
 administration and destructive history management are not comprehensively exercised.
 Program user-data, external files and tool preferences are not claimed as shared program
-findings. The recorded red cases and these boundaries prevent a full-parity claim.
+findings. These boundaries prevent a full-parity claim.
 
 `ec2-native` and existing product profiles are excluded. Explicit fixture authorization
 and paths are required; no fallback to an ordinary user profile is allowed.
 
 ## Run
 
-Development attempts are retained separately. A four-case selection passed before
-the suite was expanded. The first full attempt was stopped after GS-05 incorrectly
-expected a prototype edit to rename its function: its actual result was
-`float baseline_0(void)`, so this was not float loss. GS-05/06 now use the existing
-function names and still compare exact numeric signatures after Update and published
-readback. That stopped attempt has no final TRX and is not complete acceptance.
-A subsequent complete shared-profile attempt executed all 32 cases: 19 passed and 13
-failed, with no skips. Four failed cases exposed the product behavior described above;
-GS-23/25/26 stopped during unnecessary memory-layout setup, and GS-27–GS-32 were blocked
-by the capacity occupied by earlier frozen copies. Its original report, TRX, unchanged
-source/payload checks and independent process-exit verification remain retained. That
-attempt is development evidence, not acceptance of the corrected fixtures or isolation.
-A later isolated attempt was stopped with 17 recorded outcomes (14 passed, 3 failed)
-and GS-18 in progress, before reaching invalid checkout comparisons in GS-29/30.
-Session status uses numeric IDs while repository listings use decimal strings: the
-old release predicate could pass even with a checkout still listed. The corrected
-predicate normalizes that boundary and proves initial presence before testing release;
-negative controls reject a still-listed checkout. That stopped attempt has no final
-TRX. Its frozen source copies, unchanged installed payload and independent process-exit
-verification remain retained. Its GS-13 failed during CLI-host startup, before any
-conflict assertion; it is not another observation of missing conflict details.
-The corrected candidate must run from new fixtures; successful prefix results cannot
-substitute for its complete run. Windows runs use short owned paths; longer-prefix
-bootstrap pilots failed in Java keytool's `NUL` handling before program import.
+Windows runs use short owned paths; longer prefixes break Java keytool's `NUL` handling
+before program import.
 
 Initialize the pinned dependency and SDK prerequisites as described in
 [Automation setup](ACCEPTANCE-AUTOMATION.md). Set these environment variables:

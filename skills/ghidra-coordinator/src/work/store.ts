@@ -99,7 +99,7 @@ export class WorkStore {
           if(this.retainGraphResources(project,JSON.parse(String(row.data))))affected.add(project);
         }
         for(const id of affected){
-          const project=this.project(id),reason='M0 migrated direct graph reservations; legacy scopes require replanning.';
+          const project=this.project(id),reason='Migration added direct graph reservations; legacy scopes require replanning.';
           const cancelledTasks=this.invalidateTasks(project,reason).length;
           this.invalidatePackages(project,reason);
           this.event(project,'resources.migrated',{reason,cancelledTasks});
@@ -263,7 +263,7 @@ export class WorkStore {
         .all(project.id,functionId,integer(after,0,Number.MAX_SAFE_INTEGER),integer(limit,1,1000)+1);
       return {project:project.id,function:functionId,items:rows.slice(0,limit).map(row=>({version:Number(row.version),data:JSON.parse(String(row.data)) as WorkFunction,
         reason:String(row.reason),at:Number(row.at),request:row.request===null?null:String(row.request)})),
-        nextAfterVersion:rows.length>limit?Number(rows[limit-1]!.version):null,historyScope:'Retained M0 versions; earlier package history is available only where legacy events captured it.'};
+        nextAfterVersion:rows.length>limit?Number(rows[limit-1]!.version):null,historyScope:'Retained ledger versions; earlier package history is available only where legacy events captured it.'};
     });
   }
   /** Explicitly withdraw a current approval without inventing a definition/source change. */
@@ -696,7 +696,7 @@ export class WorkStore {
     const fd=openSync(path,'wx',0o600),hash=createHash('sha256');let records=0,bytes=0;
     const line=(value:unknown)=>{
       const data=Buffer.from(stable(value)+'\n');
-      if(data.length>16*1024*1024||bytes+data.length>2*1024*1024*1024)fail('limit','Work backup metadata exceeds the M0 record/total budget.');
+      if(data.length>16*1024*1024||bytes+data.length>2*1024*1024*1024)fail('limit','Work backup metadata exceeds the record/total budget.');
       let offset=0;while(offset<data.length)offset+=writeSync(fd,data,offset);hash.update(data);bytes+=data.length;records++;
       observe(value);
     };

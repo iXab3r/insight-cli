@@ -28,7 +28,7 @@ function references(value:unknown,refs:Map<string,Artifact>,depth=0):void {
   if(typeof r.id==='string'&&/^(input|snapshot):[0-9a-f]{64}$/.test(r.id)){
     const a=artifact(r),prior=refs.get(a.id);
     if(prior&&stable(prior)!==stable(a))fail('backup','Conflicting artifact declarations.');
-    refs.set(a.id,a);if(refs.size>artifactLimit)fail('limit','M0 backup exceeds 100000 artifact references.');
+    refs.set(a.id,a);if(refs.size>artifactLimit)fail('limit','Work backup exceeds 100000 artifact references.');
   }
   if(r.record==='row'){
     const row=object(r.row);
@@ -54,10 +54,10 @@ async function scanState(path:string,expected:{sha256:string;size:number},visit:
       pending+=text;let index:number;
       while((index=pending.indexOf('\n'))>=0){
         const line=pending.slice(0,index);pending=pending.slice(index+1);
-        if(!line||Buffer.byteLength(line)>lineLimit)fail('limit','State record exceeds the M0 budget.');
+        if(!line||Buffer.byteLength(line)>lineLimit)fail('limit','State record exceeds the backup record budget.');
         visit(object(JSON.parse(line)));
       }
-      if(Buffer.byteLength(pending)>lineLimit)fail('limit','State record exceeds the M0 budget.');
+      if(Buffer.byteLength(pending)>lineLimit)fail('limit','State record exceeds the backup record budget.');
     }
     if(pending||size!==expected.size||hash.digest('hex')!==expected.sha256)fail('backup','State is incomplete or its hash changed.');
   }finally{await handle.close();}

@@ -2,8 +2,8 @@
 
 The primary `Research` / `GhidraContexts` path uses real Ghidra Server checkouts and
 native Update/check-in. `scalarMerge`, `scalarRefresh`, detached candidates and the
-raw snapshot publisher are absent from this command path. The historical engine and
-[lifecycle prototype](NATIVE-CHECKOUT-LIFECYCLE.md) remain separate evidence.
+raw snapshot publisher are absent from this command path; see
+[native merge ownership](DESIGN.md#native-merge-ownership).
 
 ## Working context and authority
 
@@ -94,30 +94,19 @@ unsupported for native contexts. Memory layout/language operations remain subjec
 to Ghidra's exclusive-access rules.
 
 Closing an unchanged context releases its checkout, and [`ghidra gc`](GHIDRA-STORAGE-COLLECTION.md)
-collects redundant copies. Existing-profile migration and `ec2-native` data are excluded
-from this acceptance. Empty diagnostic
+collects redundant copies. Empty diagnostic
 containers, journals and server history remain; deleting the successful private native
 project does not delete the shared analysis.
 
 ## Verification boundary
 
-`scripts/proof-native-cli.mjs --ack-disposable` executes the actual primary command
-definition and default native backend. `--installed --faults` packs/installs the same
-CLI in an isolated directory and runs independent client processes through Factory
-IPC. The wrapper supplies only disposable profile/secret-store locations; it does not
-inject a backend or replace merge operations.
-
-The [integration report](verification/native-cli-integration.json) identifies the original
-isolated-package source/package hashes, native outputs and limits. The subsequent
-[global delivery report](verification/native-global-cli-delivery.json) records local 0.5.9,
-the real global entrypoint with disposable environment/profile, complete installed/archive
-identity and its own new native execution. These are separate evidence revisions.
-Cases include independent agent
+Native behavior is exercised by the `@native @facade` Gherkin scenario and the Ghidra Server
+business workflows (see [Gherkin acceptance](ACCEPTANCE-AUTOMATION.md)): independent agent
 edits to functions/types, type creation/deletion, worker and owner restart, dirty/clean
 Update, check-in/readback/drop, repeated publication, native conflict preservation and
-owner loss after native check-in without replay. The raw-binary fixture checks that
-its functions are inside initialized memory. Earlier malformed fixture and environment
-failures remain diagnostics, not acceptance.
+owner loss after native check-in without replay. They run the installed CLI through Factory
+IPC with disposable profile/secret-store locations; nothing injects a backend or replaces
+merge operations.
 
 The packaged headless adapter uses the same pinned upstream entry/display seams and
 separately documented memory-comment compatibility correction as the prototype.

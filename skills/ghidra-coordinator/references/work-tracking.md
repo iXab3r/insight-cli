@@ -145,7 +145,7 @@ revision, including functions, dependency records, assignments, events and origi
 Its final record and returned SHA identify the complete export; artifact payloads remain external.
 This is a checkpoint projection, not automatic restore or a whole-profile backup.
 
-M0 separates event `revision` from the latest planning barrier `planningRevision`. `next` does not
+The ledger separates event `revision` from the latest planning barrier `planningRevision`. `next` does not
 need an observed revision. The existing
 `--expect-revision` accepts an observation between that barrier and the current revision.
 Heartbeat/claim/release do not change the barrier; structural changes and competing plans do.

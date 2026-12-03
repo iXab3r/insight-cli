@@ -13,7 +13,7 @@ test('materialized handoff gives a reviewer a 4-command path; errors name fields
   const app=f.createApplication(runtime=>createInsightCli({runtime,backend:()=>{throw Error('No native tools');}}));
   const input=join(f.root,'input.bin');await writeFile(input,'Offline fixture');
   const target=await f.json(app,['targets','add',input]) as any;
-  await f.json(app,['work','create','--project','demo','--target',target.target,'--name','M0.3','--request-id','create']);
+  await f.json(app,['work','create','--project','demo','--target',target.target,'--name','Demo','--request-id','create']);
   const inventory=join(f.root,'inventory.json');
   await writeFile(inventory,JSON.stringify({schema:1,kind:'function-definitions',binarySha256:target.binarySha256,functions:[{rva:'0x1000',name:'one'},{rva:'0x1010',name:'two'}]}));
   await f.json(app,['work','import','--project','demo','--file',inventory,'--request-id','import']);

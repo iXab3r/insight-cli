@@ -1,13 +1,10 @@
 # Agent business acceptance scenarios
 
-The owner accepted these five branches and 25 scenarios on 2026-10-16. This document
-owns the scenario hierarchy and acceptance criteria. All 25 scenarios now have
-[individual Gherkin workflows and a frozen benchmark](BUSINESS-ACCEPTANCE.md). That
-execution report records the historical **25/25 passed on real Ghidra**, including all six prepared-base
-speedup pairs, separately from this agreed contract.
-Existing technical checks and historical receipts do not establish acceptance of this
-catalogue. [Automation setup](ACCEPTANCE-AUTOMATION.md) describes the current runner
-and technical bridge; [CLI scenarios](CLI-SCENARIOS.md) describe the public contract.
+This document owns the scenario hierarchy and acceptance criteria: five branches and 25
+scenarios. Each has an [individual Gherkin workflow](BUSINESS-ACCEPTANCE.md); prepared-base
+acceleration uses a frozen benchmark. Technical checks do not establish acceptance of this
+catalogue. [Automation setup](ACCEPTANCE-AUTOMATION.md) describes the runner;
+[CLI scenarios](CLI-SCENARIOS.md) describe the public contract.
 
 The agent chooses the investigation, interprets evidence and resolves disagreements.
 insight-cli supplies target/session context, tool operations and shared publication.
@@ -16,15 +13,10 @@ Acceptance concerns what the agent can accomplish through the installed public C
 ## Current native collaboration expectations
 
 The separately executable [Ghidra Server business follow-up](SERVER-BUSINESS-ACCEPTANCE.md)
-adds GS-01–GS-32 without reassigning the historical BS IDs. Its current run results
-must be read separately from the original 25-scenario acceptance.
+adds GS-01–GS-32 without reassigning the BS IDs; its results are reported separately.
 
-For the native follow-up, describe the agent's goal and expected observable result before
-implementation details. Keep BS-01–BS-25 stable. The historical 25/25 run is evidence for its
-recorded artifact, not acceptance of the local native 0.5.9 build. The
-[global native delivery](verification/native-global-cli-delivery.json) supplies supporting
-technical evidence. GS-01–GS-32 are new Windows public-CLI workflows for that installed
-artifact; the historical BS corpus and benchmark have not been rerun on it.
+For native collaboration, describe the agent's goal and expected observable result before
+implementation details. Keep BS-01–BS-25 stable.
 
 | Business expectation | Current native acceptance boundary |
 | --- | --- |
@@ -200,10 +192,8 @@ would need its own model/prompt/budget and variability controls. The accepted sp
 is limited to the declared workload and environment; neither linear scaling nor general
 acceleration of every investigation is promised.
 
-## Delivery and acceptance status
+## Executable mapping
 
-The hierarchy and prepared-versus-cold decision are agreed. Executable business features,
-public-CLI bindings, versioned PE fixtures/oracles and the comparative benchmark now map
-to these stable IDs. [Business acceptance](BUSINESS-ACCEPTANCE.md) records the execution
-result (25/25 passed), exact artifact/input identity, raw timings and limits. Earlier
-technical gates do not substitute for this separate business gate.
+Executable business features, public-CLI bindings, versioned PE fixtures/oracles and the
+comparative benchmark map to these stable IDs; see [business acceptance](BUSINESS-ACCEPTANCE.md).
+Technical gates do not substitute for this business gate.

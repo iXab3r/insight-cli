@@ -3,12 +3,10 @@
 This repository develops the game-agnostic `insight-cli` facade and matching skills. Targets
 and sessions are shared above tool namespaces such as `ghidra`. Read the relevant
 [design](docs/DESIGN.md) and [CLI scenarios](docs/CLI-SCENARIOS.md) before changing a public contract.
-The original M0–M5 delivery is complete on its recorded acceptance revision; the publication
-prototype remains a scoped regression fixture. [Project history](docs/PROJECT-HISTORY.md),
-[milestones](docs/PLAN.md), [work items](docs/WORK-ITEMS.md) and [coverage](docs/GHIDRA-COVERAGE.md)
-retain accepted decisions and exact evidence boundaries. Follow the current task and its existing
-authorization; historical plans are not a request to restart delivery or implement unrelated work.
-Do not reopen confirmed owner choices or treat historical acceptance as proof of a changed build.
+The [README](README.md) has the repository map; [contributing](CONTRIBUTING.md) has build, run and
+test commands. The earlier comment-publication prototype is only a regression fixture. Follow the
+current task and its authorization. Do not reopen decisions recorded in the design, and never treat
+an earlier test run as proof of a changed build; git history is the archive of past plans and evidence.
 
 AGENTS.md and docs/roles/ are shared across current harnesses. Load these canonical files
 explicitly when automatic instruction loading is unavailable; do not create duplicate role policy.
@@ -17,6 +15,7 @@ explicitly when automatic instruction loading is unavailable; do not create dupl
 | --- | --- |
 | Ghidra target/context binding, journals, merge/refresh and publication | [coordinator maintainer](docs/roles/coordinator-maintainer.md) |
 | Shared tool runtime or another tool adapter | [tool runtime](docs/TOOL-RUNTIME.md), [adding tools](docs/ADDING-TOOLS.md), plus the affected tool contract |
+| `work` ledger (`src/work/**`, work-tracking reference) | [Work ledger](docs/WORK.md), plus the [work tracking reference](skills/ghidra-coordinator/references/work-tracking.md) |
 | `SKILL.md`, references, packaging | [skill maintainer](docs/roles/skill-maintainer.md) |
 | CI, dependency updates, releases | [repository maintainer](docs/roles/repository-maintainer.md) |
 | `tests/acceptance/**`, Automation runner | [Gherkin acceptance](docs/ACCEPTANCE-AUTOMATION.md), [business gate](docs/BUSINESS-ACCEPTANCE.md) |
@@ -33,7 +32,7 @@ checkout ancestry/change sets; do not extend the coordinator's legacy scalar mer
 object merger or invent winners for native conflicts. The coordinator owns orchestration,
 authorization, journals, recovery and working-copy lifecycle. See the accepted architecture
 boundary in [design](docs/DESIGN.md#native-merge-ownership) and the
-[native integration work](docs/NATIVE-MERGE-PROTOTYPE.md). Existing scalar code is legacy,
+[native CLI integration](docs/NATIVE-CLI-INTEGRATION.md). Existing scalar code is legacy,
 not a pattern for new native merge behavior.
 
 Use Ghidra's operation outcome, checkout identity, version and modification status for native
@@ -41,7 +40,9 @@ Update, check-in and release; do not re-prove them by comparing database bytes. 
 is lost, preserve the project and freeze the lane until the request journal and repository history
 establish the outcome; release needs a separate check of local ownership, recovery data and
 remaining private files. Never retry a check-in blindly or expire a live owner.
-Default tests are offline; real writes use only explicitly created disposable fixtures.
+Default tests are offline and platform-agnostic: a test never skips or changes its assertions by
+operating system. Fix or delete a platform-specific test; platform-only behavior belongs in a native
+Gherkin scenario. Real writes use only explicitly created disposable fixtures.
 Before every commit inspect the tracked tree and staged diff for credentials, personal paths,
 private logs and accidental runtime artifacts. Close a task only after its scoped acceptance and delivery are verified.
 

@@ -113,7 +113,7 @@ export function workCommands(access:Access) {
     changing('import','Add bounded function definitions; never promote unwind regions',[project,file,epoch],async(s,w,o,c)=>{
       const input=await json(w,resolve(c.cwd,string(o.file)));return {input:{project:o.project,artifact:input.artifact,epoch:o.epoch},project:identifier(o.project),apply:()=>s.importInventory(identifier(o.project),input.value,input.artifact,o.epoch===undefined?undefined:identifier(o.epoch))};
     }),
-    changing('import-graph','Add dependencies; new evidence conservatively invalidates M0 scopes',[project,file,epoch],async(s,w,o,c)=>{
+    changing('import-graph','Add dependencies; new evidence conservatively invalidates affected scopes',[project,file,epoch],async(s,w,o,c)=>{
       const input=await json(w,resolve(c.cwd,string(o.file)));return {input:{project:o.project,artifact:input.artifact,epoch:o.epoch},project:identifier(o.project),apply:()=>s.importGraph(identifier(o.project),input.value,input.artifact,o.epoch===undefined?undefined:identifier(o.epoch))};
     }),
     changing('revise-definition','Retain a definition revision and invalidate affected assignments',

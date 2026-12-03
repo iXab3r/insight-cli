@@ -48,4 +48,4 @@ After a lost or failed stage response, inspect the retained stage ID and npm's s
 another run; there is no automatic retry, tag move or overwrite. `NPM_TOKEN` is a protected job
 parameter holding a granular token limited to this package; the owner keeps account 2FA enabled.
 
-Native acceptance is separate and never runs in this job; see [verification](verification/README.md).
+Native acceptance is separate and never runs in this job; see [Gherkin acceptance](ACCEPTANCE-AUTOMATION.md).
