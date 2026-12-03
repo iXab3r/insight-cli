@@ -186,6 +186,14 @@ test('server retirement follows only the supervisor decision, never a held live 
  await atomicWrite(finalized.path,{...finalized.row,identity:(await processIdentity(process.pid))!.birth});
  await write(join(workspace,'server/local.json'),JSON.stringify(local(process.pid,finalized.id)));
  assert.deepEqual((await runtimeProcesses(control)).map(p=>p.kind),['server']);
+ // A receipt copied from another profile proves nothing, even with a different birth at the PID.
+ const {recordedProcessGone}=await import('../src/tool-runtime/supervisor.js'),other=control+'-other';t.after(()=>rm(other,{recursive:true,force:true}));
+ const copied=await staleRow(control,{tool:'ghidra',role:'server',metadata:{serverDirectory:workspace}});
+ await atomicWrite(join(other,'runtime/processes',copied.id+'.json'),copied.row);
+ assert.equal(await recordedProcessGone(control,copied.id),true);assert.equal(await recordedProcessGone(other,copied.id),false);
+ await write(join(workspace,'server/local.json'),JSON.stringify(local(process.pid,copied.id)));
+ assert.equal(await retireReusedServer(workspace,other,local(process.pid,copied.id) as never),false);
+ assert.deepEqual((await runtimeProcesses(control,other)).map(p=>p.kind),['server']);
 });
 
 test('headless worker retirement needs an exact end with strong identity or a fresh reuse proof',async t=>{

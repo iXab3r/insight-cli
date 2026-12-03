@@ -31,6 +31,8 @@ export type OwnershipVerifier=(record:ProcessRecord)=>Promise<boolean|undefined>
  */
 export async function recordedProcessGone(directory:string,id:string){
  if(!/^[a-f0-9-]{36}$/.test(id))return false;
+ // Only a receipt of this profile (directly or through a proven alias) can prove anything.
+ if((await processStatus(directory,id)).phase==='profile_binding_changed')return false;
  const stored=await readJson<ProcessRecord>(join(directory,'runtime/processes',id+'.json'));
  if(!stored||stored.id!==id||!stored.pid||heldByThisOwner(id))return false;
  // A stored terminal state without its exact recorded end is ambiguous; a stored phase is never proof.

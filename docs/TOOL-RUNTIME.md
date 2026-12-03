@@ -146,8 +146,10 @@ remain reported prerequisites where redistribution/automatic installation is una
   receipt moved or copied from another profile location (a moved collector keeps blocking because
   its helpers cannot be inspected). A Ghidra worker or server binding whose PID is
   alive is settled or retired only for the same tool, role, PID and scanned root, and only by a fresh
-  probe showing the PID now holds another process; a stored state or phase is never proof, and a
-  stored terminal state without its exact recorded end is ambiguous. Windows and Unix guarantees have
+  probe showing the PID now holds another process, read from a receipt of this profile; a stored
+  state or phase is never proof, and a stored terminal state without its exact recorded end is
+  ambiguous. A headless worker also retires on a strongly identified receipt with an exact recorded
+  end, as before. Windows and Unix guarantees have
   separate acceptance evidence; an unsupported guarantee is a visible limitation.
 - After restart, reconcile records without automatically replaying scripts, publication or debuggee
   execution. External installations are never deleted. External running servers/processes are not
