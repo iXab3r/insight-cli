@@ -4,7 +4,7 @@ import type {ResearchBackend} from './research.js';
 const lifecycle:Record<string,string>={
  close:'context.close',capture:'context.capture',releaseUnchanged:'context.release',updateNative:'native.update',publishNative:'native.publish',
  dropNative:'native.drop',finishEmptyNative:'native.finish-empty',recoverUpdate:'native.recover-update',recoverEmptyNative:'native.recover-empty',
- discardNative:'native.discard',recover:'native.recover-publication',collect:'storage.collect',
+ discardNative:'native.discard',settleUnsaved:'native.unsaved',recover:'native.recover-publication',collect:'storage.collect',
 };
 /** Observe existing boundaries; retain original method receivers and domain behavior. */
 export function timedBackend(backend:ResearchBackend):ResearchBackend {

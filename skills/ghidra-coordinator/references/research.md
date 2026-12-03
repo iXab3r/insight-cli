@@ -11,6 +11,8 @@ repeating the same request ID retrieves those outcomes without another pass.
 For native contexts it retains Ghidra's `.keep` when work is dirty, releases the old checkout
 and checks out the current server version in the same project. It does not publish. Close a
 live debugger first. Legacy detached contexts require explicit migration and are retained.
+`ghidra changes recover-unsaved` and `ghidra changes discard-unsaved` settle unsaved changes
+that an interrupted Ghidra session left in the working copy; see [recovery](recovery.md).
 
 Open input with `insight-cli ghidra open ./client.exe --session new --json`. Store the returned
 `session` and `target` as the explicit scope for every later research call. Names are display

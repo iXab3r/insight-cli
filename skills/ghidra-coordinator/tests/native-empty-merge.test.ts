@@ -126,20 +126,18 @@ test('an incoming native Update that leaves the checkout unmodified creates no f
 });
 
 // Only an explicitly closing merge disposes an empty context; automatic publication keeps it open.
-for(const automatic of [false])for(const phase of ['release','drop','result'])
- test(`interrupted empty cleanup retrieves its request without native replay (${automatic?'after-save':'merge --close'}, ${phase})`,async t=>{
+for(const phase of ['release','drop','result'])
+ test(`interrupted empty cleanup retrieves its request without native replay (merge --close, ${phase})`,async t=>{
   const {f,app,workspace,backend,selected,scope,state}=await fixture(t);
-  if(automatic)await f.json(app,['ghidra','sync-policy','set',...scope,'--publish','after-save','--refresh','manual']);
   if(phase==='result'){
    const finish=backend.finishEmptyNative.bind(backend);let once=true;
    backend.finishEmptyNative=async s=>{await finish(s);if(once){once=false;throw Error('Lost empty result acknowledgment');}};
   }else state.failCleanup=phase;
-  const args=['ghidra',automatic?'save':'merge',...scope,'--request-id','empty-interrupted','--close'];
+  const args=['ghidra','merge',...scope,'--request-id','empty-interrupted','--close'];
   assert.notEqual((await f.run(app,[...args,'--json'])).exitCode,0);
   assert.equal(workspace.context(selected).nativeCheckout!.state,phase==='result'?'dropped':'verified');
   const saves=state.saves,result=await f.json(app,args) as any;
-  const publication=automatic?result.automatic.publication:result;
-  assert.equal(publication.state,'empty');assert.equal(publication.sharedRevision,'R1');assert.equal(state.publications,0);
+  assert.equal(result.state,'empty');assert.equal(result.sharedRevision,'R1');assert.equal(state.publications,0);
   assert.equal(state.updates,1);assert.equal(state.saves,saves);assert.equal(workspace.context(selected).nativeCheckout!.state,'dropped');
   assert.deepEqual(await f.json(app,args),result);assert.equal(state.updates,1);
  });

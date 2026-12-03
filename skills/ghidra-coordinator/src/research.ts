@@ -41,6 +41,8 @@ export interface ResearchBackend {
   finishEmptyNative?(scope:Scope,request?:string):Promise<void>;
   recoverEmptyNative?(scope:Scope,request:string):Promise<{state:'verified';revision:number}|{state:'unknown'}>;
   discardNative?(scope:Scope,request:string):Promise<{baseRevision:number;retainedKeepFile:string}>;
+  /** Ghidra restores and saves (keep) or deletes the unsaved changes an interrupted session left in the checkout. */
+  settleUnsaved?(scope:Scope,keep:boolean):Promise<{state:'recovered'|'discarded'|'absent';modified:boolean}>;
   recoverDiscardNative?(scope:Scope,request:string,original:NativeCheckout):Promise<{state:'verified';baseRevision:number;retainedKeepFile:string}|{state:'unknown'}>;
   inlineScript?(scope:Scope,parameters:Record<string,unknown>,requestId:string):Promise<{response:Record<string,unknown>;safe:boolean}>;
   observation?(scope:Scope):Promise<unknown>;
@@ -196,7 +198,9 @@ export class Research {
       const plain=reconciling?'Ghidra open did not complete; the context is retained for reconciliation.':'Ghidra open could not set up its runtime: '+(error instanceof Error?error.message:String(error));
       return new CliError((error instanceof CliError?error.message:plain)+(guidance?' '+unresolvedAdvice(guidance,true):''),{
         code:error instanceof CliError?error.code:reconciling?'coordinator.unknown':'coordinator.launch',result:{...retained(state),...(detail?{detail}:{}),...(guidance?{guidance}:{})},
-        next:error instanceof CliError&&error.code==='coordinator.migration'?[['ghidra','migrate','--target',target,'--dry-run'],['ghidra','migrate','--target',target],...follow]:follow});
+        next:error instanceof CliError&&error.code==='coordinator.migration'?[['ghidra','migrate','--target',target,'--dry-run'],['ghidra','migrate','--target',target],...follow]:
+          // A refusal that names its own ways out keeps them first.
+          error instanceof CliError&&error.next?.length?[...error.next,...follow]:follow});
     };
     return this.ordered(reserved.context,async()=>{
       if(this.workspace.request(reserved.request.id).state==='applied')return opened(this.workspace.request(reserved.request.id).result);

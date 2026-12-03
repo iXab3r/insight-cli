@@ -7,6 +7,7 @@ import {randomUUID} from 'node:crypto';
 import {CliError} from '@eyeauras/cli-factory';
 import {withWorkerLeases,holdWorkerLease,dropWorkerLease,inWorkerLeaseScope,workerLeaseHeld} from '../src/worker-lease.js';
 import {recoveryFixture} from './scoped-recovery-fixture.js';
+import {helperSourcesKey} from '../src/native-inputs.js';
 
 const dead=2147483646;
 type Lease=(binding:Record<string,unknown>,action:string,holder?:string,reason?:string)=>Promise<{state:string;holders?:number;idleForMs?:number}>;
@@ -161,6 +162,48 @@ test('backups proved disposable by the checkout journals are pruned before conti
   assert.equal(await second.backend.continueNative(second.f.scope,{...second.observed,projectFiles:[second.program,second.program+'.keep']}),false);
 });
 
+test('a lease that accepts a request and stays silent is reported as silent at once, not waited out as a retirement',async t=>{
+  const f=await recoveryFixture(t),backend=f.backend() as unknown as Internals,root=join(f.workspace.directory,'silent-root');await mkdir(root,{recursive:true});
+  const pending:ServerResponse[]=[],leasePort=await leaseServer(t,(_request,response)=>{pending.push(response);});t.after(()=>{for(const response of pending)response.destroy();});
+  const started=Date.now();
+  await assert.rejects(backend.lease({pid:process.pid,root,tokenSecret:'context-token',leasePort},'acquire',randomUUID()),(error:unknown)=>{
+    const e=error as {code:string;result:{lease:string}};return e.code==='coordinator.busy'&&e.result.lease==='silent';});
+  assert.ok(Date.now()-started<12000,'No retirement wait after a timeout');
+});
+async function openFixture(t:test.TestContext,patch:Record<string,unknown>={}){
+  const f=await recoveryFixture(t),backend=f.backend(),context=f.workspace.context(f.scope),events:string[]=[];
+  // The binding names this test process: every path that would stop a worker is replaced below.
+  const binding={...f.processBinding(process.pid),leasePort:1,idleMs:900000,helpers:await helperSourcesKey(),baseRevision:context.baseRevision,viewEpoch:context.viewEpoch??0,...patch};
+  await writeFile(join(binding.root,'process.json'),JSON.stringify(binding));
+  const state={gone:false,silent:true,verified:true as boolean,held:'held'};
+  Object.assign(backend,{
+    lastWorker:async()=>({binding,unfinished:false}),workerReceipt:async()=>{},parkedMarker:async()=>false,
+    workerGone:async()=>state.gone,workerEnded:async()=>state.gone,retiredWorker:async()=>state.gone,
+    holdLease:async()=>{events.push('hold');if(state.silent){state.silent=false;throw new CliError('Context worker lease did not answer while its process is alive; it is retained.',{code:'coordinator.busy',result:{lease:'silent'}});}return state.held;},
+    verified:async()=>{events.push('verified');if(!state.verified)throw new CliError('Timed out',{code:'coordinator.timeout',result:{operation:'/mcp/instance_info'}});return {binding,http:{}};},
+    retireUnresponsive:async(_scope:unknown,_binding:unknown,error:{code?:string})=>{if(error.code!=='coordinator.timeout')return false;events.push('retire-unresponsive');return true;},
+    retireWorker:async(_binding:unknown,reason:string)=>{events.push('retire:'+reason);state.gone=true;return true;},
+    settleRetired:async()=>{events.push('settled');return 'runtime_changed';},
+    privateCopy:async()=>{events.push('launch');},stopRecord:async()=>{events.push('stop');},stopParked:async()=>{events.push('stop');},
+  });
+  return {f,backend,context,events,state,binding};
+}
+test('a silent lease of a worker that still answers is held again before the worker is used',async t=>{
+  const o=await openFixture(t);
+  await o.backend.open(o.f.scope);assert.deepEqual(o.events,['hold','verified','hold']);
+  // A worker that answers but does not grant the hold is not used.
+  o.state.silent=true;o.state.held='retiring';o.events.length=0;
+  await assert.rejects(o.backend.open(o.f.scope),{code:'coordinator.busy'});assert.ok(!o.events.includes('launch'));
+});
+test('a silent lease of a worker that does not answer either leads to its retirement and a new launch',async t=>{
+  const o=await openFixture(t);o.state.verified=false;
+  await o.backend.open(o.f.scope);assert.deepEqual(o.events,['hold','verified','retire-unresponsive','launch']);
+});
+for(const [name,patch] of Object.entries({'no recorded helper build':{helpers:undefined},'another helper build':{helpers:'0'.repeat(64)},'another runtime':{runtimeFingerprint:'0'.repeat(64)}}))
+test('a context worker with '+name+' is asked to stop and replaced, never used',async t=>{
+  const o=await openFixture(t,patch);o.state.silent=false;
+  await o.backend.open(o.f.scope);assert.deepEqual(o.events,['retire:runtime_changed','settled','launch']);
+});
 test('a self-stopped worker whose PID now belongs to another process is gone, not busy',async t=>{
   const f=await recoveryFixture(t),context=f.workspace.context(f.scope).id;
   const backend=f.backend() as unknown as Internals&{retiredInventoryWorker:(binding:unknown)=>Promise<boolean>};

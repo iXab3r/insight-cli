@@ -15,6 +15,7 @@ import {nativeHelpers,moduleJars,packagedMcpJar,nativeJvmDirectories} from '../s
 import {javaClasspathArguments} from '../src/tool-runtime/java-arguments.js';
 import type {Artifact} from '../src/artifacts.js';
 import {Research} from '../src/research.js';
+import {Lifecycle} from '../src/lifecycle.js';
 import {fail} from '../src/model.js';
 
 const base='a'.repeat(64),privateWork='c'.repeat(64);
@@ -138,6 +139,48 @@ async function discardedFixture(t:test.TestContext){
 
 
 
+for(const keep of [true,false])test((keep?'recover':'discard')+'-unsaved asks Ghidra once and the context names the state Ghidra reports afterwards',async t=>{
+ const f=await fixture(t),research=new Research(f.workspace,async()=>f.backend),lifecycle=new Lifecycle(f.workspace,research,async()=>f.backend);
+ const before=f.workspace.context(f.context),native=(f.backend as unknown as {nativeOperation:(c:NativeCheckout,o:string,p?:Record<string,unknown>)=>Promise<Record<string,unknown>>}).nativeOperation;
+ let remaining=true;
+ Object.assign(f.backend,{nativeOperation:async(c:NativeCheckout,operation:string,parameters:Record<string,unknown>={})=>{
+  if(operation!=='unsaved')return native(c,operation,parameters);
+  f.calls.push({operation,parameters});const state=!remaining?'absent':keep?'recovered':'discarded';
+  if(remaining&&keep){f.state.fingerprint=privateWork;f.state.modified=true;}
+  remaining=false;
+  return {state,checkedOut:true,recoverable:false,fileId:'file',checkoutId:3,baseVersion:1,modified:f.state.modified,saved:f.saved()};
+ }});
+ const result=await lifecycle.unsaved(f.context,keep) as Record<string,unknown>;
+ assert.equal(result.state,keep?'recovered':'discarded');assert.equal(result.unpublishedChanges,keep);
+ assert.deepEqual(f.calls,[{operation:'unsaved',parameters:{keep}}]);
+ const after=f.workspace.context(f.context);
+ assert.equal(await f.fingerprint(),keep?privateWork:base);assert.equal(after.viewEpoch??0,(before.viewEpoch??0)+Number(keep));
+ assert.equal(after.generation,before.generation+Number(keep));assert.equal(after.nativeCheckout!.state,'active');
+ // Repeating it finds nothing left and changes nothing.
+ assert.equal((await lifecycle.unsaved(f.context,keep) as Record<string,unknown>).state,'absent');
+ assert.equal(f.workspace.context(f.context).generation,after.generation);
+});
+for(const [name,patch] of Object.entries({'recovery data that remains':{recoverable:true},'another checkout':{checkoutId:9},'another version':{baseVersion:2},'no modification status':{modified:undefined},
+  'an unknown outcome':{state:'unknown'}}))test('recover-unsaved keeps the context as it is after '+name,async t=>{
+ const f=await fixture(t),before=f.workspace.context(f.context);
+ Object.assign(f.backend,{nativeOperation:async()=>({state:'recovered',checkedOut:true,recoverable:false,fileId:'file',checkoutId:3,baseVersion:1,modified:true,
+  saved:{fingerprint:privateWork,modified:true,fileId:'file',version:1},...patch})});
+ await assert.rejects(f.backend.settleUnsaved(f.context,true),{code:'coordinator.unknown'});
+ assert.equal(f.workspace.context(f.context).generation,before.generation);assert.equal(await f.fingerprint(),base);
+});
+test('unsaved changes are not settled under a running worker, an unresolved operation or a context without a checkout',async t=>{
+ const f=await fixture(t),research=new Research(f.workspace,async()=>f.backend),lifecycle=new Lifecycle(f.workspace,research,async()=>f.backend);
+ Object.assign(f.backend,{neverStartedOrClosed:async()=>false});
+ await assert.rejects(lifecycle.unsaved(f.context,false),{code:'coordinator.busy'});
+ Object.assign(f.backend,{neverStartedOrClosed:async()=>true});
+ const pending=f.workspace.reserveRequest(f.context,'ghidra.merge',{},'pending-merge').request;f.workspace.startRequest(pending.id,{kind:'merge'});
+ f.workspace.recordRequest(pending.id,'unknown',{});
+ await assert.rejects(lifecycle.unsaved(f.context,false),(error:unknown)=>!/busy/.test(String((error as {code?:string}).code)));
+ f.workspace.recordRequest(pending.id,'failed',{});
+ f.patch({nativeCheckout:{...f.checkout,state:'dropped'}});
+ await assert.rejects(lifecycle.unsaved(f.context,true),{code:'coordinator.unsupported'});
+ assert.ok(!f.calls.some(call=>call.operation==='unsaved'));
+});
 test('work that appears before a release makes Ghidra refuse it, restores the same active saved view and permits inspection/reopen',async t=>{
  const f=await fixture(t);await f.backend.open(f.context);await f.backend.close(f.context);
  const prior=f.workspace.context(f.context),diagnostic='q_'+randomUUID();f.patch({complexChanges:[diagnostic]});

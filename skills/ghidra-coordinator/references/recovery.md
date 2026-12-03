@@ -19,6 +19,15 @@ new checkout identity/base, which Ghidra reports unmodified.
 It does not repeat discard. An incomplete journal or mismatched checkout stays unknown;
 preserve the project and any `.keep` file.
 
+A Ghidra session that ends abruptly can leave unsaved changes as Ghidra recovery data in the
+working copy. Opening the program would delete them, so `ghidra open` and every native
+operation refuse with `blocked` and name the two ways out. Neither needs Ghidra itself:
+`ghidra changes recover-unsaved --session <id> --target <id>` has Ghidra restore those changes
+and save them into the working copy; `ghidra changes discard-unsaved --session <id> --target <id>`
+(Destructive) has Ghidra delete them. Saved work stays in both cases, nothing is published, and
+repeating either command is safe: with nothing left it reports `absent`. Then run the refused
+command again.
+
 First-import recovery uses the same scoped `ghidra open` or the original request ID/input.
 Import/analysis writes a private snapshot and completion receipt before any initial publication.
 If its worker is still running, continuation reports busy; wait and continue the same scope.

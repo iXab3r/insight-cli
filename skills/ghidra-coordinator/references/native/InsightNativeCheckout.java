@@ -302,8 +302,19 @@ public final class InsightNativeCheckout {
             Path operations=root.resolve("operations");Files.createDirectories(operations);
             // Opening a file for writing discards Ghidra's recovery snapshot of unsaved changes. A file that has one is
             // reported as it is and never opened: that work is kept for its owner to recover.
+            if(operation.equals("unsaved")){
+                // Ghidra's own open applies the recovery data or deletes it; this helper reads and writes none of it.
+                require(file.isCheckedOut(),"Native checkout missing");
+                boolean keep=q.get("keep").getAsBoolean(),present=file.canRecover();
+                if(present){
+                    ProgramDB p=(ProgramDB)file.getDomainObject(CONSUMER,false,keep,MONITOR);
+                    try{if(keep)p.save("insight recovered unsaved changes",MONITOR);}finally{p.release(CONSUMER);}
+                    require(!file.canRecover(),"Ghidra kept the recovery data");
+                }
+                out.put("state",!present?"absent":keep?"recovered":"discarded");
+            }
             if(file.canRecover()){
-                require(operation.equals("status"),"Unsaved changes of an interrupted session can be recovered; recover or discard them before this operation");
+                require(operation.equals("status"),"Unsaved changes of an interrupted session can be recovered; keep them with `ghidra changes recover-unsaved` or drop them with `ghidra changes discard-unsaved` before this operation");
                 out.put("recoverable",true);out.put("modified",file.isCheckedOut()&&file.modifiedSinceCheckout());out.put("fileId",file.getFileID());out.put("checkedOut",file.isCheckedOut());
                 var local=new TreeSet<String>();local(project.getProjectData().getRootFolder(),local);out.put("projectFiles",local);
                 if(file.isCheckedOut()){out.put("checkoutId",file.getCheckoutStatus().getCheckoutId());out.put("baseVersion",file.getCheckoutStatus().getCheckoutVersion());}
@@ -431,7 +442,7 @@ public final class InsightNativeCheckout {
                     }else out.put("value",operation.equals("fields")?InsightSnapshotFields.inspect(p,q.getAsJsonArray("selectors")):InsightSnapshotInspect.inspect(p,q.getAsJsonObject("parameters")));
                 }
                 finally{p.release(CONSUMER);}
-            }else require(operation.equals("create")||operation.equals("status"),"Unknown native operation");
+            }else require(operation.equals("create")||operation.equals("status")||operation.equals("unsaved"),"Unknown native operation");
             if(project!=null){
                 if(!out.containsKey("saved"))out.put("saved",saved(file,owner));
                 out.put("modified",file.modifiedSinceCheckout());out.put("fileId",file.getFileID());out.put("checkedOut",file.isCheckedOut());

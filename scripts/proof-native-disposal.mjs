@@ -33,7 +33,13 @@ const server=new GhidraServer(ws,inputs,c),exec=promisify(execFile);let binding,
 const owned=async path=>{const actual=await realpath(path),inside=relative(await realpath(f.root),actual);assert.ok(inside&&!isAbsolute(inside)&&!inside.startsWith('..'));return actual;};
 function context(scope){const db=new DatabaseSync(join(ws,'workspace.sqlite'),{readOnly:true});try{return JSON.parse(db.prepare('SELECT data FROM contexts WHERE session=? AND target=?').get(scope.session,scope.target).data);}finally{db.close();}}
 // This script's own native service is a helper of another owner to the CLI: it ends before each command.
-async function cli(args){assert.equal(await server.stopIdleServices(),true);const result=await f.run(app,[...args,'--json']);events.push({args,...result});console.log(JSON.stringify({command:args.slice(0,3),exitCode:result.exitCode}));assert.equal(result.exitCode,0,result.stderr);return JSON.parse(result.stdout);}
+// A service that is still starting or ending is waited for; on a loaded host that takes a while.
+async function idle(){for(const deadline=Date.now()+120000;;await new Promise(resolve=>setTimeout(resolve,500))){if(await server.stopIdleServices())return;assert.ok(Date.now()<deadline,'The proof native service did not become idle');}}
+async function run(args){await idle();for(const deadline=Date.now()+120000;;await new Promise(resolve=>setTimeout(resolve,1000))){
+ const result=await f.run(app,[...args,'--json']);if(result.exitCode===0||Date.now()>deadline||!/A native service is still running or starting for another command/.test(result.stdout+result.stderr))return result;}}
+async function cli(args){const result=await run(args);events.push({args,...result});console.log(JSON.stringify({command:args.slice(0,3),exitCode:result.exitCode}));assert.equal(result.exitCode,0,result.stderr);return JSON.parse(result.stdout);}
+async function cliRefused(args){const result=await run(args);events.push({args,...result});
+ console.log(JSON.stringify({command:args.slice(0,3),exitCode:result.exitCode}));assert.notEqual(result.exitCode,0);return result.stdout+result.stderr;}
 async function native(checkout,operation,parameters={}){
  await owned(checkout.root);const owner=JSON.parse(await readFile(join(checkout.root,'native-owner.json')));
  try{
@@ -138,6 +144,26 @@ try{
  const receiptOutput=(await exec(inputs.java,await javaClasspathArguments(receiptCall,'ghidra',inputs.java,receiptArgs),{windowsHide:true})).stdout;
  assert.match(receiptOutput,/RELEASE_RECEIPTS_VERIFIED/);assert.match(receiptOutput,/BACKUP_RECEIPTS_VERIFIED controls=\d+/);
  checks.releaseAndBackupReceipts=true;
+ // An interrupted Ghidra session leaves unsaved changes as recovery data. Nothing opens over them; the two commands
+ // have Ghidra restore or delete them, and the saved work stays in both cases.
+ for(const keep of [true,false]){
+  const scope=await cli(['ghidra','open','--target',a.target,'--session','new']),name=keep?'recover-unsaved':'discard-unsaved';
+  await cli(['ghidra','comments','set',...select(scope),'--address','1010','--kind','eol','--text','SAVED_BEFORE_INTERRUPTION']);
+  assert.equal((await cli(['ghidra','close',...select(scope)])).checkout,'retained');const checkout=context(scope).nativeCheckout;
+  await mutate(checkout,'unsaved',{address:'1012',text:'UNSAVED_AT_INTERRUPTION'});
+  const interrupted=await native(checkout,'status');assert.equal(interrupted.recoverable,true);assert.equal(interrupted.checkoutId,checkout.checkoutId);
+  await refused(checkout,'update',{request:'q_'+randomUUID()},/recover-unsaved/);
+  const blocked=await cliRefused(['ghidra','open',...select(scope)]);assert.match(blocked,/recover-unsaved/);assert.match(blocked,/discard-unsaved/);
+  assert.equal((await native(checkout,'status')).recoverable,true);
+  const settled=await cli(['ghidra','changes',name,...select(scope)]);assert.equal(settled.state,keep?'recovered':'discarded');assert.equal(settled.unpublishedChanges,true);
+  assert.equal((await cli(['ghidra','changes',name,...select(scope)])).state,'absent');
+  await cli(['ghidra','open',...select(scope)]);
+  assert.equal((await cli(['ghidra','comments','get',...select(scope),'--address','1010','--kind','eol'])).text,'SAVED_BEFORE_INTERRUPTION');
+  assert.equal((await cli(['ghidra','comments','get',...select(scope),'--address','1012','--kind','eol'])).text,keep?'UNSAVED_AT_INTERRUPTION':null);
+  assert.equal((await cli(['ghidra','close',...select(scope)])).checkout,'retained');
+  await cli(['ghidra','changes','discard',...select(scope)]);assert.equal((await cli(['ghidra','close',...select(scope)])).checkout,'released');
+  checks['interruptedSession-'+name]=true;
+ }
  // Repeat the public dirty discard on one project. Ghidra preserves earlier copies and picks the next free name.
  {
   const scope=await cli(['ghidra','open','--target',a.target,'--session','new']),copies=new Map(),journals=[];

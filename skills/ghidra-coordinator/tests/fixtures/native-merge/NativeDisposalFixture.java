@@ -166,6 +166,14 @@ public final class NativeDisposalFixture {
                 byte[] bytes=new byte[512];InsightNativeCheckout.require(program.getMemory().getBytes(program.getMinAddress(),bytes)==bytes.length,"Incomplete fixture memory");
                 result.put("memory",HexFormat.of().formatHex(bytes));
                 output.println(new Gson().toJson(result));
+            }else if(args[0].equals("unsaved")){
+                // An interrupted Ghidra session: an unsaved edit, Ghidra's own recovery snapshot of it, then the process dies.
+                int tx=program.startTransaction("Disposable interrupted-session fixture");
+                try{program.getListing().setComment(program.getAddressFactory().getAddress(text(q,"address")),CodeUnit.EOL_COMMENT,text(q,"text"));}finally{program.endTransaction(tx,true);}
+                // Ghidra takes recovery snapshots only in its GUI: for this one call the fixture stands in for a GUI session.
+                System.setProperty(ghidra.util.SystemUtilities.HEADLESS_PROPERTY,"false");
+                InsightNativeCheckout.require(file.takeRecoverySnapshot(),"Fixture recovery snapshot was not taken");
+                output.println("DISPOSABLE_SESSION_INTERRUPTED");output.flush();Runtime.getRuntime().halt(0);
             }else if(args[0].equals("edit")||args[0].equals("edit-backup")){
                 int tx=program.startTransaction("Disposable release-race fixture");
                 try{program.getListing().setComment(q.has("address")?program.getAddressFactory().getAddress(q.get("address").getAsString()):program.getMinAddress(),CodeUnit.EOL_COMMENT,

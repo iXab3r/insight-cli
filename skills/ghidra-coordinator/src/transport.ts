@@ -123,15 +123,20 @@ export class HttpBridge {
   }
 }
 
+/** The refusal of every command that would open a checkout holding Ghidra recovery data; `scope` adds the two ways out. */
+export function unsavedChanges(scope?:{session:string;target:string}):CliError{
+  return new CliError('This checkout holds unsaved changes of an interrupted Ghidra session; they are kept and the program is not opened. Keep them with `ghidra changes recover-unsaved` or drop them with `ghidra changes discard-unsaved`, then run the command again.',{code:'coordinator.blocked',
+    ...(scope?{next:['recover-unsaved','discard-unsaved'].map(name=>['ghidra','changes',name,'--session',scope.session,'--target',scope.target])}:{})});
+}
 /**
  * Open the working program of a worker's project. A leased worker opens it and writes nothing; the bridge's own open
  * also clears the analysis prompt and saves, so that Ghidra would report an untouched checkout as modified. A worker
  * without that listener (GUI, unleased or of an earlier build) uses the bridge's open as before.
  */
-export async function openWorkerProgram(http:Pick<HttpBridge,'call'>&Partial<Pick<HttpBridge,'owned'|'ownedRequest'>>,path:string):Promise<unknown>{
+export async function openWorkerProgram(http:Pick<HttpBridge,'call'>&Partial<Pick<HttpBridge,'owned'|'ownedRequest'>>,path:string,scope?:{session:string;target:string}):Promise<unknown>{
   const opened=http.owned&&http.ownedRequest?await http.ownedRequest('/insight/open',{path}):undefined;
   if(opened&&typeof opened==='object'&&(opened as Record<string,unknown>).recoverable===true)
-    fail('blocked','This checkout holds unsaved changes of an interrupted Ghidra session; they are kept and the program is not opened. Recover or discard them in Ghidra, then run the command again.');
+    throw unsavedChanges(scope);
   return opened===undefined?http.call('/open_program',{path}):opened;
 }
 

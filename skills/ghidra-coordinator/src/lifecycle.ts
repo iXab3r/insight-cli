@@ -104,6 +104,23 @@ export class Lifecycle {
       this.workspace.completeSavedRequest(selected,request.id,context.generation,{workingSnapshot:context.baseSnapshot,state:'stopped',viewEpoch:(context.viewEpoch??0)+1,scalars:[],complexChanges:[]},result);return result;
     });
   }
+  /**
+   * Settles what an interrupted Ghidra session left unsaved in the checkout. Ghidra's own recovery does the work and the
+   * command is safe to repeat, so it keeps no request of its own.
+   */
+  async unsaved(selected:Scope,keep:boolean) {
+    return this.research.ordered(selected,async()=>{
+      const context=this.workspace.context(selected);
+      if(!context.nativeCheckout)fail('unsupported','This context has no native checkout.');
+      // The open that these unsaved changes refused may itself be recorded as unresolved; it changed nothing.
+      if(this.workspace.unresolved(selected).some(intent=>intent.operation!=='ghidra.open'))failUnresolved(this.workspace,selected,'This context retains an unresolved operation; settle it first.');
+      if(context.debugger?.connected)fail('busy','Close the live debugger context first.');
+      const backend=await this.backend();
+      if(!backend.settleUnsaved)fail('unsupported','The selected backend cannot settle unsaved changes of an interrupted session.');
+      const settled=await backend.settleUnsaved(selected,keep),current=this.workspace.context(selected);
+      return {...selected,state:settled.state,unpublishedChanges:settled.modified,pendingChanges:current.scalars.length+current.complexChanges.length};
+    });
+  }
   /** Gives up detached work that has no native continuation. Nothing is replayed or published; a journal keeps its identity. */
   async discardLegacy(selected:Scope,acknowledged:boolean,callerId?:string) {
     if(!acknowledged)fail('invalid','Explicit --acknowledge-lost-work is required.');
@@ -179,6 +196,10 @@ export function lifecycleCommands(service:(context:CommandContext)=>Lifecycle,ru
   return [command('changes','Manage unpublished edits in the selected context',[
     command('discard','Retain native keep data, discard private edits and check out the current server version',({options:o},c)=>service(c).discard(scope(o),o.requestId===undefined?undefined:id(o.requestId)),
       {permission:'Destructive',options:[...selectedOptions,{flags:'--request-id <id>',description:'Retrieve the same local discard result'}]}),
+    command('recover-unsaved','Restore and save the unsaved changes an interrupted Ghidra session left in the working copy',({options:o},c)=>service(c).unsaved(scope(o),true),
+      {permission:Permission.Update,options:selectedOptions}),
+    command('discard-unsaved','Drop the unsaved changes an interrupted Ghidra session left in the working copy; saved work is kept',({options:o},c)=>service(c).unsaved(scope(o),false),
+      {permission:'Destructive',options:selectedOptions}),
     command('discard-legacy','Give up detached work of an older engine; gc then reclaims it and the next open starts a native checkout',({options:o},c)=>service(c).discardLegacy(scope(o),Boolean(o.acknowledgeLostWork),o.requestId===undefined?undefined:id(o.requestId)),
       {permission:'Destructive',options:[...selectedOptions,{flags:'--acknowledge-lost-work',description:'Accept that unpublished edits and unknown outcomes of this context are dropped'},{flags:'--request-id <id>',description:'Retrieve the same discard result'}]}),
     command('discard-missing','Give up a native checkout whose project directory no longer exists and end its server checkout; the next open starts a new one',({options:o},c)=>service(c).discardMissing(scope(o),Boolean(o.acknowledgeLostWork),o.requestId===undefined?undefined:id(o.requestId)),

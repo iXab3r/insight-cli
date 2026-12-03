@@ -24,7 +24,7 @@ import { Workspace, type ResearchTarget, type Scope, type GhidraContext, type Sc
 import { type Artifact } from './artifacts.js';
 import { object, fail, text, version, stable, digest } from './model.js';
 import {failUnresolved} from './unresolved-guidance.js';
-import { oversizedReplies, openWorkerProgram, HttpBridge } from './transport.js';
+import { oversizedReplies, openWorkerProgram, unsavedChanges, HttpBridge } from './transport.js';
 import {scriptInventory,scriptPath} from './scripts.js';
 import {logicalPrograms} from './cross-results.js';
 import {uiResult} from './ui-results.js';
@@ -50,6 +50,8 @@ interface ProcessBinding {
   kind: 'context' | 'shared' | 'bootstrap' | 'candidate'; baseRevision?:number;viewEpoch?:number;
   /** Loopback idle-lease endpoint of a headless context worker that cools down by itself. */
   leasePort?:number;idleMs?:number;
+  /** Identity of the package helper sources this worker's classes were compiled from. */
+  helpers?:string;
 }
 interface Running {binding: ProcessBinding; http: HttpBridge; child?: ChildProcess}
 const alive = (pid: number) => {
@@ -179,7 +181,11 @@ export class GhidraContexts {
     let response:Response;
     try{response=await (this.c.fetch??globalThis.fetch)('http://127.0.0.1:'+binding.leasePort+'/insight/lease',{method:'POST',redirect:'error',
       headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({action,...(holder?{holder}:{}),...(reason?{reason}:{})}),signal:AbortSignal.timeout(5000)});}
-    catch{
+    catch(error){
+      // A listener that accepted the request and stayed silent is not a retirement: the caller decides whether the
+      // worker itself still answers. Nothing is waited for here.
+      if((error as Error)?.name==='TimeoutError'&&!await this.workerGone(binding))
+        fail('busy','Context worker lease did not answer while its process is alive; it is retained.',{lease:'silent'});
       // A closed lease listener is a worker in retirement or gone; it never received this command.
       if(await this.awaitExit(binding,10000))return {state:'gone'};
       fail('busy','Context worker lease is unreachable while its process is alive; it is retained.');
@@ -248,6 +254,7 @@ export class GhidraContexts {
     // Headless context workers outlive their Factory owner and cool down after the configured idle time.
     const lease=kind==='context'&&mode==='headless'?{leasePort:await port(),idleMs:this.idleMs()}:undefined;
     const classes=await nativeHelpers(this.workspace.directory,this.inputs,this.c);
+    if(lease)Object.assign(lease,{helpers:await readFile(join(classes,'helper-sources'),'utf8')});
     let debuggerEnvironment:Record<string,string>={},debuggerPython:string|undefined,debuggerRuntime:SelectedTool|undefined;
     if(mode==='gui'){
       if(managedGhidraDebugger())debuggerRuntime=await prepareGhidraDebugger(this.c);
@@ -599,13 +606,13 @@ export class GhidraContexts {
       // Another runtime first proves, without an upgrade, that it can read the saved database.
       if(checkout.runtimeFingerprint!==this.inputs.fingerprint){
         const observed=await this.nativeOperation(checkout,'status');
-        if(observed.recoverable===true)fail('blocked','This checkout holds unsaved changes of an interrupted Ghidra session; they are kept and the program is not opened. Recover or discard them in Ghidra, then run the command again.');
+        if(observed.recoverable===true)throw unsavedChanges(context);
         if(observed.state!=='ready'||observed.checkoutId!==checkout.checkoutId)fail('binding','This runtime cannot open the native checkout without changing it; the project is retained.');
       }
       record=await this.launch(root,target,'context',checkout.path,'headless',context.id);
       const project=object(await record.http.call('/open_project',{path:join(root,'view.gpr')}));
       if(project.success===false)fail('launch','Native working project could not be reopened.');
-      const opened=object(await openWorkerProgram(record.http,record.binding.program));
+      const opened=object(await openWorkerProgram(record.http,record.binding.program,context));
       if(opened.path!==record.binding.program||opened.read_only===true)fail('binding','Native checkout did not open its saved writable program.');
       await this.verified(record.binding,target);
       record.binding.baseRevision=context.baseRevision??this.workspace.model(context.target).sharedRevision;
@@ -913,6 +920,24 @@ export class GhidraContexts {
     if(value.state!=='discarded'||!Number.isSafeInteger(value.checkoutId)||value.checkoutId===checkout.checkoutId)fail('unknown','Native discard is unproved; its project and journal remain retained.');
     return this.applyNativeDiscard(scope,value);
   }
+  /**
+   * Unsaved changes that an interrupted Ghidra session left in this checkout: Ghidra itself restores and saves them, or
+   * deletes them. Repeating the command is safe; with nothing left to settle it answers `absent`.
+   */
+  async settleUnsaved(scope:Scope,keep:boolean){
+    const context=this.workspace.context(scope),checkout=context.nativeCheckout;
+    if(!checkout||checkout.state!=='active')fail('unsupported','This context has no active native checkout.');
+    if(!await this.neverStartedOrClosed(context))fail('busy','Close this context before settling the unsaved changes of an interrupted session.');
+    const value=await this.nativeOperation(checkout,'unsaved',{keep});
+    if(!['recovered','discarded','absent'].includes(String(value.state))||value.recoverable!==false||value.checkedOut!==true||value.checkoutId!==checkout.checkoutId||
+      value.baseVersion!==checkout.baseVersion||typeof value.modified!=='boolean')
+      fail('unknown','Ghidra did not report the unsaved changes settled; the project is retained. Run the command again.');
+    // The context names the state Ghidra reports now, also when an earlier run of this command lost its reply.
+    const saved=object(value.saved),known=context.workingSnapshot?object(JSON.parse(await readFile(await this.workspace.artifacts.verify(context.workingSnapshot),'utf8'))).fingerprint:undefined;
+    if(saved.fingerprint!==known)
+      this.workspace.saveContext(scope,context.generation,{state:'stopped',workingSnapshot:await this.nativeReceipt(checkout,saved),viewEpoch:(context.viewEpoch??0)+1});
+    return {state:value.state as 'recovered'|'discarded'|'absent',modified:value.modified};
+  }
   async recoverDiscardNative(scope:Scope,request:string,original:NativeCheckout){
     const context=this.workspace.context(scope),checkout=context.nativeCheckout;
     if(!original||!checkout||checkout.state!=='active'||checkout.root!==original.root||!await this.closed(scope))return {state:'unknown' as const};
@@ -966,11 +991,17 @@ export class GhidraContexts {
     if(binding&&unfinished&&!stopped&&alive(binding.pid)&&!await this.retiredWorker(binding))fail('busy','A worker of this context has not finished starting; it is retained.');
     // A leased worker is held before any use. One built for another runtime is asked to stop; one that is
     // retiring or already stopped by itself is settled, and its saved project is reopened below.
-    let ended=false;const live=()=>!ended&&alive(binding!.pid);
+    let ended=false,silent=false;const live=()=>!ended&&alive(binding!.pid);
     if(binding&&!unfinished&&!stopped&&binding.leasePort&&binding.context===context.id){
-      if(alive(binding.pid)&&binding.runtimeFingerprint!==this.inputs.fingerprint&&!await this.workerGone(binding)&&!await this.retireWorker(binding,'runtime_changed'))
+      // A worker whose helper classes come from another build of this package is replaced like one of another runtime:
+      // its work is saved, and its classes would answer by the rules of that build.
+      const previous=binding.runtimeFingerprint!==this.inputs.fingerprint||binding.helpers!==await helperSourcesKey().catch(()=>binding!.helpers);
+      if(alive(binding.pid)&&previous&&!await this.workerGone(binding)&&!await this.retireWorker(binding,'runtime_changed'))
         fail('busy','A context worker of the previous runtime is still running a command; retry after it ends.');
-      const held=await this.workerGone(binding)?'gone':await this.holdLease(binding);
+      // A lease that stays silent says nothing about the worker: the checks below ask the worker itself, and one
+      // that does not answer either is retired there.
+      const held=await this.workerGone(binding)?'gone':await this.holdLease(binding).catch(error=>{
+        if(!(error instanceof CliError)||object(error.result??{}).lease!=='silent')throw error;silent=true;return 'held' as const;});
       if(held!=='held'){
         if(held==='retiring'&&!await this.awaitExit(binding))fail('busy','A context worker that is stopping after its idle time has not exited yet; retry the command.');
         ended=true;if(await this.settleRetired(binding))stopped=true;
@@ -984,7 +1015,12 @@ export class GhidraContexts {
     }
     if(binding&&!unfinished&&!stopped&&live()) {
       if(binding.context!==context.id)fail('binding','Native process belongs to a different working context.');
-      try{await this.verified(binding,target);return context;}
+      try{
+        await this.verified(binding,target);
+        // The worker answers after all: it is used only once it is held.
+        if(silent&&await this.holdLease(binding)!=='held')fail('busy','A context worker that is stopping after its idle time has not exited yet; retry the command.');
+        return context;
+      }
       catch(error){if(!await this.retireUnresponsive(scope,binding,error))throw error;stopped=true;}
     }
     if(binding?.mode==='gui')await this.debuggerReleased(binding);
@@ -1557,6 +1593,12 @@ public class ${name} extends GhidraScript {
       return this.recoverNativeRefusal(publication,checkout,saved);
     }
     if(value.state!=='verified'||value.version!==revisionNumber)return this.recoverNativeRefusal(publication,checkout,saved);
+    // The request journal and the repository history establish the outcome together. A journal that records this
+    // request ending before any check-in contradicts its marker in history: the lane stays frozen.
+    try{
+      const journal=object(JSON.parse(await readFile(join(checkout.root,'operations',publication.id+'-checkin.json'),'utf8')));
+      if(journal.marker===undefined&&journal.result!==undefined)return {state:'unknown'};
+    }catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
     // The marker names this exact version; its identity seeds the version view.
     if(value.fileId===checkout.fileId)await this.rememberVersion(publication.target,binding,value);
     const shared=await this.serverView(publication.target,revisionNumber,checkout.fileId);
@@ -1804,7 +1846,7 @@ public class ${name} extends GhidraScript {
       if(project.success===false)fail('launch','Native working project could not be reopened.');
       // The worker's own listener serves again from here: the reopening itself goes through it.
       if(!['held','idle'].includes((await this.lease(binding,'unpark')).state))fail('binding','Resumed worker did not admit helper scripts again.');
-      const opened=object(await openWorkerProgram(record.http,binding.program));
+      const opened=object(await openWorkerProgram(record.http,binding.program,scope));
       if(opened.path!==binding.program||opened.read_only===true)fail('binding','Native checkout did not reopen its saved writable program.');
       binding.baseRevision=context.baseRevision;binding.viewEpoch=context.viewEpoch??0;
       await durable(join(binding.root,'process.json'),binding);await durable(join(this.directory(),'context',context.id,'current.json'),binding);
@@ -1853,7 +1895,7 @@ public class ${name} extends GhidraScript {
           // unheld worker of a previous runtime to stop. A held one keeps its slot until its command ends.
           const status=await this.lease(binding,'status');
           if(status.state==='gone'||status.state==='retiring'&&await this.awaitExit(binding,10000)){await this.settleRetired(binding);continue;}
-          if(binding.runtimeFingerprint!==this.inputs.fingerprint){
+          if(binding.runtimeFingerprint!==this.inputs.fingerprint||binding.helpers!==await helperSourcesKey().catch(()=>binding.helpers)){
             if(!await this.retireWorker(binding,'runtime_changed'))this.capacity.slots.add(entry.name);
             continue;
           }

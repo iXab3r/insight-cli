@@ -30,17 +30,8 @@ public class InsightNativeView extends GhidraScript {
         if(!fingerprint.equals(saved()))throw new IllegalStateException("Native view changed while inspecting");
         println("INSIGHT_NATIVE:"+new GsonBuilder().serializeNulls().create().toJson(Map.of("value",value)));
     }
-    /**
-     * A worker started by an earlier package compiles this source against its own helper classes, which have
-     * no remembered fingerprint: there every call hashes, as before.
-     */
-    private String saved()throws Exception{
-        java.lang.reflect.Method remembered;
-        try{remembered=InsightNativeFingerprint.class.getMethod("saved",ghidra.program.model.listing.Program.class);}
-        catch(NoSuchMethodException earlier){return InsightNativeFingerprint.of(currentProgram);}
-        try{return (String)remembered.invoke(null,currentProgram);}
-        catch(java.lang.reflect.InvocationTargetException failure){if(failure.getCause() instanceof Exception cause)throw cause;throw failure;}
-    }
+    /** The saved state as Ghidra identifies it. A worker built from other helper sources is replaced before it is used. */
+    private String saved()throws Exception{return InsightNativeFingerprint.saved(currentProgram);}
     private Map<String,Object> saved(String fingerprint){
         var c=((ProgramDB)currentProgram).getChanges();
         return Map.of("fingerprint",fingerprint,"modified",currentProgram.getDomainFile().isCheckedOut()&&currentProgram.getDomainFile().modifiedSinceCheckout(),"version",currentProgram.getDomainFile().getVersion(),"fileId",currentProgram.getDomainFile().getFileID(),

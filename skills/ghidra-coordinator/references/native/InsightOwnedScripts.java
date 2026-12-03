@@ -96,7 +96,8 @@ final class InsightOwnedScripts {
           if(file==null){reply(exchange,409,refused("program"));return;}
           Map<String,Object> result=new LinkedHashMap<>();
           // Opening for writing discards Ghidra's recovery snapshot of an interrupted session; such a file is not opened.
-          if(file.canRecover()){result.put("success",false);result.put("recoverable",true);result.put("error","Unsaved changes of an interrupted session can be recovered");reply(exchange,200,result);return;}
+          // The reply names only that fact: the caller turns it into its own refusal with the ways out.
+          if(file.canRecover()){result.put("recoverable",true);reply(exchange,200,result);return;}
           try{
             Program program=project.openDomainFile(file);
             result.put("success",true);result.put("path",program.getDomainFile().getPathname());result.put("name",program.getName());

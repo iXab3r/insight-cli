@@ -129,16 +129,28 @@ test('a live first-start worker freezes refusal recovery and preserves its launc
   assert.equal(await readFile(path,'utf8'),JSON.stringify(binding));assert.equal(f.workspace.request(f.q.id).state,'unknown');
 });
 
+/** The journal of a check-in that was issued and whose reply was lost: its marker, no result. */
+async function issued(f:Awaited<ReturnType<typeof refusalFixture>>){
+  const {result,...journal}=JSON.parse(await readFile(f.path,'utf8'));await writeFile(f.path,JSON.stringify({...journal,marker:'insight native '+f.q.id}));
+}
+test('a marker in history does not override a journal that records the request ending before any check-in',async t=>{
+  const f=await refusalFixture(t),journal=await readFile(f.path,'utf8');f.state.verify={state:'verified',version:2};f.state.shared.fingerprint=f.saved.fingerprint;
+  const backend=f.backend();let dropped=0;Object.assign(backend,{dropNative:async()=>{dropped++;}});
+  assert.deepEqual(await backend.recover(f.workspace.publication(f.q.id)),{state:'unknown'});
+  assert.equal(f.workspace.request(f.q.id).state,'unknown');assert.equal(dropped,0);assert.equal(await readFile(f.path,'utf8'),journal);
+});
 test('a lost check-in reply is settled by its request marker at the expected version',async t=>{
-  const f=await refusalFixture(t);f.state.verify={state:'verified',version:2};f.state.shared.fingerprint=f.saved.fingerprint;
+  const f=await refusalFixture(t);await issued(f);f.state.verify={state:'verified',version:2};f.state.shared.fingerprint=f.saved.fingerprint;
   const backend=f.backend();let dropped=0;Object.assign(backend,{dropNative:async()=>{dropped++;}});
   await new Research(f.workspace,async()=>backend).reconcileRequests(f.scope,backend);
   assert.equal(f.workspace.request(f.q.id).state,'applied');assert.equal(f.workspace.publication(f.q.id).state,'verified');assert.equal(dropped,1);
   assert.deepEqual(f.calls.map(q=>q.operation),['verify','latest']);
+  // The reader is asked for this request's own marker at exactly the next version.
+  assert.equal(f.calls[0]!.marker,'insight native '+f.q.id);assert.equal(f.calls[0]!.version,2);
 });
 
 test('a marker-verified publication seeds its exact-version view; other items and the head are still read',async t=>{
-  const f=await refusalFixture(t);f.state.verify={state:'verified',version:2,fileId:f.checkout.fileId,fingerprint:f.saved.fingerprint,checkouts:[{id:3,version:2}]};
+  const f=await refusalFixture(t);await issued(f);f.state.verify={state:'verified',version:2,fileId:f.checkout.fileId,fingerprint:f.saved.fingerprint,checkouts:[{id:3,version:2}]};
   f.state.shared.fingerprint=f.saved.fingerprint;
   const backend=f.backend();Object.assign(backend,{dropNative:async()=>{}});
   await new Research(f.workspace,async()=>backend).reconcileRequests(f.scope,backend);
