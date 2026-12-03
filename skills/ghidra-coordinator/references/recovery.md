@@ -13,6 +13,12 @@ it. An empty merge can finish as failed/retained; an already published request k
 verified result. An unproved release or check-in outcome stays blocked for journal-based
 recovery. Preserve its project and receipts rather than repeating a mutation with a new ID.
 
+A check-in that was sent and ended without an answer is settled from its journal and the repository
+history. When the checkout still stands at its base, Ghidra still reports it modified, no check-in is
+active and no version carries the request's marker, nothing was published: repeating the merge with its
+original request ID reports `conflict` with reason `not_published`, the private work stays, and a merge
+with a new request ID publishes it.
+
 If native `changes discard` loses its response, retry its original request ID or continue
 the same session/target. Recovery requires a completed native discard journal and matching
 new checkout identity/base, which Ghidra reports unmodified.

@@ -587,7 +587,8 @@ export class Workspace {
     version(observedRevision);this.knownSnapshot(sharedSnapshot);
     return this.transaction(()=>{
       const previous=this.publication(publication),context=this.context(previous),request=this.request(previous.request),model=this.model(previous.target);
-      if(!['commit_intent','unknown'].includes(previous.state)||observedRevision<=previous.expectedRevision||
+      // The head equals the expected version when a check-in was sent and created no version.
+      if(!['commit_intent','unknown'].includes(previous.state)||observedRevision<previous.expectedRevision||
         observedRevision<(model.sharedRevision??1)||context.generation!==previous.generation||context.workingSnapshot?.id!==previous.snapshot.id||
         context.nativeCheckout?.state!=='active'||request.context!==context.id||request.operation!=='ghidra.merge'||
         !['running','unknown'].includes(request.state))fail('binding','Refused native publication no longer matches its retained intent.');

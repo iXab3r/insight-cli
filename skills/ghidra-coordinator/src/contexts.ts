@@ -1577,7 +1577,7 @@ public class ${name} extends GhidraScript {
       return {state:'verified',revision:version(result.version),snapshot:publication.snapshot};
     return {state:'unknown'};
   }
-  async recover(publication:Publication):Promise<{state:'verified';revision:number;snapshot:Artifact}|{state:'refused';revision:number;snapshot:Artifact;conflict:string}|{state:'unknown'}> {
+  async recover(publication:Publication):Promise<{state:'verified';revision:number;snapshot:Artifact}|{state:'refused';revision:number;snapshot:Artifact;conflict:string;reason?:'not_published'}|{state:'unknown'}> {
     if(publication.snapshot.kind!=='native')return this.recoverLegacy(publication);
     const saved=object(JSON.parse(await readFile(await this.workspace.artifacts.verify(publication.snapshot),'utf8'))),checkout=object(saved.checkout) as unknown as NativeCheckout;
     if(saved.engine!==this.nativeEngine||saved.source!=='checkout')return {state:'unknown'};
@@ -1604,7 +1604,7 @@ public class ${name} extends GhidraScript {
     const shared=await this.serverView(publication.target,revisionNumber,checkout.fileId);
     return {state:'verified',revision:revisionNumber,snapshot:shared.snapshot};
   }
-  /** Only the completed head-race branch before checkin() has this journal shape. */
+  /** A request that published nothing: the completed head-race branch before checkin(), or a check-in that was sent and created no version. */
   private async recoverNativeRefusal(publication:Publication,checkout:NativeCheckout,saved:Record<string,unknown>){
     const unknown={state:'unknown' as const},context=this.workspace.context(publication);
     if(context.generation!==publication.generation||context.workingSnapshot?.id!==publication.snapshot.id||
@@ -1617,17 +1617,25 @@ public class ${name} extends GhidraScript {
       request:publication.id,fingerprint:saved.fingerprint,expectedVersion:publication.expectedRevision};
     try{if(await realpath(path)!==resolve(path))return unknown;journal=object(JSON.parse(await readFile(path,'utf8')));}
     catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return unknown;throw error;}
-    const result=object(journal.result??{}),before=object(journal.before??{});
-    if(stable(journal.request)!==stable(q)||journal.marker!==undefined||journal.checkoutId!==checkout.checkoutId||journal.baseVersion!==checkout.baseVersion||
-      !Number.isSafeInteger(journal.headVersion)||Number(journal.headVersion)<=publication.expectedRevision||result.state!=='conflict'||
+    const result=object(journal.result??{}),before=object(journal.before??{}),marker='insight native '+publication.id;
+    // A check-in that was sent and whose helper ended without a result. Ghidra's check-in either creates the version
+    // with this marker and moves the checkout to it, or leaves both as they were: the checkout still at its base,
+    // still modified, no check-in active and no version carrying the marker establish that nothing was published.
+    const issued=journal.marker===marker&&journal.result===undefined;
+    if(stable(journal.request)!==stable(q)||journal.checkoutId!==checkout.checkoutId||journal.baseVersion!==checkout.baseVersion||
+      !Number.isSafeInteger(journal.headVersion)||before.fileId!==checkout.fileId||before.version!==checkout.baseVersion)return unknown;
+    if(issued){if(journal.headVersion!==publication.expectedRevision)return unknown;}
+    else if(journal.marker!==undefined||Number(journal.headVersion)<=publication.expectedRevision||result.state!=='conflict'||
       result.conflict!=='Shared head changed before native check-in'||result.nativeMergeInvocations!==0||!Array.isArray(result.nativePhases)||result.nativePhases.length!==0||
       result.checkoutId!==checkout.checkoutId||result.baseVersion!==checkout.baseVersion||typeof result.modified!=='boolean'||
-      before.fingerprint!==saved.fingerprint||before.fileId!==checkout.fileId||before.version!==checkout.baseVersion||stable(result.saved)!==stable(before))return unknown;
-    const observed=await this.nativeOperation(checkout,'status');
+      before.fingerprint!==saved.fingerprint||stable(result.saved)!==stable(before))return unknown;
+    // The status call needs the project: a helper still running this check-in would hold it.
+    const observed=await this.nativeOperation(checkout,'status'),local=object(observed.saved??{});
     if(observed.state!=='ready'||observed.checkedOut!==true||observed.recoverable!==false||observed.checkinActive!==false||
       observed.fileId!==checkout.fileId||observed.checkoutId!==checkout.checkoutId||observed.baseVersion!==checkout.baseVersion||
-      observed.modified!==result.modified||stable(observed.saved)!==stable(before))return unknown;
-    const server=this.server(),marker='insight native '+publication.id;
+      (issued?observed.modified!==true||local.fileId!==checkout.fileId||local.version!==checkout.baseVersion:
+        observed.modified!==result.modified||stable(observed.saved)!==stable(before)))return unknown;
+    const server=this.server();
     const history=(value:Record<string,unknown>)=>{
       if(value.repository!==checkout.repository||value.path!==checkout.path||value.checkinActive!==false||!Number.isSafeInteger(value.version)||
         Number(value.version)<Number(journal.headVersion)||!Array.isArray(value.versions)||!value.versions.length||
@@ -1645,7 +1653,8 @@ public class ${name} extends GhidraScript {
     if(!history(after)||after.version!==prior.version||stable(after.versions)!==stable(prior.versions)||
       !await this.neverStartedOrClosed(context)||stable((await this.nativeOperation(checkout,'status')))!==stable(observed)||
       stable(JSON.parse(await readFile(path,'utf8')))!==stable(journal))return unknown;
-    return {state:'refused' as const,revision:shared.revision,snapshot:shared.snapshot,conflict:String(result.conflict)};
+    return {state:'refused' as const,revision:shared.revision,snapshot:shared.snapshot,
+      ...(issued?{reason:'not_published' as const,conflict:'The native check-in was sent and created no version; the private work is retained. Merge again with a new request ID.'}:{conflict:String(result.conflict)})};
   }
   async recoverModel(targetId:string):Promise<boolean> {
     if(this.workspace.activePublication(targetId))return false;
