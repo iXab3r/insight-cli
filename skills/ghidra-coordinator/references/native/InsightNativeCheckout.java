@@ -46,6 +46,9 @@ public final class InsightNativeCheckout {
         Files.move(temporary,path,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
         if(!System.getProperty("os.name").startsWith("Windows"))try(var channel=FileChannel.open(path.getParent(),StandardOpenOption.READ)){channel.force(true);}
     }
+    /** Set before the first operation-journal write of the current request; after it, no refusal is "not sent". */
+    private static boolean intentStarted;
+    static void intent(Path journal,Object value)throws Exception {intentStarted=true;write(journal,value);}
     static void source(Program p,JsonObject owner){
         require(p.getExecutableSHA256().equals(text(owner,"sourceSha")),"Native source identity changed");
         if(!p.getOptions("Insight").getString("Publication Engine","").equals("native-checkout-v1"))throw new InsightNativeMigration.Required();
@@ -262,9 +265,9 @@ public final class InsightNativeCheckout {
     /** One native checkout operation. Per-request state is reset, so a long-lived service handles requests independently. */
     static Map<String,Object> handle(Path requestFile){
         Project project=null;GhidraServerManager server=null;
-        // The journal of an Update, check-in or discard is written right before Ghidra is called. A refusal while it
-        // does not exist yet, observed by this same live process, called nothing: the reply says "not sent".
-        Path journalBefore=null;boolean journalExisted=true;
+        // The journal of an Update or check-in is written right before Ghidra is called. A refusal before this call began
+        // writing it, while the journal was positively absent when the request started, called nothing: "not sent".
+        boolean preCall=false;intentStarted=false;
         Map<String,Object> out=new LinkedHashMap<>();
         permitMerge=true;HeadlessProgramMergeManager.invocations=0;HeadlessProgramMergeManager.phases.clear();
         try {
@@ -275,9 +278,8 @@ public final class InsightNativeCheckout {
             require(owner.equals(q.getAsJsonObject("owner")),"Native owner receipt changed");
             require(text(owner,"protocol").equals("native-checkout-v1")&&text(owner,"path").equals("/"+text(owner,"target")+".bin"),"Malformed native binding");
             String operation=text(q,"operation"),path=text(owner,"path"),name=path.substring(1);
-            if(!abandoning&&(operation.equals("update")||operation.equals("checkin")||operation.equals("discard"))&&q.has("request")&&text(q,"request").matches("q_[a-f0-9-]{36}")){
-                journalBefore=root.resolve("operations").resolve(text(q,"request")+"-"+operation+".json");journalExisted=Files.exists(journalBefore);
-            }
+            if(!abandoning&&(operation.equals("update")||operation.equals("checkin"))&&q.has("request")&&text(q,"request").matches("q_[a-f0-9-]{36}"))
+                preCall=Files.notExists(root.resolve("operations").resolve(text(q,"request")+"-"+operation+".json"),LinkOption.NOFOLLOW_LINKS);
             server=new GhidraServerManager();server.connect();require(server.isConnected(),"Native repository disconnected");
             RepositoryAdapter repository=server.server().getRepository(text(owner,"repository"));repository.connect();
             require(repository.getUser().hasWritePermission()&&repository.getUser().getName().equals(System.getenv("GHIDRA_SERVER_USER")),"Publisher authority required");
@@ -295,9 +297,11 @@ public final class InsightNativeCheckout {
             else project=manager.openProject(locator,false,false);
             require(locator.getProjectDir().toPath().toRealPath().getParent().equals(root),"Native project moved outside owned storage");
             var bound=project.getProjectData().getRepository();
-            // A saved project's repository can be disconnected under load; one reconnect precedes the binding check.
-            if(bound!=null&&!bound.isConnected())try{bound.connect();}catch(Exception reconnect){reconnect.printStackTrace(System.err);}
-            require(bound!=null&&bound.isConnected()&&bound.getName().equals(repository.getName())&&bound.getServerInfo().equals(repository.getServerInfo()),"Saved native repository binding changed");
+            // The binding is compared first: a reconnect synchronizes the project with whatever repository it names.
+            require(bound!=null&&bound.getName().equals(repository.getName())&&bound.getServerInfo().equals(repository.getServerInfo()),"Saved native repository binding changed");
+            // A saved project's connection can be inactive under load; it reconnects once to its own, verified repository.
+            if(!bound.isConnected())try{bound.connect();}catch(Exception reconnect){reconnect.printStackTrace(System.err);}
+            require(bound.isConnected(),"Saved native repository is not connected");
             DomainFile file=project.getProjectData().getFile(path);require(file!=null,"Native file missing");
             if(operation.equals("create")&&!file.isCheckedOut()){
                 String projectPath=ghidra.framework.store.ItemCheckoutStatus.getProjectPath(locator.toString(),false);
@@ -353,7 +357,7 @@ public final class InsightNativeCheckout {
                     intent.put("backupAbsent",keepAbsent);intent.put("backupBeforeFileId",priorKeepId);intent.put("backupExpected",backupExpected);
                     if(operation.equals("discard")){
                         var backupsBefore=backupInventory(project,name);intent.put("backupFilesBefore",backupsBefore);
-                        write(journal,intent);
+                        intent(journal,intent);
                         file.undoCheckout(backupExpected);
                         out.put("state","discarded");out.put("retainedKeepFile","");
                         if(backupExpected){
@@ -368,7 +372,7 @@ public final class InsightNativeCheckout {
                         }
                         file=project.getProjectData().getFile(path);require(file.checkout(false,MONITOR),"Native checkout after discard was refused");
                     }else if(operation.equals("update")){
-                        write(journal,intent);
+                        intent(journal,intent);
                         // Only dirty incoming Update can replace .keep. A refusal is a completed pre-call outcome,
                         // carried by the existing conflict/recovery path; incomplete/legacy intents remain unknown.
                         if(backupExpected&&!keepAbsent&&!replaceableBackup(project,operations,q,owner,base,intent)){
@@ -377,7 +381,7 @@ public final class InsightNativeCheckout {
                             var refusal=new LinkedHashMap<String,Object>(Map.of("schema",1,"operation","update","invoked",false,"reason","protected_existing_backup"));
                             refusal.put("fileId",priorKeepId);out.put("preCallRefusal",refusal);
                         }else{
-                            if(intent.containsKey("backupReplacementProof"))write(journal,intent);
+                            if(intent.containsKey("backupReplacementProof"))intent(journal,intent);
                             try{if(head>base)file.merge(false,MONITOR);
                                 require(file.getCheckoutStatus().getCheckoutId()==checkout&&file.getCheckoutStatus().getCheckoutVersion()>=head,"Native Update did not establish the requested ancestry");
                                 out.put("state","updated");}
@@ -390,11 +394,11 @@ public final class InsightNativeCheckout {
                         if(head!=base||head!=q.get("expectedVersion").getAsInt()){
                             // A known pre-call head race is not an unknown check-in: none was issued.
                             out.put("state","conflict");out.put("conflict","Shared head changed before native check-in");
-                            intent.put("result",out);write(journal,intent);
+                            intent.put("result",out);intent(journal,intent);
                         }else if(!file.modifiedSinceCheckout()){
-                            intent.put("marker","insight native "+request);write(journal,intent);out.put("state","empty");
+                            intent.put("marker","insight native "+request);intent(journal,intent);out.put("state","empty");
                         }else{
-                            intent.put("marker","insight native "+request);write(journal,intent);
+                            intent.put("marker","insight native "+request);intent(journal,intent);
                             permitMerge=false;
                             try{file.checkin(new DefaultCheckinHandler("insight native "+request,true,false),MONITOR);out.put("state","checked_in");}
                             catch(HeadChanged changed){
@@ -413,7 +417,7 @@ public final class InsightNativeCheckout {
                         }
                         catch(Exception unproved){/* An unreadable backup remains private; it cannot invalidate native completion. */}
                     }
-                    intent.put("result",out);write(journal,intent);
+                    intent.put("result",out);intent(journal,intent);
                 }
             }else if(operation.equals("release")){
                 Path releaseFile=root.resolve("released.json");
@@ -474,7 +478,8 @@ public final class InsightNativeCheckout {
             try{if(project!=null)project.close();}catch(Throwable cleanup){poisoned=true;}
             try{if(server!=null)server.disconnect();}catch(Throwable cleanup){poisoned=true;}
             if(java.awt.Window.getWindows().length>0)poisoned=true;
-            if(journalBefore!=null&&!journalExisted&&!(failure instanceof Error)&&!Files.exists(journalBefore)){
+            // A migration requirement keeps its own diagnosis.
+            if(preCall&&!intentStarted&&!(failure instanceof Error)&&!(failure instanceof InsightNativeMigration.Required)){
                 var refused=new LinkedHashMap<String,Object>(unknown(failure));refused.put("code","not-sent");return refused;
             }
             return unknown(failure);}
