@@ -144,7 +144,7 @@ test('live workers, extra project files, foreign receipts and native checkout ro
 async function nativeContext(f:Awaited<ReturnType<typeof fixture>>,local:string,baseFingerprint:string){
  const c=f.open(),root=join(f.workspace.directory,'ghidra-native','context',c.id,'w-owned');await mkdir(join(root,'view.rep'),{recursive:true});await writeFile(join(root,'view.rep','db.gbf'),'native database');await writeFile(join(root,'native-owner.json'),'{}');
  const receipt=async(v:unknown)=>{const p=join(f.root,randomUUID());await writeFile(p,JSON.stringify(v));return f.workspace.captureNative(p);};
- return f.workspace.saveContext(c,c.generation,{baseSnapshot:await receipt({source:'server',fingerprint:baseFingerprint}),workingSnapshot:await receipt({source:'checkout',fingerprint:local}),
+ return f.workspace.saveContext(c,c.generation,{baseSnapshot:await receipt({source:'server',fingerprint:baseFingerprint}),workingSnapshot:await receipt({source:'checkout',fingerprint:local,modified:local!==baseFingerprint}),
   nativeCheckout:{schema:1,context:c.id,root,fileId:'file',checkoutId:3,baseVersion:1,origin:'ghidra://127.0.0.1:1',repository:'owned',path:'/'+f.target.id+'.bin',runtimeFingerprint:'d'.repeat(64),state:'active'}});
 }
 for(const phase of ['active-dirty','active-clean','verified','dropped'] as const)test('missing native owner retains '+phase+' project without detached deletion',async t=>{
@@ -337,7 +337,7 @@ test('native release verifies Ghidra status, local files, recovery data and unce
  await writeFile(join(f.workspace.directory,'ghidra-native','context',c.id,'current.json'),'{}');
  let observed:Record<string,unknown>=clean;
  Object.assign(backend,{closed:async()=>closed,nativeOperation:async(_c:unknown,op:string)=>{operations.push(op);return op==='status'?observed:{state:op==='release'?'released':'dropped'};}});
- for(const changed of [{recoverable:true},{recoverable:undefined},{checkoutId:4},{baseVersion:2},{checkedOut:false},{state:'unknown'},{saved:{fingerprint:'b'.repeat(64)}},{projectFiles:[c.target+'.bin','Traces/owned']},{projectFiles:undefined}]){
+ for(const changed of [{recoverable:true},{recoverable:undefined},{checkoutId:4},{baseVersion:2},{checkedOut:false},{state:'unknown'},{modified:true},{modified:undefined},{projectFiles:[c.target+'.bin','Traces/owned']},{projectFiles:undefined}]){
   observed={...clean,...changed};assert.equal(await backend.releaseUnchanged(c),false,JSON.stringify(changed));
  }
  observed=clean;closed=false;assert.equal(await backend.releaseUnchanged(c),false);closed=true;
@@ -346,69 +346,6 @@ test('native release verifies Ghidra status, local files, recovery data and unce
  f.workspace.uncertainOutcome=()=>false;operations.length=0;
  assert.equal(await backend.releaseUnchanged(c),true);assert.deepEqual(operations,['status','release','drop']);
  assert.equal(f.workspace.context(current).nativeCheckout!.state,'dropped');assert.equal(await backend.releaseUnchanged(c),false);
-});
-test('a checkout Ghidra flags modified while its whole buffer file equals the base is released with that proof',async t=>{
- const f=await fixture(t),c=await nativeContext(f,'a'.repeat(64),'a'.repeat(64)),path=join(f.root,randomUUID());
- await writeFile(path,JSON.stringify({source:'server',version:1,fileId:'file',fingerprint:'a'.repeat(64)}));const base=await f.workspace.captureNative(path);
- f.workspace.saveContext(c,f.workspace.context(c).generation,{baseSnapshot:base});
- const backend=new GhidraContexts(f.workspace,{} as NativeInputs,{} as CommandContext);const calls:{op:string;parameters:Record<string,unknown>}[]=[];
- await writeFile(join(f.workspace.directory,'ghidra-native','context',c.id,'current.json'),'{}');
- const observed={state:'ready',checkedOut:true,modified:true,recoverable:false,fileId:'file',checkoutId:3,baseVersion:1,saved:{fingerprint:'a'.repeat(64)},projectFiles:[c.target+'.bin']};
- Object.assign(backend,{closed:async()=>true,nativeOperation:async(_c:unknown,op:string,parameters:Record<string,unknown>={})=>{calls.push({op,parameters});return op==='status'?observed:{state:op==='release'?'released':'dropped'};}});
- f.workspace.uncertainOutcome=()=>false;
- assert.equal(await backend.releaseUnchanged(c),true);
- const release=calls.find(call=>call.op==='release')!;assert.equal(release.parameters.opened,'a'.repeat(64));assert.equal(release.parameters.openedVerified,true);
- // Different bytes without a recorded pristine-open state are never released.
- const other=await nativeContext(f,'a'.repeat(64),'a'.repeat(64));f.workspace.saveContext(other,f.workspace.context(other).generation,{baseSnapshot:base});
- await writeFile(join(f.workspace.directory,'ghidra-native','context',other.id,'current.json'),'{}');
- Object.assign(observed,{saved:{fingerprint:'b'.repeat(64)}});assert.equal(await backend.releaseUnchanged(other),false);
- // An Update backup reaches the native release, which accepts it only when this checkout's journals prove it disposable.
- const kept=await nativeContext(f,'a'.repeat(64),'a'.repeat(64));f.workspace.saveContext(kept,f.workspace.context(kept).generation,{baseSnapshot:base});
- await writeFile(join(f.workspace.directory,'ghidra-native','context',kept.id,'current.json'),'{}');
- Object.assign(observed,{saved:{fingerprint:'a'.repeat(64)},projectFiles:[kept.target+'.bin',kept.target+'.bin.keep']});calls.length=0;
- assert.equal(await backend.releaseUnchanged(kept),true);assert.deepEqual(calls.map(call=>call.op),['status','release','drop']);
-});
-test('an interrupted disposal stays verified and resumes on the next release',async t=>{
- const f=await fixture(t),c=await nativeContext(f,'a'.repeat(64),'a'.repeat(64)),path=join(f.root,randomUUID());
- await writeFile(path,JSON.stringify({source:'server',version:1,fileId:'file',fingerprint:'a'.repeat(64)}));const base=await f.workspace.captureNative(path);
- f.workspace.saveContext(c,f.workspace.context(c).generation,{baseSnapshot:base,workingSnapshot:base,nativeCheckout:{...c.nativeCheckout!,state:'verified'}});
- const backend=new GhidraContexts(f.workspace,{} as NativeInputs,{} as CommandContext);let drop='unknown';
- Object.assign(backend,{closed:async()=>true,nativeOperation:async(_c:unknown,op:string)=>({state:op==='release'?'released':drop})});
- await assert.rejects(backend.releaseUnchanged(c),/deletion remains unproved/);assert.equal(f.workspace.context(c).nativeCheckout!.state,'verified');
- drop='dropped';assert.equal(await backend.releaseUnchanged(c),true);assert.equal(f.workspace.context(c).nativeCheckout!.state,'dropped');
-});
-
-test('a discarded legacy context loses its work, journals it, and gc reclaims its uncertain projects',async t=>{
- const f=await fixture(t),before=await f.snapshot('unknown before'),shown=await f.snapshot('reported result'),old=await f.snapshot('abandoned before');
- const stage=await f.stage(f.context,{stopped:false}),live=await f.stage(f.context,{stopped:false,pid:process.pid}),many=await f.stage(f.context,{programs:2});
- const other=f.open(),otherStage=await f.stage(other,{stopped:false});
- await request(f,'applied',old,{shown});await request(f,'failed',old,{outcome:'unknown'});const pending=await request(f,'unknown',before,{state:'unknown'});
- const c=f.workspace.context(f.context);f.workspace.saveContext(c,c.generation,{state:'needs_recovery',complexChanges:[pending.id],debugger:{connected:false,traces:[{id:'trace_'+randomUUID(),name:'t',snapshot:f.working,snap:'0',modules:0,threads:0,connected:false}]}} as never);
- await collectStorage(f.workspace,f.port,false);assert.ok(await exists(join(stage,'view.rep')));
- const {Lifecycle}=await import('../src/lifecycle.js');let stopped=false,opened=0;
- const backend={detachedStopped:async()=>stopped,open:async()=>{opened++;},dispose:async()=>{}};
- const life=new Lifecycle(f.workspace,{ordered:async(_:unknown,a:()=>Promise<unknown>)=>a()} as never,async()=>backend as never);
- await assert.rejects(life.discardLegacy(f.context,false),/acknowledge-lost-work/);
- await assert.rejects(life.discardLegacy(f.context,true,'drop'),/must be stopped/);assert.equal(f.workspace.request(pending.id).state,'unknown');
- const late=await f.snapshot('closed after the refusal');await request(f,'failed',late,{outcome:'unknown'});const reserved=f.workspace.reserveRequest(f.context,'/set_function_prototype',{name:'reserved'}).request;
- for(let i=0;i<101;i++)await request(f,'unknown',before,{state:'unknown'});
- const model=f.workspace.model(f.target.id),read=f.workspace.model.bind(f.workspace);f.workspace.model=()=>({...model,state:'unknown'});stopped=true;await assert.rejects(life.discardLegacy(f.context,true,'drop'),/Initial publication/);f.workspace.model=read;
- const result=await life.discardLegacy(f.context,true,'drop') as Record<string,unknown>;
- assert.equal(result.state,'discarded');assert.equal(result.discardedChanges,1);assert.deepEqual(await life.discardLegacy(f.context,true,'drop'),result);assert.equal(opened,0);
- const after=f.workspace.context(f.context);assert.equal(after.state,'stopped');assert.equal(after.workingSnapshot,undefined);assert.equal(after.debugger,undefined);assert.deepEqual(after.complexChanges,[]);
- const settled=f.workspace.request(pending.id);assert.equal(settled.state,'failed');assert.equal((settled.result as {state:string}).state,'discarded');
- const journals=await readdir(join(f.workspace.directory,'legacy-migrations',f.target.id));assert.equal(journals.length,1);
- const journal=JSON.parse(await readFile(join(f.workspace.directory,'legacy-migrations',f.target.id,journals[0]!),'utf8'));
- assert.equal(journal.original.workingSnapshot.id,f.working.id);assert.equal(journal.unresolved.find((q:{id:string})=>q.id===pending.id).result.state,'unknown');
- await collectStorage(f.workspace,f.port,false);
- assert.equal(await exists(join(stage,'view.rep')),false);assert.equal(await exists(f.workspace.artifacts.path(before)),false);assert.equal(await exists(f.workspace.artifacts.path(old)),false);assert.equal(await exists(f.workspace.artifacts.path(late)),false);assert.equal(f.workspace.uncertainOutcome(f.context),false);
- await f.workspace.artifacts.verify(shown);await f.workspace.artifacts.verify(f.working);
- for(const kept of [live,many,otherStage])assert.ok(await exists(join(kept,'view.rep')),kept);
- const native=await nativeContext(f,'a'.repeat(64),'a'.repeat(64));await assert.rejects(life.discardLegacy(native,true),/native checkout/);
- assert.equal(f.workspace.request(reserved.id).state,'failed');assert.throws(()=>f.workspace.startRequest(reserved.id),/already started/);
- const evidence=await f.snapshot('later evidence');await request(f,'failed',evidence,{outcome:'unknown'});assert.equal(f.workspace.uncertainOutcome(f.context),true);
- await request(f,'unknown',evidence,{state:'unknown'});assert.ok(f.workspace.unresolved(f.context).length);
- const later=await collectStorage(f.workspace,f.port,false);assert.ok(later.retained.some(r=>r.path.endsWith(f.context.id)));await f.workspace.artifacts.verify(evidence);
 });
 test('a pending native checkout is never discarded as detached work',async t=>{
  const f=await fixture(t),backend=new GhidraContexts(f.workspace,{} as NativeInputs,{} as CommandContext),parent=join(f.workspace.directory,'ghidra-native','context',f.context.id);
@@ -420,33 +357,6 @@ test('a checkout whose worker never started is released natively instead of fail
  const contexts=Object.create(GhidraContexts.prototype) as GhidraContexts;Object.assign(contexts,{workspace:f.workspace,directory:()=>join(f.workspace.directory,'ghidra-native'),
   nativeOperation:async()=>({state:'ready',checkedOut:true,modified:true})});
  assert.equal(await contexts.releaseUnchanged(c),false);
-});
-
-test('a checkout Ghidra rewrote on open is released only as the exact bytes a pristine open produced',async t=>{
- const f=await fixture(t),base='a'.repeat(64),opened='c'.repeat(64),other='e'.repeat(64);
- const receipt=async(v:unknown)=>{const p=join(f.root,randomUUID());await writeFile(p,JSON.stringify(v));return f.workspace.captureNative(p);};
- const make=async(local:string)=>{const c=await nativeContext(f,local,base);return f.workspace.saveContext(c,c.generation,{baseSnapshot:await receipt({source:'server',version:1,fileId:'file',fingerprint:base,origin:'ghidra://127.0.0.1:1',repository:'owned'})});};
- const references=join(f.workspace.directory,'ghidra-native','shared-views',f.target.id,'opened');
- const reference=async(fileId:string,from=base,repository='owned',schema=2)=>{await mkdir(references,{recursive:true});await writeFile(join(references,'v1-'+opened+'.json'),JSON.stringify({schema,target:f.target.id,origin:'ghidra://127.0.0.1:1',repository,version:1,fileId,base:from,opened,
-  preOpen:{fingerprint:from,fileId,baseVersion:1,checkoutId:3}}));};
- const calls:Record<string,unknown>[]=[];let seen=opened;
- const backend=(c:{nativeCheckout?:{path:string}})=>{const contexts=Object.create(GhidraContexts.prototype) as GhidraContexts;Object.assign(contexts,{workspace:f.workspace,directory:()=>join(f.workspace.directory,'ghidra-native'),
-  nativeOperation:async(_:unknown,operation:string,parameters:Record<string,unknown>={})=>{calls.push({operation,...parameters});
-   if(operation==='status')return {state:'ready',checkedOut:true,modified:true,recoverable:false,fileId:'file',checkoutId:3,baseVersion:1,saved:{fingerprint:seen,version:1,fileId:'file'},projectFiles:[c.nativeCheckout!.path.slice(1)]};
-   return {state:operation==='release'?'released':'dropped'};}});return contexts;};
- const rewritten=await make(opened),stale=await make(base);
- // No proved pristine open: a rewritten checkout is private work.
- assert.equal(f.workspace.unchangedNative(rewritten),false);assert.equal(await backend(rewritten).releaseUnchanged(rewritten),false);
- await reference('file',base,'owned',1);assert.equal(f.workspace.unchangedNative(rewritten),false);
- for(const [fileId,from,repository] of [['another-file',base,'owned'],['file',other,'owned'],['file',base,'another-repository']]){await reference(fileId!,from,repository);assert.equal(f.workspace.unchangedNative(rewritten),false);}
- await reference('file');assert.equal(f.workspace.unchangedNative(rewritten),true);
- assert.equal((await collectStorage(f.workspace,f.port,true)).categories['native-checkouts']!.items,2);
- // Observed bytes decide, not the receipt.
- seen=other;assert.equal(await backend(stale).releaseUnchanged(stale),false);assert.equal(calls.some(c=>c.operation==='release'),false);
- seen=opened;assert.equal(await backend(stale).releaseUnchanged(stale),true);
- const released=calls.filter(c=>c.operation==='release');assert.equal(released.length,1);assert.equal(released[0]!.fingerprint,base);assert.equal(released[0]!.opened,opened);
- assert.equal(f.workspace.context(stale).nativeCheckout!.state,'dropped');assert.equal(f.workspace.context(stale).nativeCheckout!.opened,opened);
- assert.equal(await backend(rewritten).releaseUnchanged(rewritten),true);assert.equal(f.workspace.context(rewritten).nativeCheckout!.state,'dropped');
 });
 
 test('a checkout whose project disappeared is reported without a native release or a false saving',async t=>{

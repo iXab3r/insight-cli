@@ -20,11 +20,11 @@ const applyUpdate=(GhidraContexts.prototype as unknown as {
 async function fixture(t:test.TestContext){
  const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']}]});
  let workspace!:Workspace,backend!:GhidraContexts,checkoutId=0;
- const state={fingerprint:opened,modified:true,checkedOut:true,revision:1,updateState:'updated',updates:0,publications:0,saves:0,opens:0,releases:0,drops:0,failCleanup:''};
+ const state={fingerprint:base,modified:false,checkedOut:true,revision:1,updateState:'updated',updates:0,publications:0,saves:0,opens:0,releases:0,drops:0,failCleanup:''};
  const bases=new Map([[1,base]]),beforePublication:NativeCheckout[]=[],releaseParameters:Record<string,unknown>[]=[];
  const receipt=async(value:unknown)=>{const path=join(f.root,randomUUID()+'.json');await writeFile(path,JSON.stringify(value));return workspace.captureNative(path);};
  const owner=(checkout:NativeCheckout)=>({context:checkout.context,origin,repository,path:checkout.path});
- const saved=(checkout:NativeCheckout)=>({fileId,version:checkout.baseVersion,fingerprint:state.fingerprint});
+ const saved=(checkout:NativeCheckout)=>({fileId,version:checkout.baseVersion,fingerprint:state.fingerprint,modified:state.modified});
  const reference=async(target:string,version=1,fingerprint=opened,patch:Record<string,unknown>={})=>{
   const root=join(workspace.directory,'ghidra-native','shared-views',target,'opened');await mkdir(root,{recursive:true});
   const path=join(root,'v'+version+'-'+fingerprint+'.json');
@@ -49,7 +49,6 @@ async function fixture(t:test.TestContext){
     await mkdir(checkout.root,{recursive:true});const shared=await serverView(scope.target);
     if(!workspace.model(scope.target).sharedSnapshot)workspace.establishModel(scope.target,shared.revision,shared.snapshot);
     const snapshot=await receipt({engine:'native-checkout-v1',source:'checkout',checkout,...saved(checkout)});
-    await reference(scope.target,state.revision,state.fingerprint);
     return workspace.saveContext(c,c.generation,{nativeCheckout:checkout,state:'ready',baseRevision:checkout.baseVersion,baseSnapshot:shared.snapshot,workingSnapshot:snapshot});
    },
    saved:async(scope:Scope)=>{state.saves++;const checkout=workspace.context(scope).nativeCheckout!;
@@ -87,7 +86,7 @@ async function fixture(t:test.TestContext){
 
 // Manual merge runs with --close to cover disposal of the pristine checkout; automatic publication keeps the
 // context open in its checkout, so nothing is released.
-for(const policy of ['manual','after-save','after-edit'])test('pristine native open/save avoids check-in and keeps its revision: '+policy,async t=>{
+for(const policy of ['manual','after-save','after-edit'])test('a checkout Ghidra reports unmodified avoids check-in and keeps its revision: '+policy,async t=>{
  const {f,app,workspace,selected,scope,state,releaseParameters}=await fixture(t);
  await f.json(app,['ghidra','sync-policy','set',...scope,'--publish',policy,'--refresh','manual']);
  const args=policy==='manual'?['ghidra','merge',...scope,'--request-id','untouched-merge','--close']:['ghidra','save',...scope,'--request-id','untouched-save'];
@@ -97,7 +96,7 @@ for(const policy of ['manual','after-save','after-edit'])test('pristine native o
  const closing=policy==='manual';
  assert.equal(state.publications,0);assert.equal(state.updates,1);assert.equal(state.drops,closing?1:0);
  assert.equal(workspace.model(selected.target).sharedRevision,1);assert.equal(workspace.context(selected).nativeCheckout!.state,closing?'dropped':'active');
- if(closing){assert.equal(releaseParameters[0]!.fingerprint,base);assert.equal(releaseParameters[0]!.opened,opened);}else assert.equal(releaseParameters.length,0);
+ if(closing){assert.equal(releaseParameters[0]!.fingerprint,base);assert.equal(releaseParameters[0]!.opened,undefined);}else assert.equal(releaseParameters.length,0);
  const saves=state.saves;assert.deepEqual(await f.json(app,args),result);assert.equal(state.updates,1);assert.equal(state.saves,saves);
  const again=await f.json(app,['ghidra','open',...scope]) as any;
  assert.equal(again.session,selected.session);assert.equal(again.target,selected.target);assert.equal(again.baseRevision,'R1');assert.equal(again.sharedRevision,'R1');
@@ -108,7 +107,7 @@ for(const policy of ['manual','after-save','after-edit'])test('pristine native o
 for(const policy of ['manual','after-save'])test('real saved native edits publish with zero CLI diagnostic changes: '+policy,async t=>{
  const {f,app,workspace,selected,scope,state,beforePublication}=await fixture(t);
  await f.json(app,['ghidra','sync-policy','set',...scope,'--publish',policy,'--refresh','manual']);
- const checkout=workspace.context(selected).nativeCheckout!;state.fingerprint=edited;
+ const checkout=workspace.context(selected).nativeCheckout!;state.fingerprint=edited;state.modified=true;
  assert.equal(workspace.context(selected).scalars.length+workspace.context(selected).complexChanges.length,0);
  const result=await f.json(app,[...['ghidra',policy==='manual'?'merge':'save'],...scope]) as any;
  const publication=policy==='manual'?result:result.automatic.publication;
@@ -116,22 +115,15 @@ for(const policy of ['manual','after-save'])test('real saved native edits publis
  assert.equal(state.publications,1);assert.equal(beforePublication[0]!.checkoutId,checkout.checkoutId);assert.equal(state.drops,1);
 });
 
-for(const patch of [{fileId:'another-file'},{origin:'ghidra://127.0.0.1:9999'},{repository:'another-repository'},{version:2},{base:edited},{target:'t_another'}])
- test('unbound pristine-open proof cannot suppress native publication: '+JSON.stringify(patch),async t=>{
-  const {f,app,selected,scope,state,reference}=await fixture(t);await reference(selected.target,1,opened,patch);
-  const result=await f.json(app,['ghidra','merge',...scope]) as any;
-  assert.equal(result.state,'merged');assert.equal(result.sharedRevision,'R2');assert.equal(state.publications,1);
- });
-
-test('native Update ancestry and incoming work survive a proof that only names the old base',async t=>{
+test('native Update ancestry and incoming work survive when the checkout holds private work',async t=>{
  const {f,app,workspace,selected,scope,state,bases,beforePublication}=await fixture(t),original=workspace.context(selected).nativeCheckout!;
- bases.set(2,incoming);state.revision=2;
+ bases.set(2,incoming);state.revision=2;state.fingerprint=edited;state.modified=true;
  const result=await f.json(app,['ghidra','merge',...scope]) as any;
  assert.equal(result.state,'merged');assert.equal(result.sharedRevision,'R3');assert.equal(state.publications,1);
  assert.equal(beforePublication[0]!.checkoutId,original.checkoutId);assert.equal(beforePublication[0]!.baseVersion,2);
 });
 
-test('an incoming native Update that exactly matches its new base creates no further version',async t=>{
+test('an incoming native Update that leaves the checkout unmodified creates no further version',async t=>{
  const {f,app,workspace,selected,scope,state,bases}=await fixture(t);
  bases.set(2,incoming);state.revision=2;state.fingerprint=incoming;state.modified=false;
  const result=await f.json(app,['ghidra','merge',...scope]) as any;
@@ -139,17 +131,9 @@ test('an incoming native Update that exactly matches its new base creates no fur
  assert.equal(workspace.context(selected).nativeCheckout!.baseVersion,2);assert.equal(workspace.model(selected.target).sharedRevision,2);
 });
 
-test('native Update can be empty against a proved pristine-open state of its new base',async t=>{
- const {f,app,workspace,selected,scope,state,bases,reference}=await fixture(t),checkout=workspace.context(selected).nativeCheckout!;
- bases.set(2,incoming);state.revision=2;state.fingerprint='f'.repeat(64);await reference(selected.target,2,state.fingerprint);
- const result=await f.json(app,['ghidra','merge',...scope]) as any;
- assert.equal(result.state,'empty');assert.equal(result.sharedRevision,'R2');assert.equal(state.publications,0);
- assert.equal(workspace.context(selected).nativeCheckout!.checkoutId,checkout.checkoutId);assert.equal(workspace.context(selected).nativeCheckout!.baseVersion,2);
-});
-
 // Only an explicitly closing merge disposes an empty context; automatic publication keeps it open.
 for(const automatic of [false])for(const phase of ['release','drop','result'])
- test(`interrupted pristine empty cleanup retrieves its request without native replay (${automatic?'after-save':'merge --close'}, ${phase})`,async t=>{
+ test(`interrupted empty cleanup retrieves its request without native replay (${automatic?'after-save':'merge --close'}, ${phase})`,async t=>{
   const {f,app,workspace,backend,selected,scope,state}=await fixture(t);
   if(automatic)await f.json(app,['ghidra','sync-policy','set',...scope,'--publish','after-save','--refresh','manual']);
   if(phase==='result'){
@@ -166,7 +150,7 @@ for(const automatic of [false])for(const phase of ['release','drop','result'])
   assert.deepEqual(await f.json(app,args),result);assert.equal(state.updates,1);
  });
 
-for(const patch of [{saved:{fileId,version:1,fingerprint:edited}},{baseVersion:2},{checkoutId:999},{state:'unknown'},{modified:undefined}])
+for(const patch of [{modified:true},{baseVersion:2},{checkoutId:999},{state:'unknown'},{modified:undefined}])
  test('unproved empty completion stays unknown without a check-in: '+JSON.stringify(patch),async t=>{
   const {f,app,workspace,selected,scope,state}=await fixture(t);state.failCleanup='drop';
   const args=['ghidra','merge',...scope,'--request-id','unproved-empty','--close'];

@@ -12,7 +12,7 @@ import {processIdentity} from './tool-runtime/identity.js';
 import { CliError, type CommandContext } from '@eyeauras/cli-factory';
 import {runtimeProcesses} from './runtime-manager.js';
 import { type ChildProcess } from 'node:child_process';
-import { randomUUID, randomBytes } from 'node:crypto';
+import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { mkdir,mkdtemp, open, readFile, readdir, lstat, rename, link, realpath,copyFile,chmod,writeFile,unlink,rm,stat } from 'node:fs/promises';
 import {constants} from 'node:fs';
 import { join, delimiter, sep, resolve, dirname, basename } from 'node:path';
@@ -81,6 +81,8 @@ async function directoryIdentity(path:string){
 const unprovedSaves=new WeakSet<object>();
 /** Failures to prove the end of a worker that was already asked to end. */
 const unprovedStops=new WeakSet<object>();
+/** Identity of one immutable repository version, as the native reader names it (InsightNativeFingerprint.version). */
+const versionIdentity=(fileId:string,revision:number)=>createHash('sha256').update('insight-saved-state-v1|server|'+fileId+'|'+revision).digest('hex');
 export class GhidraContexts {
   readonly nativeEngine='native-checkout-v1' as const;
   constructor(private readonly workspace: Workspace, private readonly inputs: NativeInputs,
@@ -103,7 +105,7 @@ export class GhidraContexts {
       write:q=>server.nativeMigration(binding,q),
       snapshots:async paths=>{const value=await server.nativeMigration(binding,{operation:'snapshots',snapshots:paths});return Array.isArray(value.items)?value.items.map(object):[];},
       verify:async(t,owner,candidate)=>{
-        const result=await server.nativeRead(binding,{operation:'verify',path:programPath(t.id),sourceSha:t.binarySha256,fileId:owner.fileId,version:Number(owner.version)+1,marker:owner.marker,fingerprint:candidate.fingerprint});
+        const result=await server.nativeRead(binding,{operation:'verify',path:programPath(t.id),sourceSha:t.binarySha256,fileId:owner.fileId,version:Number(owner.version)+1,marker:owner.marker,fingerprint:candidate.fingerprint,bytes:true});
         if(result.state!=='verified'||result.version!==Number(owner.version)+1)fail('unknown','Migration independent exact-version readback is unproved; check-in will not be retried.');
         const exact=await server.nativeRead(binding,{operation:'migration-probe',path:programPath(t.id),sourceSha:t.binarySha256,version:Number(owner.version)+1,fileId:owner.fileId});
         if(exact.programIdentity!==owner.programIdentity)fail('binding','Migrated program bytes or load identity differ.');
@@ -602,12 +604,7 @@ export class GhidraContexts {
         const observed=await this.nativeOperation(checkout,'status');
         if(observed.state!=='ready'||observed.checkoutId!==checkout.checkoutId)fail('binding','This runtime cannot open the native checkout without changing it; the project is retained.');
       }
-      const first=!await exists(join(root,'process.json'));
-      // Missing process/control receipts are not evidence about the saved project. Prove its bytes before launch.
-      const created=this.created.get(checkout.root);this.created.delete(checkout.root);
-      const fresh=created&&created.checkoutId===checkout.checkoutId&&created.fileId===checkout.fileId?created:undefined;
-      const continued=fresh?undefined:await this.continuedObservation(checkout);
-      const pristine=(first||continued?await this.pristineNative(context,checkout,undefined,fresh??continued):undefined)??await this.discardedPristine(context,checkout);
+      this.created.delete(checkout.root);
       record=await this.launch(root,target,'context',checkout.path,'headless',context.id);
       const project=object(await record.http.call('/open_project',{path:join(root,'view.gpr')}));
       if(project.success===false)fail('launch','Native working project could not be reopened.');
@@ -618,77 +615,10 @@ export class GhidraContexts {
       record.binding.viewEpoch=context.viewEpoch??0;
       await durable(join(root,'process.json'),record.binding);
       await durable(join(this.directory(),'context',context.id,'current.json'),record.binding);
-      const generation=pristine?await this.recordOpened(context,checkout,record,pristine):undefined;
-      // The post-publication proof covers exactly one launch.
-      if(continued)await rm(join(checkout.root,'continued.json'),{force:true});
+      await rm(join(checkout.root,'continued.json'),{force:true});
       if(context.workingSnapshot)await recordLifecycle(this.workspace,context.id,{at:new Date().toISOString(),event:'restore',reason:'saved_snapshot',pid:record.binding.pid});
-      return generation===undefined?record:{...record,generation};
+      return record;
     } catch(error){if(record)await this.stopRecord(record,false,true,'startup_failed');else this.capacity.slots.delete(context.id);throw error;}
-  }
-  private async pristineNative(context:GhidraContext,checkout:NativeCheckout,discard?:{request:string;files:string[]},created?:Record<string,unknown>):Promise<Record<string,unknown>|undefined>{
-    if(!context.workingSnapshot||!context.baseSnapshot||context.scalars.length||context.complexChanges.length||context.debugger?.traces.length||
-      this.workspace.uncertainOutcome(context)||this.workspace.activePublication(context.target))return;
-    const read=async(artifact:Artifact)=>object(JSON.parse(await readFile(await this.workspace.artifacts.verify(artifact),'utf8')));
-    const [local,base]=[await read(context.workingSnapshot),await read(context.baseSnapshot)];
-    if(base.source!=='server'||base.version!==checkout.baseVersion||base.fileId!==checkout.fileId||local.fingerprint!==base.fingerprint||
-      base.origin!==checkout.origin||base.repository!==checkout.repository)return;
-    // A creation in this command already observed the closed checkout from a helper that never ran agent code.
-    const observed=created??await this.nativeOperation(checkout,'status');
-    if(observed.state!=='ready'||observed.checkedOut!==true||observed.modified!==false||observed.recoverable!==false||observed.fileId!==checkout.fileId||
-      observed.checkoutId!==checkout.checkoutId||observed.baseVersion!==checkout.baseVersion||!Array.isArray(observed.projectFiles)||
-      stable([...observed.projectFiles].sort())!==stable([basename(checkout.path),...(discard?.files??[])].sort()))return;
-    const saved=object(observed.saved);
-    if(saved.fingerprint!==base.fingerprint||saved.fileId!==checkout.fileId||saved.version!==checkout.baseVersion)return;
-    return {fingerprint:saved.fingerprint,fileId:checkout.fileId,checkoutId:checkout.checkoutId,baseVersion:checkout.baseVersion,
-      ...(discard?{discardRequest:discard.request,projectFiles:observed.projectFiles}:{})};
-  }
-  /** A completed discard replaces its checkout inside the same root, retaining its process and backup receipts. */
-  private async discardedPristine(context:GhidraContext,checkout:NativeCheckout):Promise<Record<string,unknown>|undefined>{
-    if(!context.workingSnapshot||!context.baseSnapshot||context.scalars.length||context.complexChanges.length||context.debugger?.traces.length||
-      this.workspace.unresolved(context).some(request=>request.operation!=='ghidra.open')||this.workspace.uncertainOutcome(context)||this.workspace.activePublication(context.target))return;
-    const read=async(artifact:Artifact)=>object(JSON.parse(await readFile(await this.workspace.artifacts.verify(artifact),'utf8')));
-    const [local,base]=await Promise.all([read(context.workingSnapshot),read(context.baseSnapshot)]);
-    if(local.source!=='checkout'||stable(local.checkout)!==stable(checkout)||local.fileId!==checkout.fileId||local.version!==checkout.baseVersion||
-      local.fingerprint!==base.fingerprint||base.source!=='server'||base.version!==checkout.baseVersion||base.fileId!==checkout.fileId||
-      base.origin!==checkout.origin||base.repository!==checkout.repository)return;
-    const directory=join(checkout.root,'operations');let names:string[];
-    try{names=await readdir(directory);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}
-    const {owner}=await this.nativeOwner(checkout),proofs:{request:string;files:string[]}[]=[];
-    for(const name of names.filter(name=>/^q_[a-f0-9-]{36}-discard\.json$/.test(name))){
-      const journal=object(JSON.parse(await readFile(join(directory,name),'utf8'))),q=object(journal.request??{}),result=object(journal.result??{}),saved=object(result.saved??{}),before=object(journal.before??{});
-      if(q.operation!=='discard'||q.request+'-discard.json'!==name||q.root!==checkout.root||q.fileId!==checkout.fileId||stable(q.owner)!==stable(owner)||
-        !Number.isSafeInteger(q.checkoutId)||Number(q.checkoutId)<0||q.checkoutId===checkout.checkoutId||journal.checkoutId!==q.checkoutId||
-        !Number.isSafeInteger(journal.baseVersion)||Number(journal.baseVersion)<1||Number(journal.baseVersion)>checkout.baseVersion||
-        before.fileId!==checkout.fileId||before.version!==journal.baseVersion||typeof before.fingerprint!=='string'||!/^[a-f0-9]{64}$/.test(before.fingerprint)||
-        result.state!=='discarded'||result.modified!==false||result.checkoutId!==checkout.checkoutId||result.baseVersion!==checkout.baseVersion||
-        saved.fileId!==checkout.fileId||saved.version!==checkout.baseVersion||saved.fingerprint!==base.fingerprint||typeof result.retainedKeepFile!=='string')continue;
-      // This inventory permits recapturing only the main program's open-time rewrite. It never grants backup disposal.
-      const inventory=journal.backupFilesAfter??journal.backupFilesBefore;
-      const files=Object.keys(object(inventory??result.disposableBackups??{}));
-      if(files.some(file=>!this.nativeKeepName(checkout,file))||inventory!==undefined&&Object.values(object(inventory)).some(value=>typeof value!=='string'||!value)||
-        result.retainedKeepFile!==''&&!files.includes(result.retainedKeepFile))continue;
-      proofs.push({request:String(q.request),files});
-    }
-    if(proofs.length===1)return this.pristineNative(context,checkout,proofs[0]);
-  }
-  /**
-   * Opening a checkout lets Ghidra rewrite its saved buffers before any caller runs. A proved pristine initial or
-   * replacement checkout captures those bytes as its new receipt and a no-work state of that shared version.
-   */
-  private async recordOpened(scope:Scope,checkout:NativeCheckout,record:Running,preOpen:Record<string,unknown>):Promise<number|undefined>{
-    const context=this.workspace.context(scope);if(!context.workingSnapshot||!context.baseSnapshot)return;
-    const read=async(artifact:Artifact)=>object(JSON.parse(await readFile(await this.workspace.artifacts.verify(artifact),'utf8')));
-    const [local,base]=[await read(context.workingSnapshot),await read(context.baseSnapshot)];
-    if(base.source!=='server'||base.version!==checkout.baseVersion||base.fileId!==checkout.fileId||local.fingerprint!==base.fingerprint||base.origin!==checkout.origin||base.repository!==checkout.repository||
-      preOpen.fingerprint!==base.fingerprint||preOpen.fileId!==checkout.fileId||preOpen.checkoutId!==checkout.checkoutId||preOpen.baseVersion!==checkout.baseVersion)return;
-    const snapshot=await this.capture(record),saved=await read(snapshot),opened=text(saved.fingerprint);
-    if(opened!==base.fingerprint){
-      const root=join(this.directory(),'shared-views',context.target,'opened'),path=join(root,'v'+checkout.baseVersion+'-'+opened+'.json');
-      await mkdir(root,{recursive:true,mode:0o700});
-      await durable(path,{schema:2,target:context.target,origin:checkout.origin,repository:checkout.repository,version:checkout.baseVersion,fileId:checkout.fileId,base:base.fingerprint,opened,preOpen,
-        runtimeFingerprint:this.inputs.fingerprint,context:context.id,at:new Date().toISOString()});
-    }
-    return this.workspace.saveContext(scope,context.generation,{workingSnapshot:snapshot}).generation;
   }
   private async createNative(scope:Scope):Promise<GhidraContext>{
     const context=this.workspace.context(scope),target=this.workspace.target(scope.target),server=this.server(),binding=await server.ensure();
@@ -806,7 +736,7 @@ export class GhidraContexts {
     // is not read back from the server; its view is the one that was checked in. Only a check-in whose answer was lost
     // is settled from history (`recover`).
     const revision=publication.expectedRevision+1,binding=await this.server().ensure();
-    await this.rememberVersion(publication.target,binding,{state:'verified',version:revision,fileId:checkout.fileId,fingerprint:text(saved.fingerprint)});
+    await this.rememberVersion(publication.target,binding,{state:'verified',version:revision,fileId:checkout.fileId,fingerprint:versionIdentity(checkout.fileId,revision)});
     const shared=await this.serverView(publication.target,revision,checkout.fileId);
     return {state:'published' as const,revision,snapshot:shared.snapshot,observation:value};
   }
@@ -823,7 +753,7 @@ export class GhidraContexts {
     const program=basename(checkout.path);
     const valid=(value:Record<string,unknown>)=>{const saved=object(value.saved??{});
       return value.checkedOut===true&&value.modified===false&&value.recoverable===false&&value.fileId===checkout.fileId&&value.checkoutId===checkout.checkoutId&&
-        value.baseVersion===checkout.baseVersion&&saved.fileId===checkout.fileId&&saved.version===checkout.baseVersion&&saved.fingerprint===base.fingerprint&&
+        value.baseVersion===checkout.baseVersion&&saved.fileId===checkout.fileId&&saved.version===checkout.baseVersion&&
         base.source==='server'&&base.version===checkout.baseVersion&&base.fileId===checkout.fileId&&Array.isArray(value.projectFiles);};
     if(observed.state!=='checked_in'||!valid(observed))return false;
     let observation=observed;const files=(value:Record<string,unknown>)=>(value.projectFiles as unknown[]).map(String);
@@ -853,8 +783,7 @@ export class GhidraContexts {
     if(checkout.state!=='verified')fail('blocked','Only a verified native publication can dispose its project.');
     const shared=object(JSON.parse(await readFile(await this.workspace.artifacts.verify(context.baseSnapshot!),'utf8')));
     if(shared.source!=='server'||shared.version!==checkout.baseVersion||shared.fileId!==checkout.fileId)fail('binding','Verified native disposal reference changed.');
-    const parameters={verifiedVersion:checkout.baseVersion,fingerprint:text(shared.fingerprint),...(checkout.opened?{opened:checkout.opened,
-      openedVerified:this.workspace.unchangedBuffers(context.target,shared,checkout.opened)}:{})};
+    const parameters={verifiedVersion:checkout.baseVersion,fingerprint:text(shared.fingerprint)};
     let released:Record<string,unknown>;
     try{released=await this.nativeOperation(checkout,'release',parameters);}
     catch(error){await this.retainNative(scope,checkout,request);throw error;}
@@ -881,15 +810,11 @@ export class GhidraContexts {
   async finishEmptyNative(scope:Scope,request?:string){
     const context=this.workspace.context(scope);if(!context.nativeCheckout)fail('binding','Native checkout is absent.');
     if(context.nativeCheckout.state==='verified'||context.nativeCheckout.state==='dropped'){await this.dropNative(scope,request);return;}
-    // No new server version; the independent base view must equal all saved local buffers.
-    const local=object(JSON.parse(await readFile(await this.workspace.artifacts.verify(context.workingSnapshot!),'utf8'))),base=object(JSON.parse(await readFile(await this.workspace.artifacts.verify(context.baseSnapshot!),'utf8')));
-    if(!this.workspace.unchangedBuffers(context.target,base,local.fingerprint))fail('binding','An unchanged native checkout differs from its shared base.');
-    // The release authorizes exactly these proved no-work bytes. Ghidra may flag a checkout modified while its
-    // whole buffer file still equals the base, so the proof is passed even then.
-    const opened={opened:text(local.fingerprint)};
+    // No new server version: Ghidra reported this checkout unmodified, and the release asks it again.
+    if(!this.workspace.unchangedNative(context))fail('binding','A native checkout that Ghidra reports modified holds private work.');
     const {opened:previousOpened,...checkout}=context.nativeCheckout;
     // Keep the original saved view and diagnostics until release succeeds. A refused release is still private work.
-    this.workspace.saveContext(scope,context.generation,{state:'stopped',nativeCheckout:{...checkout,...opened,state:'verified'}});
+    this.workspace.saveContext(scope,context.generation,{state:'stopped',nativeCheckout:{...checkout,state:'verified'}});
     await this.dropNative(scope,request);
   }
   /** Close and GC drop a working copy only when Ghidra itself reports no private change. */
@@ -900,11 +825,9 @@ export class GhidraContexts {
     if(checkout.state==='verified'){await this.dropNative(scope);return true;}
     const base=object(JSON.parse(await readFile(await this.workspace.artifacts.verify(context.baseSnapshot!),'utf8'))),observed=await this.nativeOperation(checkout,'status');
     const fingerprint=observed.saved&&typeof observed.saved==='object'?(observed.saved as Record<string,unknown>).fingerprint:undefined;
-    // Ghidra reports its own open rewrite as a modification; only exact no-work bytes (the base or a recorded
-    // pristine-open state, compared over the whole buffer file) may carry it.
+    // Ghidra's own, fresh answer decides whether the checkout holds work.
     if(base.source!=='server'||base.version!==checkout.baseVersion||observed.state!=='ready'||observed.checkedOut!==true||observed.recoverable!==false||observed.fileId!==checkout.fileId||
-      observed.checkoutId!==checkout.checkoutId||observed.baseVersion!==checkout.baseVersion||!this.workspace.unchangedBuffers(context.target,base,fingerprint)||
-      typeof observed.modified!=='boolean'||
+      observed.checkoutId!==checkout.checkoutId||observed.baseVersion!==checkout.baseVersion||observed.modified!==false||
       // Backups are checked by the native release itself: each must be proved disposable by this checkout's journals.
       !Array.isArray(observed.projectFiles)||observed.projectFiles.some(name=>name!==basename(checkout.path)&&!this.nativeKeepName(checkout,String(name))))return false;
     // The release accepts exactly the observed bytes, never the older receipt.
@@ -983,13 +906,10 @@ export class GhidraContexts {
     catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return {state:'unknown' as const};throw error;}
     const q=object(journal.request),result=object(journal.result??{}),saved=object(result.saved??{}),{owner}=await this.nativeOwner(checkout);
     const shared=object(JSON.parse(await readFile(await this.workspace.artifacts.verify(context.baseSnapshot!),'utf8')));
-    // An older opened proof cannot undo a live checkout. The native release guard can still reconcile an
-    // already completed release, or independently establish that the original checkout survived refusal.
-    const pendingOpened=typeof checkout.opened==='string'&&/^[a-f0-9]{64}$/.test(checkout.opened)&&checkout.opened===saved.fingerprint;
     if(q.request!==request||q.root!==checkout.root||q.fileId!==checkout.fileId||q.checkoutId!==checkout.checkoutId||stable(q.owner)!==stable(owner)||result.state!=='updated'||typeof result.modified!=='boolean'||
       result.checkoutId!==checkout.checkoutId||result.baseVersion!==checkout.baseVersion||saved.fileId!==checkout.fileId||saved.version!==checkout.baseVersion||
       shared.source!=='server'||shared.version!==checkout.baseVersion||shared.fileId!==checkout.fileId||shared.origin!==checkout.origin||shared.repository!==checkout.repository||
-      !this.workspace.unchangedBuffers(context.target,shared,saved.fingerprint)&&!pendingOpened)return {state:'unknown' as const};
+      result.modified!==false)return {state:'unknown' as const};
     await this.dropNative(scope,request);return {state:'verified' as const,revision:checkout.baseVersion};
   }
   async discardNative(scope:Scope,request:string){
@@ -1030,7 +950,6 @@ export class GhidraContexts {
     if(value.modified!==false)fail('unknown','Native discard did not establish an unchanged checkout.');
     const next={...checkout,checkoutId:Number(value.checkoutId),baseVersion:version(value.baseVersion)};delete next.conflict;
     const shared=await this.serverView(scope.target,next.baseVersion,next.fileId),snapshot=await this.nativeReceipt(next,object(value.saved));
-    if(shared.value.fingerprint!==object(value.saved).fingerprint)fail('unknown','Discarded checkout differs from independent server readback.');
     this.observeNativeShared(scope.target,shared);
     this.workspace.saveContext(scope,context.generation,{nativeCheckout:next,state:'stopped',baseRevision:next.baseVersion,baseSnapshot:shared.snapshot,workingSnapshot:snapshot,scalars:[],complexChanges:[],viewEpoch:(context.viewEpoch??0)+1});
     return {baseRevision:next.baseVersion,retainedKeepFile:String(value.retainedKeepFile)};
@@ -1635,7 +1554,7 @@ public class ${name} extends GhidraScript {
     const {binding}=await this.nativeOwner(checkout),target=this.workspace.target(publication.target),revisionNumber=publication.expectedRevision+1;
     let value:Record<string,unknown>;
     try{value=await this.server().nativeRead(binding,{operation:'verify',path:checkout.path,sourceSha:target.binarySha256,fileId:checkout.fileId,
-      version:revisionNumber,marker:'insight native '+publication.id,fingerprint:saved.fingerprint});}
+      version:revisionNumber,marker:'insight native '+publication.id});}
     catch(error){
       const failure=error as {code?:string;message?:string;result?:{diagnostic?:string}};
       // The native reader transports a missing success marker as an error. Its negative
@@ -1647,7 +1566,6 @@ public class ${name} extends GhidraScript {
     // The marker-verified read already opened this exact version; its identity seeds the version view.
     if(value.fileId===checkout.fileId)await this.rememberVersion(publication.target,binding,value);
     const shared=await this.serverView(publication.target,revisionNumber,checkout.fileId);
-    if(object(shared.value).fingerprint!==saved.fingerprint)return {state:'unknown'};
     return {state:'verified',revision:revisionNumber,snapshot:shared.snapshot};
   }
   /** Only the completed head-race branch before checkin() has this journal shape. */
@@ -1899,13 +1817,7 @@ public class ${name} extends GhidraScript {
       await rm(join(binding.root,'parked.json'),{force:true});
       const live=await this.verified(binding,target);
       await recordLifecycle(this.workspace,context.id,{at:new Date().toISOString(),event:'restore',reason:'saved_snapshot',pid:binding.pid});
-      // A continued checkout records Ghidra's open-time rewrite exactly as a relaunch would.
-      const continued=await this.continuedObservation(checkout);
-      if(continued){
-        const pristine=await this.pristineNative(this.workspace.context(scope),checkout,undefined,continued);
-        if(pristine)await this.recordOpened(scope,checkout,live,pristine);
-        await rm(join(checkout.root,'continued.json'),{force:true});
-      }
+      await rm(join(checkout.root,'continued.json'),{force:true});
       const settled=this.workspace.context(scope);this.workspace.saveContext(scope,settled.generation,{state:'ready'});
     }catch{
       // Reopen failed: the next command relaunches the worker on its saved project.

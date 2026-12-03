@@ -4,28 +4,32 @@ import db.buffers.InsightBlockTransfer;
 import ghidra.program.database.ProgramDB;
 import ghidra.program.model.listing.Program;
 
-/** Saved native buffers only; never fabricates or replaces native ancestry/change sets. */
+/**
+ * `of` and `content` read a whole database and are for the two places where the coordinator itself copies or
+ * converts one (initial publication, legacy migration). Native checkouts are identified by `saved` and `version`.
+ */
 public final class InsightNativeFingerprint {
     public static String of(Program p)throws Exception {
         if(p.isChanged())throw new IllegalStateException("Program has unsaved changes");
         return InsightBlockTransfer.fingerprint(((ProgramDB)p).getDBHandle().getBufferMgr().getSourceFile());
     }
-    private static final java.util.Map<Object,String> SAVED=java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
     /**
-     * The same fingerprint for a long-lived worker, hashed once per saved state. The buffer manager reads its
-     * source file and never writes it: every save writes another file and installs that as the new source object.
-     * The same source object therefore names the same saved buffers, and its fingerprint is remembered for as
-     * long as that object lives. Helpers that prove bytes for publication keep hashing with {@link #of}.
+     * Identity of one saved state of a local file, from what Ghidra itself keeps: the file, its base version and
+     * the version of its local buffer file, which Ghidra advances on every save. No bytes are read.
+     * It names a saved state so that a later request can tell whether it still looks at the same one; it says
+     * nothing about content, and whether a checkout holds work is Ghidra's own `modifiedSinceCheckout()`.
      */
     public static String saved(Program p)throws Exception {
         if(p.isChanged())throw new IllegalStateException("Program has unsaved changes");
-        Object source=((ProgramDB)p).getDBHandle().getBufferMgr().getSourceFile();
-        if(source==null)throw new IllegalStateException("Program has no saved buffers");
-        String known=SAVED.get(source);if(known!=null)return known;
-        String fingerprint=InsightBlockTransfer.fingerprint((db.buffers.BufferFile)source);
-        // A save that completed while hashing installed another source; only an unchanged one is remembered.
-        if(p.isChanged()||((ProgramDB)p).getDBHandle().getBufferMgr().getSourceFile()!=source)throw new IllegalStateException("Saved native view changed while hashing");
-        SAVED.put(source,fingerprint);return fingerprint;
+        var file=p.getDomainFile();Object source=((ProgramDB)p).getDBHandle().getBufferMgr().getSourceFile();
+        if(!(source instanceof db.buffers.LocalManagedBufferFile local))return of(p);
+        // Only what the local project knows: a worker's project is not connected to the repository server.
+        return identity("local|"+file.getFileID()+"|"+(file.isCheckedOut()?"base "+file.getVersion():"private")+"|"+local.getVersion());
+    }
+    /** Identity of one immutable version of a repository item. */
+    public static String version(String fileId,int version)throws Exception {return identity("server|"+fileId+"|"+version);}
+    private static String identity(String value)throws Exception {
+        return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(("insight-saved-state-v1|"+value).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
     }
     /**
      * Every saved record except what opening a program writes by itself: the derived Metadata table, rebuilt

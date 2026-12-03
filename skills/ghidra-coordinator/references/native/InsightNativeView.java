@@ -43,7 +43,7 @@ public class InsightNativeView extends GhidraScript {
     }
     private Map<String,Object> saved(String fingerprint){
         var c=((ProgramDB)currentProgram).getChanges();
-        return Map.of("fingerprint",fingerprint,"version",currentProgram.getDomainFile().getVersion(),"fileId",currentProgram.getDomainFile().getFileID(),
+        return Map.of("fingerprint",fingerprint,"modified",currentProgram.getDomainFile().isCheckedOut()&&currentProgram.getDomainFile().modifiedSinceCheckout(),"version",currentProgram.getDomainFile().getVersion(),"fileId",currentProgram.getDomainFile().getFileID(),
             "dataTypeChanges",c.getDataTypeChanges(),"dataTypeAdditions",c.getDataTypeAdditions(),"symbolChanges",c.getSymbolChanges(),"symbolAdditions",c.getSymbolAdditions());
     }
 }

@@ -338,38 +338,15 @@ export class Workspace {
     return this.db.prepare("SELECT data FROM requests WHERE context=? AND state='failed'").all(this.context(scope).id).map(row=>JSON.parse(String(row.data)) as ResearchRequest)
       .some(row=>!row.dropped&&(row.result as {outcome?:unknown}|undefined)?.outcome==='unknown');
   }
-  /** Receipt-only comparison; native state is verified separately before any release. */
+  /**
+   * Whether the working copy holds no private work, as Ghidra itself reported it when the copy was last saved or
+   * observed (`modifiedSinceCheckout`). Native state is observed again before any release.
+   */
   unchangedNative(context:GhidraContext):boolean {
     if(context.nativeCheckout?.state==='verified')return true;
-    if(context.workingSnapshot?.kind!=='native'||context.baseSnapshot?.kind!=='native')return false;
-    try{
-      const [local,base]=[context.workingSnapshot,context.baseSnapshot].map(value=>JSON.parse(readFileSync(this.artifacts.path(value),'utf8')));
-      return this.unchangedBuffers(context.target,base,local.fingerprint);
-    }catch{return false;}
-  }
-  /**
-   * Saved buffers hold no private work when they equal the shared base, or equal what Ghidra itself wrote when a
-   * worker opened a pristine checkout of that base. Equal bytes are the proof; what Ghidra rewrote is irrelevant.
-   */
-  unchangedBuffers(target:string,base:Record<string,unknown>,fingerprint:unknown):boolean {
-    if(typeof fingerprint!=='string'||!/^[a-f0-9]{64}$/.test(fingerprint)||base.source!=='server'||typeof base.fingerprint!=='string')return false;
-    return fingerprint===base.fingerprint||this.openedReferences(target,base).has(fingerprint);
-  }
-  /** Saved buffers of pristine checkouts of one shared version, as each was left by its worker's own open. */
-  openedReferences(target:string,base:Record<string,unknown>):Set<string> {
-    const revision=Number(base.version);
-    const found=new Set<string>(),root=join(this.directory,'ghidra-native','shared-views',id(target),'opened');let names:string[];
-    try{names=readdirSync(root);}catch{return found;}
-    for(const name of names){
-      const match=/^v(\d+)-([a-f0-9]{64})\.json$/.exec(name);if(!match||Number(match[1])!==revision)continue;
-      try{
-        const row=JSON.parse(readFileSync(join(root,name),'utf8'));
-        // Earlier receipts inferred pristine state from control metadata alone; they cannot authorize deletion.
-        if(row.schema===2&&row.preOpen?.fingerprint===base.fingerprint&&row.preOpen.fileId===base.fileId&&row.preOpen.baseVersion===revision&&
-          Number.isSafeInteger(row.preOpen.checkoutId)&&row.preOpen.checkoutId>=0&&row.target===target&&row.version===revision&&row.fileId===base.fileId&&row.base===base.fingerprint&&row.origin===base.origin&&row.repository===base.repository&&row.opened===match[2])found.add(match[2]!);
-      }catch{}
-    }
-    return found;
+    if(context.workingSnapshot?.kind!=='native')return false;
+    try{const local=JSON.parse(readFileSync(this.artifacts.path(context.workingSnapshot),'utf8'));return local.source==='checkout'&&local.modified===false;}
+    catch{return false;}
   }
   /** Another context's unresolved operation may still need this checkout's private view. */
   checkoutReferenced(context:GhidraContext,root=context.nativeCheckout?.root):boolean {

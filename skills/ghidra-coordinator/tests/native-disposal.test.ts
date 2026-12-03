@@ -75,11 +75,11 @@ async function fixture(t:test.TestContext){
  const shared=await receipt({schema:1,engine:'native-checkout-v1',source:'server',version:1,fileId:'file',fingerprint:base,origin:checkout.origin,repository:checkout.repository});
  workspace.establishModel(target.id,1,shared);
  const context=workspace.saveContext(c,c.generation,{state:'stopped',nativeCheckout:checkout,baseRevision:1,baseSnapshot:shared,
-  workingSnapshot:await receipt({source:'checkout',checkout,version:1,fileId:'file',fingerprint:base})});
+  workingSnapshot:await receipt({source:'checkout',checkout,version:1,fileId:'file',fingerprint:base,modified:false})});
  const backend=new GhidraContexts(workspace,{fingerprint:checkout.runtimeFingerprint} as NativeInputs,{profile:{values:{}}} as CommandContext);
  const calls:{operation:string;parameters:Record<string,unknown>}[]=[],events:string[]=[];
  const state={fingerprint:base,modified:false,recoverable:false,files:[target.id+'.bin'],release:'released',drop:'dropped',launchFailure:'',status:{} as Record<string,unknown>};
- const saved=()=>({fingerprint:state.fingerprint,fileId:'file',version:1});
+ const saved=()=>({fingerprint:state.fingerprint,modified:state.modified,fileId:'file',version:1});
  const observed=()=>({state:'ready',checkedOut:true,modified:state.modified,recoverable:state.recoverable,fileId:'file',checkoutId:3,baseVersion:1,saved:saved(),projectFiles:state.files,...state.status});
  const nativeReceipt=(b:NativeCheckout,v:Record<string,unknown>)=>(backend as unknown as {nativeReceipt(b:NativeCheckout,v:Record<string,unknown>):Promise<Artifact>}).nativeReceipt(b,v);
  let record:unknown;
@@ -99,7 +99,6 @@ async function fixture(t:test.TestContext){
    record={binding,http:{call:async(operation:string)=>{
     events.push(operation);if(state.launchFailure===operation)throw Error('Interrupted first launch');
     if(operation==='/open_program'){
-     if(state.fingerprint===base){state.fingerprint=opened;state.modified=true;}
      return {path:checkout.path,read_only:false};
     }
     return {success:true};
@@ -114,22 +113,11 @@ async function fixture(t:test.TestContext){
  const updateJournal=async(request:string,fingerprint=state.fingerprint)=>{
   const operations=join(root,'operations');await mkdir(operations,{recursive:true});
   await writeFile(join(operations,request+'-update.json'),JSON.stringify({request:{operation:'update',request,root,fileId:checkout.fileId,checkoutId:checkout.checkoutId,owner:{}},baseVersion:1,
-   result:{state:'updated',modified:fingerprint!==base,checkoutId:checkout.checkoutId,baseVersion:1,saved:{fileId:checkout.fileId,version:1,fingerprint}}}));
+   result:{state:'updated',modified:fingerprint!==base,checkoutId:checkout.checkoutId,baseVersion:1,saved:{fileId:checkout.fileId,version:1,fingerprint,modified:fingerprint!==base}}}));
  };
  return {directory,workspace,context,checkout,backend,receipt,patch,calls,events,state,refs,references,fingerprint,saved,nativeReceipt,updateJournal};
 }
 
-test('first open records only the rewrite of independently proved base buffers, and normal reopen creates no new proof',async t=>{
- const f=await fixture(t);await f.backend.open(f.context);
- assert.ok(f.events.indexOf('status')<f.events.indexOf('launch'));assert.equal(await f.fingerprint(),opened);
- const names=await f.refs();assert.equal(names.length,1);
- const proof=JSON.parse(await readFile(join(f.references,names[0]!),'utf8'));
- assert.equal(proof.schema,2);assert.deepEqual(proof.preOpen,{fingerprint:base,fileId:'file',checkoutId:3,baseVersion:1});
- assert.equal(f.workspace.unchangedNative(f.workspace.context(f.context)),true);
- f.events.length=0;await f.backend.open(f.context);assert.ok(!f.events.includes('status'));assert.ok(!f.events.includes('capture'));assert.deepEqual(await f.refs(),names);
- await f.backend.close(f.context);assert.equal(await f.backend.releaseUnchanged(f.context),true);
- assert.equal(f.workspace.context(f.context).nativeCheckout!.state,'dropped');
-});
 
 async function discardedFixture(t:test.TestContext){
  const f=await fixture(t);await f.backend.open(f.context);
@@ -147,108 +135,12 @@ async function discardedFixture(t:test.TestContext){
  return {...f,next,request,keep,journal,path,backup,save};
 }
 
-test('a completed discard recaptures its proved replacement checkout before the next guarded dependency read',async t=>{
- const f=await discardedFixture(t),before=f.workspace.context(f.context),old=before.workingSnapshot!,journalBytes=await readFile(f.path,'utf8');
- await f.backend.open(f.context);const current=f.workspace.context(f.context);
- assert.ok(f.events.indexOf('status')<f.events.indexOf('launch'));assert.equal(await f.fingerprint(),opened);
- assert.equal(current.nativeCheckout!.checkoutId,4);assert.equal(current.nativeCheckout!.root,f.checkout.root);
- assert.equal(current.generation,before.generation+2);assert.equal(current.baseSnapshot!.id,before.baseSnapshot!.id);
- const proof=JSON.parse(await readFile(join(f.references,(await f.refs())[0]!),'utf8'));
- assert.equal(proof.preOpen.checkoutId,4);assert.equal(proof.preOpen.discardRequest,f.request);
- assert.deepEqual(proof.preOpen.projectFiles,[f.context.target+'.bin',f.keep]);
- Object.assign(f.backend,{closed:async()=>false,nativeView:async(_record:unknown,p:Record<string,unknown>)=>{
-  assert.equal(p.expected,f.state.fingerprint,'Exact saved-view guard remains required');return {'1000@comment.eol':{exists:true,value:null,dependency:'unchanged'}};
- }});
- assert.equal((await f.backend.fields(current.workingSnapshot!,[{address:'1000',field:'comment.eol'}]))['1000@comment.eol']!.dependency,'unchanged');
- await assert.rejects(f.backend.fields(old,[{address:'1000',field:'comment.eol'}]),/Exact saved-view guard/);
- assert.equal(await readFile(f.path,'utf8'),journalBytes);assert.equal(await readFile(f.backup,'utf8'),'discarded private bytes');
- assert.ok(f.calls.every(call=>call.operation==='status'));
-});
 
-for(const fault of ['incomplete','missing before','owner','request','root','file','prior checkout','replacement checkout','version','saved bytes','inventory identity','missing inventory','unrecorded file','nested file','recovery','modified','observed identity','ambiguous completion','unknown operation'] as const)
-test('post-discard open cannot bless '+fault+' as a pristine replacement',async t=>{
- const f=await discardedFixture(t),reference=await readFile(join(f.references,(await f.refs())[0]!),'utf8');
- if(fault==='incomplete')delete f.journal.result;
- if(fault==='missing before')delete f.journal.before;
- if(fault==='owner')f.journal.request.owner={context:'foreign'};
- if(fault==='request')f.journal.request.request='q_'+randomUUID();
- if(fault==='root')f.journal.request.root=join(f.directory,'foreign');
- if(fault==='file')f.journal.request.fileId='foreign';
- if(fault==='prior checkout')f.journal.request.checkoutId=4;
- if(fault==='replacement checkout')f.journal.result.checkoutId=9;
- if(fault==='version')f.journal.result.baseVersion=2;
- if(fault==='saved bytes')f.journal.result.saved.fingerprint=privateWork;
- if(fault==='inventory identity')f.journal.backupFilesAfter[f.keep]='';
- if(fault==='missing inventory'){delete f.journal.backupFilesBefore;delete f.journal.backupFilesAfter;delete f.journal.result.disposableBackups;}
- if(fault==='unrecorded file')f.state.files.push(f.keep+'.1');
- if(fault==='nested file')f.state.files.push('private/nested');
- if(fault==='recovery')f.state.recoverable=true;
- if(fault==='modified')f.state.modified=true;
- if(fault==='observed identity')f.state.status.checkoutId=9;
- if(fault==='ambiguous completion'){
-  const other=structuredClone(f.journal);other.request.request='q_'+randomUUID();await writeFile(join(dirname(f.path),other.request.request+'-discard.json'),JSON.stringify(other));
- }
- if(fault==='unknown operation'){
-  const reserved=f.workspace.reserveRequest(f.context,'ghidra.changes.discard',{},'unresolved-discard');f.workspace.startRequest(reserved.request.id);
- }
- await f.save();const bytes=await readFile(f.path,'utf8');
- if(fault==='unknown operation')await assert.rejects(f.backend.open(f.context),/unresolved/);else await f.backend.open(f.context);
- assert.ok(!f.events.includes('capture'));assert.equal(await readFile(join(f.references,(await f.refs())[0]!),'utf8'),reference);
- assert.equal(await readFile(f.path,'utf8'),bytes);assert.equal(await readFile(f.backup,'utf8'),'discarded private bytes');
- assert.ok(f.calls.every(call=>call.operation==='status'));
-});
 
-for(const form of ['legacy backup receipt','no new backup','numbered backup'] as const)
-test('post-discard open retains '+form+' while recapturing only independently proved main bytes',async t=>{
- const f=await discardedFixture(t);
- if(form==='legacy backup receipt'){
-  delete f.journal.backupFilesBefore;delete f.journal.backupFilesAfter;f.journal.result.disposableBackups[f.keep]=privateWork;
- }else if(form==='no new backup'){
-  delete f.journal.backupFilesAfter;delete f.journal.result.disposableBackups;f.journal.result.retainedKeepFile='';f.state.files.splice(1);
- }else{
-  const numbered=f.keep+'.1';f.journal.backupFilesBefore[f.keep]='earlier-file';f.journal.backupFilesAfter[f.keep]='earlier-file';f.journal.backupFilesAfter[numbered]='backup-file';
-  f.journal.result.disposableBackups[numbered]=f.journal.result.disposableBackups[f.keep];delete f.journal.result.disposableBackups[f.keep];
-  f.journal.result.retainedKeepFile=numbered;f.state.files.push(numbered);
- }
- await f.save();const bytes=await readFile(f.path,'utf8');await f.backend.open(f.context);
- assert.equal(await f.fingerprint(),opened);assert.equal(f.workspace.context(f.context).nativeCheckout!.checkoutId,4);
- assert.equal(await readFile(f.path,'utf8'),bytes);assert.equal(await readFile(f.backup,'utf8'),'discarded private bytes');
- assert.ok(!f.calls.some(call=>call.operation==='release'||call.operation==='drop'||call.operation==='discard'));
-});
 
-test('restored base-only control records cannot bless saved private work when process/current receipts are missing',async t=>{
- const f=await fixture(t);f.state.fingerprint=privateWork;f.state.modified=true;
- await f.backend.open(f.context);assert.deepEqual(await f.refs(),[]);assert.equal(f.events.includes('capture'),false);
- assert.equal(await f.backend.releaseUnchanged(f.context),false);await f.backend.close(f.context);
- assert.equal(await f.fingerprint(),privateWork);assert.equal(await f.backend.releaseUnchanged(f.context),false);
- const collected=await f.backend.collect(true);assert.equal(collected.categories['native-checkouts'],undefined);
- assert.ok(!f.calls.some(c=>c.operation==='release'||c.operation==='drop'));
- assert.equal(await readFile(join(f.checkout.root,'view.rep','database'),'utf8'),'saved private database');
- await f.backend.open(f.context);assert.equal(await f.fingerprint(),privateWork);assert.deepEqual(await f.refs(),[]);
-});
 
-for(const [name,change] of Object.entries({
- 'unproved status':{state:'unknown'},'changed checkout':{checkoutId:4},'changed file':{fileId:'other'},'stale base':{baseVersion:2},
- 'missing recovery evidence':{recoverable:undefined},'recovery data':{recoverable:true},'modified base':{modified:true},
- 'additional nested file':{projectFiles:['nested/private']},'missing file inventory':{projectFiles:undefined},
- 'stale saved bytes':{saved:{fileId:'file',version:1,fingerprint:privateWork}},'missing saved identity':{saved:{fingerprint:base}},
-}))test('first open cannot create a no-work reference with '+name,async t=>{
- const f=await fixture(t);f.state.status=change;await f.backend.open(f.context);assert.deepEqual(await f.refs(),[]);assert.ok(!f.events.includes('capture'));
-});
 
-for(const absent of ['baseSnapshot','workingSnapshot'] as const)test('missing '+absent+' does not authorize a pristine reference',async t=>{
- const f=await fixture(t);f.patch({[absent]:undefined});await assert.rejects(f.backend.open(f.context),/requires durable private and base snapshots/);assert.deepEqual(await f.refs(),[]);assert.ok(!f.events.includes('capture'));
-});
-
-test('stale saved receipt and interrupted first launch both retain the opened project on retry',async t=>{
- const f=await fixture(t);f.patch({workingSnapshot:await f.receipt({source:'checkout',fingerprint:privateWork})});
- await f.backend.open(f.context);assert.deepEqual(await f.refs(),[]);
- const g=await fixture(t);g.state.launchFailure='/open_program';await assert.rejects(g.backend.open(g.context),/Interrupted/);
- assert.deepEqual(await g.refs(),[]);g.state.launchFailure='';g.events.length=0;await g.backend.open(g.context);
- assert.ok(!g.events.includes('status'));assert.deepEqual(await g.refs(),[]);await g.backend.close(g.context);assert.equal(await g.backend.releaseUnchanged(g.context),false);
-});
-
-test('changed bytes after authorization cause refusal, restore the same active saved view and permit inspection/reopen',async t=>{
+test('work that appears before a release makes Ghidra refuse it, restores the same active saved view and permits inspection/reopen',async t=>{
  const f=await fixture(t);await f.backend.open(f.context);await f.backend.close(f.context);
  const prior=f.workspace.context(f.context),diagnostic='q_'+randomUUID();f.patch({complexChanges:[diagnostic]});
  f.state.fingerprint=privateWork;f.state.modified=true;f.state.release='unknown';
@@ -261,16 +153,17 @@ test('changed bytes after authorization cause refusal, restore the same active s
  assert.equal((await f.backend.fields(retained.workingSnapshot!,[{address:'1000',field:'comment.eol'}]))['1000@comment.eol']!.value,'private comment');
  const releases=f.calls.filter(c=>c.operation==='release').length;await f.backend.open(f.context);
  assert.equal(f.calls.filter(c=>c.operation==='release').length,releases);assert.equal(await f.backend.releaseUnchanged(f.context),false);
- await assert.rejects(f.backend.finishEmptyNative(f.context),/differs from its shared base/);assert.ok(!f.calls.some(c=>c.operation==='drop'));
+ await assert.rejects(f.backend.finishEmptyNative(f.context),/Ghidra reports modified/);assert.ok(!f.calls.some(c=>c.operation==='drop'));
 });
 
 test('extra-file refusal retains diagnostics and retries only after independent verification of a new disposal',async t=>{
  const f=await fixture(t);await f.backend.open(f.context);await f.backend.close(f.context);
  f.state.files.push('nested/private');f.state.release='unknown';await assert.rejects(f.backend.finishEmptyNative(f.context),/private work is retained/);
- assert.equal(f.workspace.context(f.context).nativeCheckout!.state,'active');assert.equal(await f.fingerprint(),opened);
+ assert.equal(f.workspace.context(f.context).nativeCheckout!.state,'active');assert.equal(await f.fingerprint(),base);
  await f.backend.open(f.context);assert.equal(await f.backend.releaseUnchanged(f.context),false);
  f.state.files.splice(1);f.state.release='released';await f.backend.close(f.context);assert.equal(await f.backend.releaseUnchanged(f.context),true);
- const release=f.calls.filter(c=>c.operation==='release').at(-1)!;assert.equal(release.parameters.opened,opened);assert.equal(release.parameters.openedVerified,true);
+ // The release carries no byte reference: the helper asks Ghidra whether the checkout was modified.
+ const release=f.calls.filter(c=>c.operation==='release').at(-1)!;assert.equal(release.parameters.opened,undefined);assert.equal(release.parameters.openedVerified,undefined);
 });
 
 for(const status of [{state:'unknown'},{checkedOut:false},{checkoutId:9},{baseVersion:2},{fileId:'other'},{saved:{fingerprint:base}}])test('unproved refusal keeps disposal frozen: '+JSON.stringify(status),async t=>{
@@ -283,19 +176,13 @@ for(const status of [{state:'unknown'},{checkedOut:false},{checkoutId:9},{baseVe
 test('lost release/drop acknowledgments keep the authorized view and resume without a new working launch',async t=>{
  const f=await fixture(t);await f.backend.open(f.context);await f.backend.close(f.context);
  f.state.release='unknown';f.state.status={checkedOut:false};await assert.rejects(f.backend.finishEmptyNative(f.context),/release remains unproved/);
- assert.equal(f.workspace.context(f.context).nativeCheckout!.state,'verified');assert.equal(await f.fingerprint(),opened);
+ assert.equal(f.workspace.context(f.context).nativeCheckout!.state,'verified');assert.equal(await f.fingerprint(),base);
  f.state.release='released';f.state.drop='unknown';await assert.rejects(f.backend.dropNative(f.context),/deletion remains unproved/);
  assert.equal(f.workspace.context(f.context).nativeCheckout!.state,'verified');f.state.drop='dropped';await f.backend.dropNative(f.context);
- const attempts=f.calls.filter(c=>['release','drop'].includes(c.operation));assert.ok(attempts.every(c=>c.parameters.opened===opened&&c.parameters.fingerprint===base));
+ const attempts=f.calls.filter(c=>['release','drop'].includes(c.operation));assert.ok(attempts.every(c=>c.parameters.opened===undefined&&c.parameters.fingerprint===base));
  assert.equal(f.workspace.context(f.context).nativeCheckout!.state,'dropped');
 });
 
-test('pre-upgrade verified disposal with a replaced base receipt becomes usable only after proving the checkout survived',async t=>{
- const f=await fixture(t),c=f.workspace.context(f.context);f.patch({nativeCheckout:{...f.checkout,state:'verified',opened},workingSnapshot:c.baseSnapshot});
- f.state.fingerprint=privateWork;f.state.modified=true;f.state.release='unknown';await assert.rejects(f.backend.dropNative(f.context),/private work is retained/);
- assert.equal(f.calls[0]!.parameters.opened,opened);assert.equal(f.calls[0]!.parameters.openedVerified,false);
- assert.equal(await f.fingerprint(),privateWork);assert.equal(f.workspace.context(c).nativeCheckout!.state,'active');await f.backend.open(c);
-});
 
 for(const ownership of ['proved','unknown'] as const)test('empty merge refusal after saved bytes change is '+ownership+' and its original request never replays',async t=>{
  const f=await fixture(t);await f.backend.open(f.context);let updates=0;
@@ -350,34 +237,7 @@ for(const refusal of [null,undefined,'unstructured refusal'])test('an unstructur
  await assert.rejects(research.merge(f.context,'unstructured-refusal',true));assert.equal(updates,1);
 });
 
-for(const savedFingerprint of [base,opened])for(const ownership of ['proved','unknown'] as const)test('interrupted pre-upgrade empty disposal reconciles a '+ownership+' refusal from '+(savedFingerprint===base?'base':'legacy opened')+' buffers without Update/check-in replay',async t=>{
- const f=await fixture(t),research=new Research(f.workspace,async()=>f.backend),request=f.workspace.reserveRequest(f.context,'ghidra.merge',{},'legacy-empty').request;
- f.workspace.startRequest(request.id,{kind:'native-merge'});f.workspace.recordRequest(request.id,'unknown',{state:'unknown'});
- const c=f.workspace.context(f.context);f.patch({nativeCheckout:{...f.checkout,state:'verified',...(savedFingerprint===opened?{opened}:{})},workingSnapshot:c.baseSnapshot});
- await f.updateJournal(request.id,savedFingerprint);
- f.state.fingerprint=privateWork;f.state.modified=true;f.state.release='unknown';if(ownership==='unknown')f.state.status={checkedOut:false};
- await assert.rejects(research.merge(f.context,'legacy-empty',true));
- assert.equal(f.workspace.request(request.id).state,ownership==='proved'?'failed':'unknown');
- if(ownership==='proved'){
-  assert.equal(await f.fingerprint(),privateWork);assert.equal(f.workspace.context(c).nativeCheckout!.state,'active');
-  await research.open(c.target,c.session,{autoAnalyze:false},'legacy-inspect');assert.equal(await f.fingerprint(),privateWork);
- }
- assert.ok(!f.calls.some(c=>['update','checkin','drop'].includes(c.operation)));
-});
 
-test('an already released legacy opened checkout completes its old empty-merge request without trusting an active opened proof',async t=>{
- const f=await fixture(t),research=new Research(f.workspace,async()=>f.backend),request=f.workspace.reserveRequest(f.context,'ghidra.merge',{},'legacy-released').request;
- f.workspace.startRequest(request.id,{kind:'native-merge'});f.workspace.recordRequest(request.id,'unknown',{state:'unknown'});
- const c=f.workspace.context(f.context);f.patch({nativeCheckout:{...f.checkout,state:'verified',opened},workingSnapshot:c.baseSnapshot});
- await f.updateJournal(request.id,opened);
- // The native boundary represents an independently established completed release receipt.
- f.state.status={checkedOut:false};
- const result=await research.merge(f.context,'legacy-released',true);assert.equal((result as {state:string}).state,'empty');
- assert.equal(f.workspace.request(request.id).state,'applied');assert.equal(f.workspace.context(c).nativeCheckout!.state,'dropped');
- const release=f.calls.find(call=>call.operation==='release')!;assert.equal(release.parameters.openedVerified,false);
- assert.deepEqual(await research.merge(f.context,'legacy-released',true),result);
- assert.ok(!f.calls.some(call=>['update','checkin'].includes(call.operation)));
-});
 
 for(const phase of ['before','after'] as const)test('process exit '+phase+' retained-disposal commit never exposes active private work with an unfinished request',async t=>{
  const f=await fixture(t),request=f.workspace.reserveRequest(f.context,'ghidra.merge',{},'interrupted-retention').request;

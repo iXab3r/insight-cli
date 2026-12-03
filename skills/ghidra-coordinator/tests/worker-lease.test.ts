@@ -124,19 +124,6 @@ test('owner disposal detaches only opened headless context workers that carry an
   assert.equal(await backend.detachable({binding}),false);
 });
 
-test('the first launch after a creation uses the creating observation instead of another status',async t=>{
-  const f=await recoveryFixture(t),w=f.workspace,context=w.context(f.scope);
-  const pristineLocal=await f.localReceipt('a'.repeat(64));
-  w.saveContext(f.scope,context.generation,{complexChanges:[],scalars:[],workingSnapshot:pristineLocal});
-  const backend=f.backend() as unknown as {pristineNative:(c:unknown,checkout:unknown,discard?:unknown,created?:Record<string,unknown>)=>Promise<Record<string,unknown>|undefined>};
-  const created={state:'ready',checkedOut:true,modified:false,recoverable:false,fileId:f.checkout.fileId,checkoutId:f.checkout.checkoutId,baseVersion:f.checkout.baseVersion,
-    projectFiles:[f.checkout.path.slice(1)],saved:{fileId:f.checkout.fileId,version:f.checkout.baseVersion,fingerprint:'a'.repeat(64)}};
-  const before=f.calls.length,proof=await backend.pristineNative(w.context(f.scope),f.checkout,undefined,created);
-  assert.deepEqual(proof,{fingerprint:'a'.repeat(64),fileId:f.checkout.fileId,checkoutId:f.checkout.checkoutId,baseVersion:f.checkout.baseVersion});
-  assert.equal(f.calls.length,before,'No native status helper was started');
-  // A modified creation observation is never a pristine proof.
-  assert.equal(await backend.pristineNative(w.context(f.scope),f.checkout,undefined,{...created,modified:true}),undefined);
-});
 
 async function continuationFixture(t:test.TestContext){
   const f=await recoveryFixture(t),w=f.workspace,context=w.context(f.scope);
@@ -159,7 +146,7 @@ test('a verified publication continues in its kept checkout at the published ver
   assert.ok(!f.calls.some(q=>q.operation!=='status'),'No further native operation');
 });
 for(const [name,patch] of Object.entries({modified:{modified:true},recoverable:{recoverable:true},'other checkout':{checkoutId:99},'other version':{baseVersion:3},
-  'other bytes':{saved:{fileId:'owned-file',version:2,fingerprint:'e'.repeat(64)}},'foreign file':{projectFiles:['other.bin']},'not checked in':{state:'empty'}}))
+  'foreign file':{projectFiles:['other.bin']},'not checked in':{state:'empty'}}))
   test('an unproved kept checkout is not continued: '+name,async t=>{
     const {f,w,observed,backend}=await continuationFixture(t),before=w.context(f.scope);
     assert.equal(await backend.continueNative(f.scope,{...observed,...patch}),false);

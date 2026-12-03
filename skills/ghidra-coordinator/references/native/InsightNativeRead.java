@@ -46,7 +46,8 @@ public final class InsightNativeRead {
             DBHandle db=new DBHandle(repository.openDatabase("/",name,version,-1));Object consumer=new Object();ProgramDB program=null;
             Map<String,Object> result=new LinkedHashMap<>();
             try {
-                String fingerprint=InsightNativeFingerprint.of(db);
+                // An immutable version is identified by its item and number. Only a migration compares whole databases.
+                String fingerprint=op.equals("migration-probe")||q.has("bytes")&&q.get("bytes").getAsBoolean()?InsightNativeFingerprint.of(db):InsightNativeFingerprint.version(item.getFileID(),version);
                 program=new ProgramDB(db,OpenMode.IMMUTABLE,TaskMonitor.DUMMY,consumer);
                 if(!sha.equals(program.getExecutableSHA256()))throw new SecurityException("Native source changed");
                 if(!op.equals("migration-probe")&&!program.getOptions("Insight").getString("Publication Engine","").equals("native-checkout-v1"))throw new InsightNativeMigration.Required();
