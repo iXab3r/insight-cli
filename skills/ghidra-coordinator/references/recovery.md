@@ -15,7 +15,7 @@ recovery. Preserve its project and receipts rather than repeating a mutation wit
 
 If native `changes discard` loses its response, retry its original request ID or continue
 the same session/target. Recovery requires a completed native discard journal and matching
-new checkout identity/base and saved buffers, followed by independent server readback.
+new checkout identity/base, which Ghidra reports unmodified.
 It does not repeat discard. An incomplete journal or mismatched checkout stays unknown;
 preserve the project and any `.keep` file.
 
@@ -106,7 +106,7 @@ Only the live command, which itself observed its helper end, reports a step as n
 already recorded as unknown (for example after the owner process itself stopped) is never settled
 from an absent journal: on Windows a machine crash can lose a written journal's directory entry,
 and an Update that ran can leave the checkout unchanged (no incoming change, or a conflict). It
-stays unknown until its own journal, or for a check-in server history and independent readback,
+stays unknown until its own journal, or for a check-in the request marker in the server history,
 establish the result; `insight-cli ghidra open --target <target> --session <session>` reconciles it.
 
 Every refusal of a research or lifecycle command caused by an unresolved outcome
@@ -173,8 +173,8 @@ their exception strings or an unchanged program snapshot. File/Python scripts re
 existing conservative recovery semantics.
 
 An unknown or partial effect retains its request intent, receipts and native project. Open the
-same tuple to reconcile supported outcomes. A committed merge is verified against its recorded
-server version and complete saved buffers through independent read authority; it is never
+same tuple to reconcile supported outcomes. A committed merge is recognised by its unique request
+marker at the expected version in the repository history, read with read-only authority; it is never
 checked in again merely because its response was lost. Until verification succeeds, publication
 for this shared target is blocked across sessions. Saved private work remains retained.
 

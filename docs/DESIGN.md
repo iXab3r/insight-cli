@@ -109,12 +109,12 @@ program it does not know, the coordinator uses the pinned inline provider as bef
 unleased workers always use that provider, with the protection it always had: the command's hold,
 not an admission, covers such a script. A retiring, parked or saturated worker receives nothing by
 that route either: the command fails as busy with nothing run. A lost reply is never retried, because
-the script may have run. A worker hashes each saved state once: every Ghidra
-save writes a new buffer file and installs it as the program's source, so the fingerprint of one
-source object is remembered and a later inspection of the same saved view does not hash it again.
-The remembered value assumes that nothing rewrites a source file in place under the worker.
-The helper JVMs that prove bytes for Update, check-in and release always hash from disk, and a
-worker started by an earlier package hashes on every call as before. An explicit `retire` succeeds only without holds; it frees
+the script may have run. Native checkouts are not hashed. Whether one holds
+work is Ghidra's own modification status; a saved state is identified by what Ghidra keeps (the
+file, its base version and the version of its local buffer file, which advances on every save),
+and a repository version by its item and number. A worker opens its program without writing, so an
+untouched checkout stays unmodified. A whole-database comparison remains only where the
+coordinator itself copies or converts a database: initial publication and legacy migration. An explicit `retire` succeeds only without holds; it frees
 capacity for another context (`capacity_evicted`, the worker idle for longest) and stops workers
 of a previous runtime (`runtime_changed`). The coordinator turns each self-stop into an ordinary
 stop receipt and releases the worker credential. Factory owner disposal detaches opened leased
