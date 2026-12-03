@@ -76,6 +76,10 @@ retained work. This revision conservatively protects retained profile research s
 Runtime identity covers installed Ghidra code, language/compiler data, native modules and Python
 inputs together with JDK tools, modules and configuration. Generated Python caches are isolated.
 Changing those runtime inputs requires stopping the old owner before continuing with the new build.
+Headless context workers outlive their owner: a worker of the previous runtime is stopped with the
+reason `runtime_changed` when its context is next used, and an unused one stops by itself after
+`contextIdleMinutes` (default 15, range 1–1440). `maxContexts` (default 4, range 1–16) bounds the
+workers kept at once; at that limit the longest-idle one is stopped first.
 
 Native acceptance separates macOS GUI/LLDB workflows from selected headless Windows/Linux
 SDK, Version Tracking and FID/BSim workflows. Native Windows/Linux debugger/GUI acceptance

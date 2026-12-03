@@ -219,8 +219,8 @@ test('another runtime must prove a checkout readable before launching a worker',
  const backend=new GhidraContexts({directory:f.root,context:()=>context,target:()=>({id:'t'}),model:()=>({})} as unknown as Workspace,{fingerprint:'b'.repeat(64)} as NativeInputs,{profile:{name:'default',values:{maxContexts:2}},appArguments:{AppDataDirectory:f.root}} as unknown as CommandContext);
  let observed:Record<string,unknown>={state:'unknown'},launched=0;
  Object.assign(backend,{nativeOwner:async()=>({}),nativeOperation:async()=>observed,launch:async()=>{launched++;throw Error('launched');}});
- await assert.rejects((backend as any).privateCopy(context,{}),/without changing it/);assert.equal(launched,0);
- observed={state:'ready',checkoutId:2};await assert.rejects((backend as any).privateCopy(context,{}),/launched/);assert.equal(launched,1);
+ await assert.rejects((backend as any).privateCopy(context),/without changing it/);assert.equal(launched,0);
+ observed={state:'ready',checkoutId:2};await assert.rejects((backend as any).privateCopy(context),/launched/);assert.equal(launched,1);
 });
 test('an interrupted snapshot publication is established by readback only',async t=>{
  const f=await createCliFixture(t,{applicationId:'insight-cli'}),snapshot={kind:'snapshot'};let value:Record<string,unknown>={state:'verified',version:3,snapshotBuffersVerified:true,ownedCheckoutReleased:false};const calls:unknown[][]=[];

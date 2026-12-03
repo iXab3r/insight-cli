@@ -28,8 +28,8 @@ test(`retired legacy ${program} survives native continuation and owner restart (
   const before=f.workspace.context(f.scope);
   for(const restart of [false,true]){
     if(restart)f.restart();const backend=f.backend();let copies=0;
-    Object.assign(backend,{privateCopy:async(context:typeof before,snapshot:unknown)=>{
-      copies++;assert.deepEqual(context.nativeCheckout,before.nativeCheckout);assert.deepEqual(snapshot,before.workingSnapshot);
+    Object.assign(backend,{privateCopy:async(context:typeof before)=>{
+      copies++;assert.deepEqual(context.nativeCheckout,before.nativeCheckout);assert.deepEqual(context.workingSnapshot,before.workingSnapshot);
     }});
     assert.equal(await backend.closed(f.scope),true);
     assert.equal(await (backend as any).neverStartedOrClosed(f.workspace.context(f.scope)),true);

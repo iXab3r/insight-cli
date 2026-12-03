@@ -67,7 +67,6 @@ public final class InsightNativeCheckout {
         for(DomainFile f:folder.getFiles())if(!f.isVersioned()||f.isCheckedOut()||f.isHijacked()||f.canRecover())names.add(f.getPathname().substring(1));
         for(DomainFolder child:folder.getFolders())if(child.isLinked())names.add(child.getPathname().substring(1)+"/");else local(child,names);
     }
-    static String authorized(JsonObject q){return text(q,q.has("opened")?"opened":"fingerprint");}
     static boolean sameRelease(JsonObject receipt,JsonObject q){
         // The checkout, its base version and its file identify a release. Receipts of earlier builds also recorded
         // fingerprints, which name nothing comparable any more and are not consulted.
@@ -386,8 +385,8 @@ public final class InsightNativeCheckout {
                 }
             }else if(operation.equals("release")){
                 Path releaseFile=root.resolve("released.json");
-                Map<String,Object> release=new LinkedHashMap<>(Map.of("checkoutId",q.get("checkoutId").getAsLong(),"version",q.get("verifiedVersion").getAsInt(),"fingerprint",text(q,"fingerprint"),
-                    "fileId",text(q,"fileId"),"savedFingerprint",authorized(q)));
+                Map<String,Object> release=new LinkedHashMap<>(Map.of("checkoutId",q.get("checkoutId").getAsLong(),"version",q.get("verifiedVersion").getAsInt(),
+                    "fileId",text(q,"fileId")));
                 if(file.isCheckedOut()){
                     // Ghidra's own answer decides: a checkout it reports modified, or with recoverable changes, holds work.
                     require(file.getCheckoutStatus().getCheckoutVersion()==q.get("verifiedVersion").getAsInt()&&!file.canRecover()&&!file.modifiedSinceCheckout(),"Unpublished native work must be retained");

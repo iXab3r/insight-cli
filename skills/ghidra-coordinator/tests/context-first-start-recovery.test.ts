@@ -31,7 +31,7 @@ for(const stopped of [false,true])test(`a proved ended first start continues the
   const f=await recoveryFixture(t),binding=f.processBinding(await endedPid()),path=join(f.checkout.root,'process.json');await writeFile(path,JSON.stringify(binding));
   if(stopped)await writeFile(join(f.checkout.root,'stopped.json'),JSON.stringify({pid:binding.pid,tokenSecret:binding.tokenSecret}));
   const original=await readFile(path,'utf8'),before=f.workspace.context(f.scope),backend=f.backend();let copies=0;
-  Object.assign(backend,{privateCopy:async(c:unknown,snapshot:unknown)=>{copies++;assert.deepEqual(c,before);assert.deepEqual(snapshot,before.workingSnapshot);}});
+  Object.assign(backend,{privateCopy:async(c:unknown)=>{copies++;assert.deepEqual(c,before);}});
   assert.equal(await backend.closed(f.scope),true);await backend.open(f.scope);assert.equal(copies,1);
   assert.deepEqual(f.workspace.context(f.scope).nativeCheckout,before.nativeCheckout);assert.deepEqual(f.workspace.context(f.scope).workingSnapshot,before.workingSnapshot);
   assert.equal(await readFile(path,'utf8'),original);

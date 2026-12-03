@@ -89,31 +89,25 @@ public final class NativeDisposalFixture {
     }
     static String text(JsonObject object,String key){return object.get(key).getAsString();}
     static void receiptTests(){
-        JsonObject q=JsonParser.parseString("{checkoutId:3,verifiedVersion:1,fileId:'file',fingerprint:'base',opened:'opened'}").getAsJsonObject();
+        // A release is identified by its checkout, base version and file. Receipts of earlier builds carry fingerprints
+        // and may omit the file; neither is consulted.
+        JsonObject q=JsonParser.parseString("{checkoutId:3,verifiedVersion:1,fileId:'file'}").getAsJsonObject();
         JsonObject legacy=JsonParser.parseString("{checkoutId:3,version:1,fingerprint:'base'}").getAsJsonObject();
         InsightNativeCheckout.require(InsightNativeCheckout.sameRelease(legacy,q),"Legacy completed release recovery changed");
-        JsonObject current=legacy.deepCopy();current.addProperty("fileId","file");current.addProperty("savedFingerprint","opened");
-        InsightNativeCheckout.require(InsightNativeCheckout.sameRelease(current,q),"Exact release proof rejected");
-        for(String key:List.of("opened","fileId","checkoutId","verifiedVersion","fingerprint")){
-            JsonObject changed=q.deepCopy();if(key.equals("checkoutId")||key.equals("verifiedVersion"))changed.addProperty(key,9);else changed.addProperty(key,"other");
-            InsightNativeCheckout.require(!InsightNativeCheckout.sameRelease(current,changed),"Release proof accepted changed "+key);
+        JsonObject current=JsonParser.parseString("{checkoutId:3,version:1,fileId:'file'}").getAsJsonObject();
+        InsightNativeCheckout.require(InsightNativeCheckout.sameRelease(current,q),"Exact release receipt rejected");
+        for(String key:List.of("fileId","checkoutId","verifiedVersion")){
+            JsonObject changed=q.deepCopy();if(key.equals("fileId"))changed.addProperty(key,"other");else changed.addProperty(key,9);
+            InsightNativeCheckout.require(!InsightNativeCheckout.sameRelease(current,changed),"Release receipt accepted changed "+key);
         }
-        JsonObject base=q.deepCopy();base.remove("opened");InsightNativeCheckout.require(!InsightNativeCheckout.sameRelease(current,base),"Opened proof fell back to base");
-        current.addProperty("savedFingerprint","base");InsightNativeCheckout.require(InsightNativeCheckout.sameRelease(current,base),"Base proof rejected");
-        current.remove("fileId");InsightNativeCheckout.require(!InsightNativeCheckout.sameRelease(current,base),"Incomplete new receipt accepted as legacy");
-        JsonObject intent=legacy.deepCopy();intent.addProperty("state","release_intent");intent.addProperty("fileId","file");intent.addProperty("savedFingerprint","opened");
-        var surviving=Map.<String,Object>of("fileId","file","fingerprint","opened");
-        InsightNativeCheckout.require(InsightNativeCheckout.survivingRelease(intent,q,surviving),"Exact interrupted-undo file rejected");
-        for(String key:List.of("fileId","fingerprint")){
-            var changed=new HashMap<>(surviving);changed.put(key,"other");
-            InsightNativeCheckout.require(!InsightNativeCheckout.survivingRelease(intent,q,changed),"Surviving file accepted changed "+key);
-        }
-        for(String key:List.of("fileId","savedFingerprint")){
-            JsonObject incomplete=intent.deepCopy();incomplete.remove(key);
-            InsightNativeCheckout.require(!InsightNativeCheckout.survivingRelease(incomplete,q,surviving),"Legacy intent authorized surviving bytes");
-        }
+        JsonObject intent=current.deepCopy();intent.addProperty("state","release_intent");
+        var surviving=Map.<String,Object>of("fileId","file");
+        InsightNativeCheckout.require(InsightNativeCheckout.survivingRelease(intent,q,surviving),"Interrupted-undo file of the same release rejected");
+        InsightNativeCheckout.require(!InsightNativeCheckout.survivingRelease(intent,q,Map.of("fileId","other")),"Surviving file accepted changed fileId");
+        JsonObject incomplete=intent.deepCopy();incomplete.remove("fileId");
+        InsightNativeCheckout.require(!InsightNativeCheckout.survivingRelease(incomplete,q,surviving),"An intent without its file authorized a surviving file");
         JsonObject completed=intent.deepCopy();completed.addProperty("state","released");
-        InsightNativeCheckout.require(!InsightNativeCheckout.survivingRelease(completed,q,surviving),"A non-intent authorized surviving bytes");
+        InsightNativeCheckout.require(!InsightNativeCheckout.survivingRelease(completed,q,surviving),"A non-intent authorized a surviving file");
         JsonObject backup=JsonParser.parseString("{before:{fingerprint:'original'},backupAbsent:true,backupExpected:true,result:{disposableBackups:{'program.keep':{schema:1,fileId:'created',fingerprint:'saveAs-bytes'}}}}").getAsJsonObject();
         var actual=Map.<String,Object>of("fileId","created","fingerprint","saveAs-bytes");
         InsightNativeCheckout.require(InsightNativeCheckout.backupMatches(backup,"program.keep",actual),"Dirty Update saveAs backup rejected");
@@ -148,10 +142,9 @@ public final class NativeDisposalFixture {
                 var checkout=file.getCheckoutStatus();
                 InsightNativeCheckout.require(file.isCheckedOut()&&file.getFileID().equals(q.get("fileId").getAsString())&&checkout.getCheckoutId()==q.get("checkoutId").getAsLong()&&
                     checkout.getCheckoutVersion()==q.get("verifiedVersion").getAsInt()&&!file.canRecover(),"Fixture release identity changed");
-                InsightNativeCheckout.require(InsightNativeCheckout.saved(file,owner).get("fingerprint").equals(InsightNativeCheckout.authorized(q)),"Fixture release bytes changed");
+                InsightNativeCheckout.require(!file.modifiedSinceCheckout(),"Fixture release found private work");
                 var release=new LinkedHashMap<String,Object>();release.put("state","release_intent");release.put("checkoutId",checkout.getCheckoutId());
-                release.put("version",checkout.getCheckoutVersion());release.put("fileId",file.getFileID());release.put("fingerprint",q.get("fingerprint").getAsString());
-                release.put("savedFingerprint",InsightNativeCheckout.authorized(q));
+                release.put("version",checkout.getCheckoutVersion());release.put("fileId",file.getFileID());
                 release.put("disposableBackups",InsightNativeCheckout.releaseFiles(project,root.resolve("operations"),q,owner,true));
                 InsightNativeCheckout.write(root.resolve("released.json"),release);
                 // The same server-only effect as undoCheckout, deliberately omitting its following local deletion.
@@ -163,7 +156,7 @@ public final class NativeDisposalFixture {
         ProgramDB program=(ProgramDB)file.getDomainObject(InsightNativeCheckout.CONSUMER,false,false,InsightNativeCheckout.MONITOR);
         try{
             if(args[0].equals("inspect")||args[0].equals("inspect-backup")){
-                var result=new LinkedHashMap<String,Object>();result.put("fileId",file.getFileID());result.put("fingerprint",InsightNativeFingerprint.of(program));
+                var result=new LinkedHashMap<String,Object>();result.put("fileId",file.getFileID());result.put("fingerprint",InsightNativeFingerprint.saved(program));
                 result.put("contentFingerprint",InsightNativeFingerprint.content(program));
                 var comments=new TreeMap<String,String>();
                 for(int i=0;i<16;i++){var address=program.getMinAddress().add(i);comments.put(Long.toUnsignedString(address.getOffset(),16),Objects.toString(program.getListing().getComment(CodeUnit.EOL_COMMENT,address),""));}

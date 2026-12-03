@@ -131,7 +131,7 @@ async function continuationFixture(t:test.TestContext){
   w.saveContext(f.scope,context.generation,{nativeCheckout:{...f.checkout,state:'verified',baseVersion:2},baseRevision:2,baseSnapshot:published,complexChanges:[],scalars:[]});
   const observed={state:'checked_in',checkedOut:true,modified:false,recoverable:false,fileId:f.checkout.fileId,checkoutId:f.checkout.checkoutId,baseVersion:2,projectFiles:[program],
     saved:{fileId:f.checkout.fileId,version:2,fingerprint:'d'.repeat(64)}};
-  const backend=f.backend() as unknown as {continueNative:(scope:unknown,observed:Record<string,unknown>)=>Promise<boolean>;continuedObservation:(checkout:unknown)=>Promise<Record<string,unknown>|undefined>};
+  const backend=f.backend() as unknown as {continueNative:(scope:unknown,observed:Record<string,unknown>)=>Promise<boolean>};
   return {f,w,program,observed,backend};
 }
 test('a verified publication continues in its kept checkout at the published version',async t=>{
@@ -140,9 +140,6 @@ test('a verified publication continues in its kept checkout at the published ver
   const context=w.context(f.scope),checkout=context.nativeCheckout!;
   assert.equal(checkout.state,'active');assert.equal(checkout.baseVersion,2);assert.equal(checkout.checkoutId,f.checkout.checkoutId);
   const receipt=JSON.parse(await readFile(await w.artifacts.verify(context.workingSnapshot!),'utf8'));assert.equal(receipt.fingerprint,'d'.repeat(64));assert.equal(receipt.version,2);
-  // The check-in observation is the pre-launch proof for exactly this checkout and version.
-  const proof=await backend.continuedObservation(checkout);assert.equal(proof!.state,'ready');assert.equal(proof!.baseVersion,2);
-  assert.equal(await backend.continuedObservation({...checkout,baseVersion:3}),undefined);
   assert.ok(!f.calls.some(q=>q.operation!=='status'),'No further native operation');
 });
 for(const [name,patch] of Object.entries({modified:{modified:true},recoverable:{recoverable:true},'other checkout':{checkoutId:99},'other version':{baseVersion:3},

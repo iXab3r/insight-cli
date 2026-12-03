@@ -9,7 +9,7 @@ import {GhidraContexts} from '../src/contexts.js';
 import type {ResearchBackend} from '../src/research.js';
 import type {Workspace,Scope,NativeCheckout,Publication} from '../src/workspace.js';
 
-const base='a'.repeat(64),opened='b'.repeat(64),edited='c'.repeat(64),incoming='d'.repeat(64);
+const base='a'.repeat(64),edited='c'.repeat(64),incoming='d'.repeat(64);
 const origin='ghidra://127.0.0.1:12345',repository='owned',fileId='owned-file';
 type Updated=Awaited<ReturnType<NonNullable<ResearchBackend['updateNative']>>>;
 // Exercise the production classification, receipts, disposal and recovery with a synthetic native boundary.
@@ -25,12 +25,6 @@ async function fixture(t:test.TestContext){
  const receipt=async(value:unknown)=>{const path=join(f.root,randomUUID()+'.json');await writeFile(path,JSON.stringify(value));return workspace.captureNative(path);};
  const owner=(checkout:NativeCheckout)=>({context:checkout.context,origin,repository,path:checkout.path});
  const saved=(checkout:NativeCheckout)=>({fileId,version:checkout.baseVersion,fingerprint:state.fingerprint,modified:state.modified});
- const reference=async(target:string,version=1,fingerprint=opened,patch:Record<string,unknown>={})=>{
-  const root=join(workspace.directory,'ghidra-native','shared-views',target,'opened');await mkdir(root,{recursive:true});
-  const path=join(root,'v'+version+'-'+fingerprint+'.json');
-  await writeFile(path,JSON.stringify({schema:2,target,origin,repository,version,fileId,base:bases.get(version),opened:fingerprint,
-   preOpen:{fingerprint:bases.get(version),fileId,checkoutId,baseVersion:version},...patch}));return path;
- };
  const serverView=async(target:string,version=state.revision)=>{
   assert.ok(bases.has(version),'The exact native server version must exist');
   const value={source:'server',target,origin,repository,version,fileId,fingerprint:bases.get(version)};
@@ -81,7 +75,7 @@ async function fixture(t:test.TestContext){
  const input=join(f.root,'owned.bin');await writeFile(input,'native empty merge offline fixture');
  const who=await f.json(app,['ghidra','open',input,'--session','new']) as Scope,selected={session:who.session,target:who.target};
  const scope=['--session',selected.session,'--target',selected.target];
- return {f,app,workspace,backend,selected,scope,state,bases,reference,beforePublication,releaseParameters};
+ return {f,app,workspace,backend,selected,scope,state,bases,beforePublication,releaseParameters};
 }
 
 // Manual merge runs with --close to cover disposal of the pristine checkout; automatic publication keeps the
@@ -96,7 +90,7 @@ for(const policy of ['manual','after-save','after-edit'])test('a checkout Ghidra
  const closing=policy==='manual';
  assert.equal(state.publications,0);assert.equal(state.updates,1);assert.equal(state.drops,closing?1:0);
  assert.equal(workspace.model(selected.target).sharedRevision,1);assert.equal(workspace.context(selected).nativeCheckout!.state,closing?'dropped':'active');
- if(closing){assert.equal(releaseParameters[0]!.fingerprint,base);assert.equal(releaseParameters[0]!.opened,undefined);}else assert.equal(releaseParameters.length,0);
+ if(closing){assert.equal(releaseParameters[0]!.fingerprint,undefined);}else assert.equal(releaseParameters.length,0);
  const saves=state.saves;assert.deepEqual(await f.json(app,args),result);assert.equal(state.updates,1);assert.equal(state.saves,saves);
  const again=await f.json(app,['ghidra','open',...scope]) as any;
  assert.equal(again.session,selected.session);assert.equal(again.target,selected.target);assert.equal(again.baseRevision,'R1');assert.equal(again.sharedRevision,'R1');

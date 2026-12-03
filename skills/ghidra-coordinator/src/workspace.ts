@@ -32,8 +32,6 @@ export interface NativeCheckout {
   origin:string;repository:string;path:string;runtimeFingerprint:string;
   state:'active'|'verified'|'dropped';
   conflict?:{request:string;message:string};
-  /** Saved buffers proved to hold no private work although Ghidra rewrote them on open; the release accepts only these. */
-  opened?:string;
 }
 export interface GhidraContext extends Scope {
   /** Internal storage key, never a caller's backend selector. */
@@ -603,7 +601,7 @@ export class Workspace {
     return this.transaction(()=>{
       const context=this.context(scope);
       if(checkout.state!=='verified'||stable(context.nativeCheckout)!==stable(checkout))fail('binding','Native disposal ownership changed before retention.');
-      const {opened,...binding}=checkout,active={...binding,state:'active' as const};
+      const active={...checkout,state:'active' as const};
       this.knownSnapshot(snapshot);
       const saved=object(JSON.parse(readFileSync(this.artifacts.path(snapshot),'utf8')));
       if(snapshot.kind!=='native'||saved.engine!=='native-checkout-v1'||saved.source!=='checkout'||stable(saved.checkout)!==stable(active)||
