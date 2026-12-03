@@ -125,13 +125,20 @@ export function discoveryReport(value:unknown,expected:{task:string;binarySha256
   const reasons=['depth-limit','function-limit','unresolved-indirect','external'];
   const frontier=array(report.frontier,discoverLimits.frontier).map((row,i)=>{
     const entry=object(row),field=`frontier[${i}]`;
-    if(!reasons.includes(String(entry.reason)))fail('invalid',`${field}.reason is one of ${reasons.join(', ')}.`);
+    if(typeof entry.reason!=='string'||!reasons.includes(entry.reason))fail('invalid',`${field}.reason is one of ${reasons.join(', ')}.`);
     const from=discoveredFunction(entry.from,expected.binarySha256,field+'.from');
     if(!seen.has(from))fail('scope',`${field}.from must be a visited function.`);
     if(entry.reason==='depth-limit'||entry.reason==='function-limit')discoveredFunction(entry.function,expected.binarySha256,field+'.function');
     else if(entry.function!==undefined)string(entry.function,512);
     string(entry.evidence,4000);return entry;
   });
+  // Every non-root visit is reached by a reported edge from the level above, in the assigned direction.
+  const depth=new Map(visited.map(v=>[v.id,v.depth]));
+  for(const v of visited)if(v.depth>0&&!edges.some(edge=>{
+    const source=String(edge.source),target=String(edge.target);
+    return (expected.scope.direction!=='callers'&&target===v.id&&depth.get(source)===v.depth-1)
+      ||(expected.scope.direction!=='callees'&&source===v.id&&depth.get(target)===v.depth-1);
+  }))fail('scope',`Visited ${v.id} at depth ${v.depth} is not reached by an edge from depth ${v.depth-1} in direction ${expected.scope.direction}.`,{function:v.id});
   string(report.summary,8000);
   const recommended=array(report.recommended??[],discoverLimits.recommended).map((x,i)=>discoveredFunction(x,expected.binarySha256,`recommended[${i}]`));
   return {model:{source:String(model.source),revision:String(model.revision)},visited:visited.length,edges:edges.length,frontier:frontier.length,

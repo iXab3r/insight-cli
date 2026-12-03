@@ -53,8 +53,8 @@ async function capture(workspace:Workspace,path:string,max:number):Promise<Attac
   if(artifact.size>max)fail('limit','Captured input exceeds this command limit.');
   return {...artifact,name:basename(path)};
 }
-async function json(workspace:Workspace,path:string) {
-  const artifact=await capture(workspace,path,8*1024*1024);
+async function json(workspace:Workspace,path:string,max=8*1024*1024) {
+  const artifact=await capture(workspace,path,max);
   const saved=workspace.artifacts.path({...artifact,kind:'input'});
   let value:unknown;try{value=JSON.parse(await readFile(saved,'utf8'));}catch{fail('invalid','Input must be valid UTF-8 JSON.');}
   return {value,artifact};
@@ -208,9 +208,9 @@ export function workCommands(access:Access) {
     }),{permission:Permission.ReadOnly,options:[{...task,required:false},leaseOption,
       {flags:'--materialize <dir>',description:'New directory: retained source/contract per function plus a ready submission or review manifest'}]}),
     changing('submit','Retain exact reconstruction source and passport for the whole leased slice, or the discovery report of a discover task',[...held,file],async(s,w,o,c)=>{
-      const l=leaseOf(o),path=resolve(c.cwd,string(o.file)),manifest=await json(w,path),body=object(manifest.value);
-      if(s.handoff(l.task).task.kind==='discover'){
-        if(manifest.artifact.size>discoverLimits.reportBytes)fail('limit',`A discovery report is at most ${discoverLimits.reportBytes} bytes.`);
+      const l=leaseOf(o),path=resolve(c.cwd,string(o.file)),discovery=s.handoff(l.task).task.kind==='discover';
+      const manifest=await json(w,path,discovery?discoverLimits.reportBytes:undefined),body=object(manifest.value);
+      if(discovery){
         return {input:{task:o.task,worker:o.worker,fence:o.fence,epoch:o.epoch,lease:o.lease,report:manifest.artifact},project:s.handoff(l.task).project.id,
           apply:()=>s.submitDiscovery(l.task,l.worker,l.fence,manifest.value,manifest.artifact,l.epoch)};
       }

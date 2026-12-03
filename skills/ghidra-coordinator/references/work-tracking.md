@@ -199,9 +199,10 @@ insight-cli -p RE work submit --lease LEASE --file discover-c/discovery-report.j
 
 `--strategy` is `breadth` (BFS, default) or `depth` (DFS); `--direction` is `callees` (default),
 `callers` or `both`; `--max-depth` counts the roots as 0 (default 2, at most 16); `--max-functions`
-counts every visited function including the roots (default 50, at most 500). Up to 50 roots fit
-`--count`. A discovery reserves nothing: reconstruction and review of the same functions continue,
-and their new versions do not make it stale. Leases, fences, heartbeat, release and cancel work as
+counts every visited function including the roots (default 50, at most 500), so it is at least the
+number of roots. Up to 50 roots fit `--count`. A discovery reserves nothing: reconstruction and review of the same functions continue,
+and their new versions do not make it stale; new writer evidence does not cancel it, a revised root
+definition does. A cancelled discovery's `result.retry` repeats its traversal options. Leases, fences, heartbeat, release and cancel work as
 for other tasks. Another scope, strategy or depth is a new task.
 
 The report (`discovery-report.json`, at most 2 MiB) names its task, module and the model it reads:
@@ -222,7 +223,9 @@ The report (`discovery-report.json`, at most 2 MiB) names its task, module and t
 - `xrefs` on every visited function states where its references came from and whether that
   observation was complete. An empty or incomplete xref list does not prove that a function calls
   nothing.
-- `edges`: `direct` or `indirect`, with evidence; each touches a visited function, none repeats.
+- `edges`: `direct` or `indirect`, with evidence; each touches a visited function, none repeats. Every
+  non-root visit at depth N is reached by an edge from depth N-1 in the assigned direction: caller →
+  callee for `callees`, callee → caller for `callers`, either for `both`.
 - `frontier`: why the walk stopped there: `depth-limit` or `function-limit` (with the next
   `function`), `unresolved-indirect`, or `external` (a call into another module, named in
   `function` as text). `from` is a visited function.

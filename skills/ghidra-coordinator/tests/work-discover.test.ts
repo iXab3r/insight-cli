@@ -49,12 +49,26 @@ test('a discover task carries its traversal, reserves nothing, keeps function st
   const artifact=await f.attach(report(f,task.id));
   const result=f.mutate(()=>f.store.submitDiscovery(task.id,'scout',task.fence,report(f,task.id),artifact));
   assert.equal(result.task.status,'submitted');
-  assert.deepEqual(result.task.result,{report:artifact,model:{source:'ghidra',revision:'R5'},visited:4,edges:3,frontier:3,maxDepthReached:2,recommended:[f.id(4)],accepted1to1:false});
+  assert.deepEqual(result.task.result,{report:artifact,model:{source:'ghidra',revision:'R5'},visited:4,edges:3,frontier:3,maxDepthReached:2,recommended:[f.id(4)],submittedAt:1_700_000_000_000,accepted1to1:false});
   assert.deepEqual(f.store.functions('demo',-1,10).items,before,'Stages and packages are unchanged');
   assert.ok(f.store.events('demo',0,100).items.some((e:any)=>e.kind==='discovery.submitted'&&e.data.report===artifact.sha256));
   assert.throws(()=>f.mutate(()=>f.store.submit(task.id,'scout',task.fence,[])),/staleLease|expired|submitted/i);
-  const timing=f.store.timing('demo') as unknown as {discovery:{task:string;visited:number}[]};
-  assert.deepEqual(timing.discovery.map(row=>[row.task,row.visited]),[[task.id,4]]);
+  const timing=f.store.timing('demo') as unknown as {discovery:{task:string;visited:number;discoverMs:number}[]};
+  assert.deepEqual(timing.discovery.map(row=>[row.task,row.visited,row.discoverMs]),[[task.id,4,0]]);
+});
+
+test('a cancelled discovery keeps its traversal in the retry, and only a root definition revision cancels it',async t=>{
+  const f=await fixture(t),task=plan(f,'scout',discoverScope({strategy:'depth',direction:'callers',maxDepth:3,maxFunctions:4})).task;
+  // New writer evidence on a root expands reconstruction reservations; the discovery holds none and stays.
+  const author=f.mutate(()=>f.store.next('demo','author',1,'reconstruct',600,undefined,[f.id(0)])).task;
+  f.mutate(()=>f.store.importGraph('demo',{schema:1,kind:'dependency-graph',binarySha256:f.target.binarySha256,
+    nodes:[{id:'global:'+f.target.binarySha256+':5000',kind:'global',label:'state',confidence:'reported',evidence:'fixture'}],
+    edges:[{id:'root-writes-state',source:f.id(0),target:'global:'+f.target.binarySha256+':5000',kind:'writes',confidence:'observed',evidence:'fixture store'}]},{...f.target.input,name:'graph.json'}));
+  assert.equal(f.store.handoff(author.id).task.status,'cancelled');assert.equal(f.store.handoff(task.id).task.status,'leased');
+  const revision=f.store.snapshot('demo').project.revision;f.mutate(()=>f.store.cancel(task.id,revision,'Owner changed the scope'));
+  assert.throws(()=>f.mutate(()=>f.store.heartbeat(task.id,'scout',task.fence,600)),(error:any)=>{
+    assert.equal(error.code,'work.taskCancelled');
+    assert.match(error.result.retry,/--kind discover --functions \S+ --strategy depth --direction callers --max-depth 3 --max-functions 4$/);return true;});
 });
 
 test('discover leases are fenced: an expired lease is reclaimed with a higher fence and the old one cannot submit',async t=>{
@@ -92,6 +106,17 @@ test('a discovery report is bounded and bound to its task, module, roots and tra
   refused({frontier:[{reason:'guess',from:f.id(0),evidence:'x'}]},/reason is one of/);
   refused({frontier:[{reason:'external',from:f.id(5),evidence:'x'}]},/from must be a visited/);
   refused({recommended:['fn:nope']},/fn:<full module sha256>/);
+  refused({frontier:[{reason:['function-limit'],from:f.id(0),evidence:'x'}]},/reason is one of/);
+  // A non-root visit is reached from the level above, in the assigned direction.
+  refused({visited:[visit(f.id(0),0),visit(f.id(1),0),visit(f.id(2),1)],edges:[{source:f.id(2),target:f.id(0),kind:'direct',evidence:'x'}],frontier:[]},/not reached by an edge/);
+  refused({visited:[visit(f.id(0),0),visit(f.id(1),0),visit(f.id(2),2)],edges:[{source:f.id(1),target:f.id(2),kind:'direct',evidence:'x'}],frontier:[]},/not reached by an edge from depth 1/);
+  const callers=plan(f,'caller-scout',discoverScope({direction:'callers'})).task;
+  assert.throws(()=>f.mutate(()=>f.store.submitDiscovery(callers.id,'caller-scout',callers.fence,
+    report(f,callers.id,{visited:[visit(f.id(0),0),visit(f.id(1),0),visit(f.id(2),1)],edges:[{source:f.id(0),target:f.id(2),kind:'direct',evidence:'callee, not caller'}],frontier:[]}),artifact)),/direction callers/);
+  assert.equal(f.mutate(()=>f.store.submitDiscovery(callers.id,'caller-scout',callers.fence,
+    report(f,callers.id,{visited:[visit(f.id(0),0),visit(f.id(1),0),visit(f.id(2),1)],edges:[{source:f.id(2),target:f.id(0),kind:'direct',evidence:'caller of root'}],frontier:[]}),artifact)).task.status,'submitted');
+  assert.throws(()=>f.mutate(()=>f.store.next('demo','x',10,'discover',600,undefined,[f.id(4),f.id(5)],discoverScope({maxFunctions:1}))),/at least the number of roots/);
+  assert.throws(()=>f.mutate(()=>f.store.submitDiscovery(task.id,'scout',task.fence,report(f,task.id),{...artifact,size:2*1024*1024+1})),/at most 2097152 bytes/);
   assert.throws(()=>discoverScope({strategy:'random'}),/breadth or depth/);
   assert.throws(()=>discoverScope({maxFunctions:501}),/1\.\.500/);
   assert.throws(()=>f.mutate(()=>f.store.next('demo','x',10,'discover',600,undefined,undefined,discoverScope({}))),/explicit root/);

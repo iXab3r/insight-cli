@@ -201,8 +201,10 @@ function validateStage(db:DatabaseSync,targets:Map<string,Record<string,unknown>
     if(task.id!==row.id||task.project!==row.project||task.status!==row.status||!['queued','leased','submitted','cancelled'].includes(task.status))fail('backup','Invalid task metadata.');
     identifier(task.id);integer(task.fence,0,Number.MAX_SAFE_INTEGER);integer(task.leaseUntil,0,Number.MAX_SAFE_INTEGER);
     if(!taskKinds.includes(task.kind)||task.epoch!==projects.get(task.project)?.epoch)fail('backup','Invalid task kind/epoch.');
-    if((task.kind==='discover')!==(task.discover!==undefined))fail('backup','Traversal scope belongs to discover tasks only.');
-    if(task.discover&&stable(discoverScope(object(task.discover)))!==stable(task.discover))fail('backup','Invalid discovery scope.');
+    if(task.kind==='discover'){
+      if(stable(discoverScope(object(task.discover)))!==stable(task.discover))fail('backup','Invalid discovery scope.');
+      if(task.status==='submitted')artifact(object(object(task.result).report));
+    }else if(task.discover!==undefined)fail('backup','Traversal scope belongs to discover tasks only.');
     const ids=array(task.functions,50).map(x=>string(x,256));if(!ids.length||new Set(ids).size!==ids.length)fail('backup','Invalid frozen scope.');
     for(const id of ids)if(!db.prepare('SELECT 1 FROM functions WHERE project=? AND id=?').get(task.project,id))fail('backup','Task function is absent.');
     if(stable(Object.keys(object(task.versions)).sort())!==stable([...ids].sort()))fail('backup','Task versions do not close its frozen scope.');

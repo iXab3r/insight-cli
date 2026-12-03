@@ -7,7 +7,7 @@ import {randomUUID} from 'node:crypto';
 import {createHash} from 'node:crypto';
 import {openSync,writeSync,fsyncSync,closeSync,unlinkSync} from 'node:fs';
 import {type Workspace} from '../workspace.js';
-import {type DiscoverScope,type TaskKind,discoveryReport,taskKinds,type Attachment,type Project,type Snapshot,type Task,type WorkFunction,
+import {type DiscoverScope,type TaskKind,discoverLimits,discoveryReport,taskKinds,type Attachment,type Project,type Snapshot,type Task,type WorkFunction,
   archivedOutcomes,array,definition,digest,fail,leaseToken,identifier,integer,object,passport,sha,stable,string,reviewState} from './model.js';
 
 export const workTableColumns={
@@ -125,7 +125,7 @@ export class WorkStore {
         const task=JSON.parse(String(row.data)) as Task;
         const held=new Set(task.resources);
         const missing=task.functions.filter(fn=>this.derivedResources(task.project,fn,10001).some(key=>!held.has(key)));
-        if(missing.length)this.invalidateTasks(this.project(task.project),'New writer evidence expanded the reserved scope',new Set(missing));
+        if(missing.length)this.invalidateTasks(this.project(task.project),'New writer evidence expanded the reserved scope',new Set(missing),true);
       }
       this.db.prepare("INSERT INTO work_metadata VALUES('writer_scope_check','1')").run();
     },true);
@@ -176,7 +176,8 @@ export class WorkStore {
   }
   private cancelled(task:Task):never {
     fail('taskCancelled','Task was cancelled and cannot be resumed; request new work with work next.',
-      {task:task.id,reason:task.result,functions:task.functions,retry:`work next --kind ${task.kind} --functions ${task.functions.join(',')}`});
+      {task:task.id,reason:task.result,functions:task.functions,retry:`work next --kind ${task.kind} --functions ${task.functions.join(',')}`+(task.discover?
+        ` --strategy ${task.discover.strategy} --direction ${task.discover.direction} --max-depth ${task.discover.maxDepth} --max-functions ${task.discover.maxFunctions}`:'')});
   }
   private planning(project:Project,expected:number,epoch?:string) {
     this.checkEpoch(project,epoch);const value=integer(expected,1,Number.MAX_SAFE_INTEGER);
@@ -195,10 +196,12 @@ export class WorkStore {
       fail('staleFunction','Assigned function changed since planning; preserve work and re-plan.');
     return task;
   }
-  private invalidateTasks(project:Project,reason:string,functionIds?:ReadonlySet<string>):string[] {
+  /** `reservations`: the cause concerns reserved packages or resources only, which a discovery never holds. */
+  private invalidateTasks(project:Project,reason:string,functionIds?:ReadonlySet<string>,reservations=false):string[] {
     const ids:string[]=[];
     for(const row of this.db.prepare("SELECT data FROM tasks WHERE project=? AND status IN ('queued','leased') ORDER BY id").all(project.id)){
       const task=JSON.parse(String(row.data)) as Task;if(functionIds&&!task.functions.some(id=>functionIds.has(id)))continue;
+      if(reservations&&task.kind==='discover')continue;
       const previous={...task};task.status='cancelled';task.fence=integer(task.fence+1,1,Number.MAX_SAFE_INTEGER);task.leaseUntil=0;
       task.result={reason,replanRequired:true};this.putTask(task);
       this.db.prepare('DELETE FROM locks WHERE task=?').run(task.id);
@@ -442,6 +445,7 @@ export class WorkStore {
   private planDiscovery(project:Project,roots:string[]|undefined,scope:DiscoverScope|undefined) {
     if(!roots)fail('invalid','Discovery needs explicit root function IDs: --functions.');
     if(!scope)fail('invalid','Discovery needs its traversal scope.');
+    if(roots.length>scope.maxFunctions)fail('scope','Every root is visited: --max-functions must be at least the number of roots.');
     const functions=roots.map(id=>this.function(project.id,id));
     const task:Task={id:'w_'+randomUUID(),project:project.id,kind:'discover',status:'queued',
       functions:functions.map(f=>f.id),versions:Object.fromEntries(functions.map(f=>[f.id,f.version])),
@@ -514,8 +518,9 @@ export class WorkStore {
   submitDiscovery(taskId:string,worker:string,fence:number,report:unknown,artifact:Attachment,epoch?:string) {
     const task=this.lease(taskId,worker,fence,epoch),project=this.project(task.project);
     if(task.kind!=='discover'||!task.discover)fail('invalid','Only a discover assignment takes a discovery report.');
+    if(integer(artifact.size,1,Number.MAX_SAFE_INTEGER)>discoverLimits.reportBytes)fail('limit',`A discovery report is at most ${discoverLimits.reportBytes} bytes.`);
     const summary=discoveryReport(report,{task:task.id,binarySha256:project.binarySha256,roots:task.functions,scope:task.discover});
-    task.status='submitted';task.leaseUntil=0;task.result={report:artifact,...summary,accepted1to1:false};this.putTask(task);
+    task.status='submitted';task.leaseUntil=0;task.result={report:artifact,...summary,submittedAt:this.clock(),accepted1to1:false};this.putTask(task);
     this.event(project,'discovery.submitted',{task:task.id,worker,report:artifact.sha256,visited:summary.visited,edges:summary.edges,frontier:summary.frontier});
     return {task,revision:project.revision,accepted1to1:false};
   }
@@ -615,7 +620,7 @@ export class WorkStore {
     // assignments that froze those packages are cancelled. Nodes and rejected edges invalidate nothing.
     const invalidated=affected.size?this.invalidatePackages(project,'Dependency graph changed at this function',affected):new Set<string>();
     const replan=new Set([...invalidated,...expanded]);
-    const cancelled=replan.size?this.invalidateTasks(project,'Dependency evidence changed the package or its exclusive reservations',replan):[];
+    const cancelled=replan.size?this.invalidateTasks(project,'Dependency evidence changed the package or its exclusive reservations',replan,true):[];
     // Counts are exact; ID lists are bounded to the first 100 and say so.
     const ids=(values:Iterable<string>)=>{const all=[...values].sort();return {ids:all.slice(0,100),truncated:all.length>100};};
     const impact={affectedFunctionIds:ids(affected),invalidatedPackageIds:ids(invalidated),cancelledTaskIds:ids(cancelled)};
