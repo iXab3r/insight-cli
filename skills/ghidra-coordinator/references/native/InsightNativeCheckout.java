@@ -69,16 +69,16 @@ public final class InsightNativeCheckout {
     }
     static String authorized(JsonObject q){return text(q,q.has("opened")?"opened":"fingerprint");}
     static boolean sameRelease(JsonObject receipt,JsonObject q){
-        if(!Objects.equals(receipt.get("checkoutId"),q.get("checkoutId"))||!Objects.equals(receipt.get("fingerprint"),q.get("fingerprint"))||
-            !Objects.equals(receipt.get("version"),q.get("verifiedVersion")))return false;
-        // Completed older receipts already ended the checkout. Preserve their deletion-only recovery.
-        if(!receipt.has("savedFingerprint")&&!receipt.has("fileId"))return true;
-        return Objects.equals(receipt.get("fileId"),q.get("fileId"))&&Objects.equals(receipt.get("savedFingerprint"),new JsonPrimitive(authorized(q)));
+        // The checkout, its base version and its file identify a release. Receipts of earlier builds also recorded
+        // fingerprints, which name nothing comparable any more and are not consulted.
+        if(!Objects.equals(receipt.get("checkoutId"),q.get("checkoutId"))||!Objects.equals(receipt.get("version"),q.get("verifiedVersion")))return false;
+        return !receipt.has("fileId")||Objects.equals(receipt.get("fileId"),q.get("fileId"));
     }
     /** A new intent can prove the local file left between server termination and native undo's local deletion. */
     static boolean survivingRelease(JsonObject receipt,JsonObject q,Map<String,Object> saved){
-        return receipt.has("fileId")&&receipt.has("savedFingerprint")&&Objects.equals(receipt.get("state"),new JsonPrimitive("release_intent"))&&sameRelease(receipt,q)&&
-            Objects.equals(saved.get("fileId"),text(receipt,"fileId"))&&Objects.equals(saved.get("fingerprint"),text(receipt,"savedFingerprint"));
+        // The intent was recorded only after Ghidra reported this checkout unmodified and without recovery data.
+        return receipt.has("fileId")&&Objects.equals(receipt.get("state"),new JsonPrimitive("release_intent"))&&sameRelease(receipt,q)&&
+            Objects.equals(saved.get("fileId"),text(receipt,"fileId"));
     }
     static boolean backupName(String program,String name){
         String keep=program+".keep";
@@ -295,6 +295,15 @@ public final class InsightNativeCheckout {
             if(q.has("fileId"))require(file.getFileID().equals(text(q,"fileId")),"Native file ID changed");
             if(q.has("checkoutId")&&file.isCheckedOut())require(file.getCheckoutStatus().getCheckoutId()==q.get("checkoutId").getAsLong(),"Native checkout owner changed");
             Path operations=root.resolve("operations");Files.createDirectories(operations);
+            // Opening a file for writing discards Ghidra's recovery snapshot of unsaved changes. A file that has one is
+            // reported as it is and never opened: that work is kept for its owner to recover.
+            if(file.canRecover()){
+                require(operation.equals("status"),"Unsaved changes of an interrupted session can be recovered; recover or discard them before this operation");
+                out.put("recoverable",true);out.put("modified",file.isCheckedOut()&&file.modifiedSinceCheckout());out.put("fileId",file.getFileID());out.put("checkedOut",file.isCheckedOut());
+                var local=new TreeSet<String>();local(project.getProjectData().getRootFolder(),local);out.put("projectFiles",local);
+                if(file.isCheckedOut()){out.put("checkoutId",file.getCheckoutStatus().getCheckoutId());out.put("baseVersion",file.getCheckoutStatus().getCheckoutVersion());}
+                history(repository,path,out);out.put("state","ready");project.close();project=null;repository.disconnect();server.disconnect();server=null;return out;
+            }
             if(operation.equals("update")||operation.equals("checkin")||operation.equals("discard")){
                 String request=text(q,"request");require(request.matches("q_[a-f0-9-]{36}"),"Native request identity required");
                 Path journal=operations.resolve(request+"-"+operation+".json");
@@ -393,6 +402,7 @@ public final class InsightNativeCheckout {
                 }
                 require(Arrays.stream(repository.getCheckouts("/",name)).noneMatch(c->c.getCheckoutId()==q.get("checkoutId").getAsLong()),"Owned checkout remains");
                 release.put("state","released");write(releaseFile,release);out.put("state","released");
+                project.close();project=null;repository.disconnect();server.disconnect();server=null;return out;
             }else if(operation.equals("drop")){
                 require(false,"Verified release receipt differs");
             }else if(operation.equals("prune-backups")){

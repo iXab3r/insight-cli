@@ -274,7 +274,7 @@ If durable evidence establishes that publication completed:
 
 The publication is not repeated. If evidence cannot establish the result, it remains unknown;
 further publication affecting that shared model stays blocked rather than guessing or blindly
-checking in again. Unknown check-in freezes the publication lane until history and independent exact-version readback establish the outcome.
+checking in again. Unknown check-in freezes the publication lane until the request journal and repository history establish the outcome.
 
 B reopens its own context and still reads its unresolved local value:
 

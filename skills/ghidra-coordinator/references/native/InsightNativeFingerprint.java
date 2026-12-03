@@ -22,7 +22,8 @@ public final class InsightNativeFingerprint {
     public static String saved(Program p)throws Exception {
         if(p.isChanged())throw new IllegalStateException("Program has unsaved changes");
         var file=p.getDomainFile();Object source=((ProgramDB)p).getDBHandle().getBufferMgr().getSourceFile();
-        if(!(source instanceof db.buffers.LocalManagedBufferFile local))return of(p);
+        // A repository item (no local file) is one immutable version; the database is never read to name a state.
+        if(!(source instanceof db.buffers.LocalManagedBufferFile local))return version(file.getFileID(),file.getVersion());
         // Only what the local project knows: a worker's project is not connected to the repository server.
         return identity("local|"+file.getFileID()+"|"+(file.isCheckedOut()?"base "+file.getVersion():"private")+"|"+local.getVersion());
     }

@@ -43,6 +43,12 @@ public final class InsightNativeRead {
                 var matches=Arrays.stream(repository.getVersions("/",name)).filter(v->q.get("marker").getAsString().equals(v.getComment())).toList();
                 if(matches.size()!=1||matches.getFirst().getVersion()!=version)throw new IllegalStateException("Native history marker is unresolved");
             }
+            // The unique request marker at the expected version is the publication. Nothing more is opened to settle a
+            // lost check-in reply; only a migration asks for the bytes.
+            if(op.equals("verify")&&!(q.has("bytes")&&q.get("bytes").getAsBoolean())){
+                Map<String,Object> settled=new LinkedHashMap<>(Map.of("state","verified","version",version,"fileId",item.getFileID(),"fingerprint",InsightNativeFingerprint.version(item.getFileID(),version)));
+                repository.disconnect();server.disconnect();server=null;return settled;
+            }
             DBHandle db=new DBHandle(repository.openDatabase("/",name,version,-1));Object consumer=new Object();ProgramDB program=null;
             Map<String,Object> result=new LinkedHashMap<>();
             try {
@@ -51,7 +57,8 @@ public final class InsightNativeRead {
                 program=new ProgramDB(db,OpenMode.IMMUTABLE,TaskMonitor.DUMMY,consumer);
                 if(!sha.equals(program.getExecutableSHA256()))throw new SecurityException("Native source changed");
                 if(!op.equals("migration-probe")&&!program.getOptions("Insight").getString("Publication Engine","").equals("native-checkout-v1"))throw new InsightNativeMigration.Required();
-                if(q.has("fingerprint")&&!fingerprint.equals(q.get("fingerprint").getAsString()))throw new SecurityException("Exact native buffers differ");
+                // Only a migration compares bytes; a version is otherwise the one that was asked for by item and number.
+                if(q.has("bytes")&&q.get("bytes").getAsBoolean()&&q.has("fingerprint")&&!fingerprint.equals(q.get("fingerprint").getAsString()))throw new SecurityException("Exact native buffers differ");
                 result.put("state","verified");result.put("version",version);result.put("fileId",item.getFileID());result.put("fingerprint",fingerprint);
                 if(op.equals("migration-probe")){result.put("content",InsightNativeFingerprint.content(program));result.put("engine",program.getOptions("Insight").getString("Publication Engine",""));result.put("programIdentity",InsightNativeMigration.programIdentity(program));var functions=program.getFunctionManager().getFunctions(true);int samples=0;String sample=null;
                     while(functions.hasNext()&&samples++<1000){var f=functions.next();var block=program.getMemory().getBlock(f.getEntryPoint());if(!f.isThunk()&&block!=null&&block.isInitialized()&&block.isExecute()){if(sample==null)sample=f.getEntryPoint().toString();if(program.getReferenceManager().getReferencesTo(f.getEntryPoint()).hasNext()){sample=f.getEntryPoint().toString();break;}}}result.put("sampleFunction",sample);

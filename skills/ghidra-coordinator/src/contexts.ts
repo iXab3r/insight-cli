@@ -617,6 +617,13 @@ export class GhidraContexts {
       await durable(join(this.directory(),'context',context.id,'current.json'),record.binding);
       await rm(join(checkout.root,'continued.json'),{force:true});
       if(context.workingSnapshot)await recordLifecycle(this.workspace,context.id,{at:new Date().toISOString(),event:'restore',reason:'saved_snapshot',pid:record.binding.pid});
+      // A receipt written by an earlier build names its saved state by a hash that nothing compares with any more:
+      // the open program is described again, which reads no database.
+      const receipt=context.workingSnapshot?.kind==='native'?object(JSON.parse(await readFile(await this.workspace.artifacts.verify(context.workingSnapshot),'utf8'))):undefined;
+      if(receipt&&receipt.source==='checkout'&&typeof receipt.modified!=='boolean'){
+        const current=this.workspace.context(context);
+        return {...record,generation:this.workspace.saveContext(current,current.generation,{workingSnapshot:await this.capture(record)}).generation};
+      }
       return record;
     } catch(error){if(record)await this.stopRecord(record,false,true,'startup_failed');else this.capacity.slots.delete(context.id);throw error;}
   }
@@ -721,7 +728,7 @@ export class GhidraContexts {
     const q=object(journal.request),value=journal.result===undefined?undefined:object(journal.result),{owner}=await this.nativeOwner(checkout);
     if(q.request!==request||q.root!==checkout.root||q.fileId!==checkout.fileId||q.checkoutId!==checkout.checkoutId||stable(q.owner)!==stable(owner)||!value)return {state:'unknown' as const};
     const observed=await this.nativeOperation(checkout,'status');
-    if(observed.state!=='ready'||observed.checkoutId!==checkout.checkoutId||observed.baseVersion!==value.baseVersion||object(observed.saved).fingerprint!==object(value.saved).fingerprint)return {state:'unknown' as const};
+    if(observed.state!=='ready'||observed.recoverable!==false||observed.checkoutId!==checkout.checkoutId||observed.baseVersion!==value.baseVersion||object(observed.saved??{}).fingerprint!==object(value.saved).fingerprint)return {state:'unknown' as const};
     return this.applyNativeUpdate(scope,request,value,version(journal.baseVersion));
   }
   async publishNative(publication:Publication){
@@ -1141,7 +1148,7 @@ public class ${name} extends GhidraScript {
       const value=await this.server().nativeRead(binding,{...saved,operation:'export',output});if(value.state!=='verified')fail('binding','Exact native server export failed.');
     }else if(saved.source==='checkout'){
       const checkout=object(saved.checkout) as unknown as NativeCheckout,context=this.workspace.contextById(checkout.context);
-      if(context.nativeCheckout?.root!==checkout.root||context.nativeCheckout.state!=='active')fail('binding','Explicit export requires the original active native view.');
+      if(context.nativeCheckout?.root!==checkout.root||context.nativeCheckout.checkoutId!==checkout.checkoutId||context.nativeCheckout.state!=='active')fail('binding','Explicit export requires the original active native view.');
       if(await this.closed(context)){
         const value=await this.nativeOperation(context.nativeCheckout,'export',{fingerprint:saved.fingerprint,output});if(value.state!=='ready')fail('save','Saved native export failed.');
       }else{
@@ -1518,7 +1525,7 @@ public class ${name} extends GhidraScript {
     }
     if(saved.source!=='checkout')fail('binding','Unknown native view source.');
     const checkout=object(saved.checkout) as unknown as NativeCheckout,context=this.workspace.contextById(checkout.context);
-    if(context.nativeCheckout?.root!==checkout.root||context.nativeCheckout.state!=='active')fail('binding','The retained native view is no longer the active working copy.');
+    if(context.nativeCheckout?.root!==checkout.root||context.nativeCheckout.checkoutId!==checkout.checkoutId||context.nativeCheckout.state!=='active')fail('binding','The retained native view is no longer the active working copy.');
     if(await this.closed(context)){
       const result=await this.nativeOperation(context.nativeCheckout,operation,{fingerprint:saved.fingerprint,...parameters});
       if(result.state!=='ready')fail('binding','Saved native project inspection failed.');return result.value;
