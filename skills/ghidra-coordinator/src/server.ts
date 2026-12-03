@@ -51,7 +51,10 @@ function operationLabel(value:unknown){return typeof value==='string'&&/^[a-z][a
 const outOfMemoryText=/OutOfMemoryError|Could not reserve enough space|insufficient memory for the Java Runtime|Native memory allocation \((m?malloc|mmap)\) failed|unable to create (new )?native thread|paging file is too small|errno=1455|os::commit_memory\(.*\) failed/i;
 /** Roles of the processes that can write native checkout journals: the one-shot helper and the publisher service. */
 const nativeWriterRoles=['native-checkout','native-publisher'];
-function interpret(result:Record<string,unknown>){
+export function interpret(result:Record<string,unknown>){
+  // The helper refused before writing the operation journal, so Ghidra was never called.
+  if(result.state==='unknown'&&result.code==='not-sent'&&typeof result.reason==='string')
+    throw new CliError(result.reason,{code:'tool.notSent',result:{diagnostic:result.diagnostic}});
   if(result.state==='unknown'&&typeof result.reason==='string')fail(result.code==='migration'?'migration':'unknown',result.reason,{diagnostic:result.diagnostic});
   if(result.error||result.state==='failed')fail('authorization','Native server operation did not establish its outcome.');return result;
 }

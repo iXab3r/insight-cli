@@ -262,6 +262,9 @@ public final class InsightNativeCheckout {
     /** One native checkout operation. Per-request state is reset, so a long-lived service handles requests independently. */
     static Map<String,Object> handle(Path requestFile){
         Project project=null;GhidraServerManager server=null;
+        // The journal of an Update, check-in or discard is written right before Ghidra is called. A refusal while it
+        // does not exist yet, observed by this same live process, called nothing: the reply says "not sent".
+        Path journalBefore=null;boolean journalExisted=true;
         Map<String,Object> out=new LinkedHashMap<>();
         permitMerge=true;HeadlessProgramMergeManager.invocations=0;HeadlessProgramMergeManager.phases.clear();
         try {
@@ -272,6 +275,9 @@ public final class InsightNativeCheckout {
             require(owner.equals(q.getAsJsonObject("owner")),"Native owner receipt changed");
             require(text(owner,"protocol").equals("native-checkout-v1")&&text(owner,"path").equals("/"+text(owner,"target")+".bin"),"Malformed native binding");
             String operation=text(q,"operation"),path=text(owner,"path"),name=path.substring(1);
+            if(!abandoning&&(operation.equals("update")||operation.equals("checkin")||operation.equals("discard"))&&q.has("request")&&text(q,"request").matches("q_[a-f0-9-]{36}")){
+                journalBefore=root.resolve("operations").resolve(text(q,"request")+"-"+operation+".json");journalExisted=Files.exists(journalBefore);
+            }
             server=new GhidraServerManager();server.connect();require(server.isConnected(),"Native repository disconnected");
             RepositoryAdapter repository=server.server().getRepository(text(owner,"repository"));repository.connect();
             require(repository.getUser().hasWritePermission()&&repository.getUser().getName().equals(System.getenv("GHIDRA_SERVER_USER")),"Publisher authority required");
@@ -289,6 +295,8 @@ public final class InsightNativeCheckout {
             else project=manager.openProject(locator,false,false);
             require(locator.getProjectDir().toPath().toRealPath().getParent().equals(root),"Native project moved outside owned storage");
             var bound=project.getProjectData().getRepository();
+            // A saved project's repository can be disconnected under load; one reconnect precedes the binding check.
+            if(bound!=null&&!bound.isConnected())try{bound.connect();}catch(Exception reconnect){reconnect.printStackTrace(System.err);}
             require(bound!=null&&bound.isConnected()&&bound.getName().equals(repository.getName())&&bound.getServerInfo().equals(repository.getServerInfo()),"Saved native repository binding changed");
             DomainFile file=project.getProjectData().getFile(path);require(file!=null,"Native file missing");
             if(operation.equals("create")&&!file.isCheckedOut()){
@@ -466,6 +474,9 @@ public final class InsightNativeCheckout {
             try{if(project!=null)project.close();}catch(Throwable cleanup){poisoned=true;}
             try{if(server!=null)server.disconnect();}catch(Throwable cleanup){poisoned=true;}
             if(java.awt.Window.getWindows().length>0)poisoned=true;
+            if(journalBefore!=null&&!journalExisted&&!(failure instanceof Error)&&!Files.exists(journalBefore)){
+                var refused=new LinkedHashMap<String,Object>(unknown(failure));refused.put("code","not-sent");return refused;
+            }
             return unknown(failure);}
     }
 }

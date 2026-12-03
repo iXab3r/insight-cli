@@ -89,6 +89,18 @@ test('a failed live check-in is "not sent" only when its journal is absent, no w
   await assert.rejects(backend.publishNative(publication),(e:any)=>e.code==='tool.exit.code','A written intent keeps the outcome unknown');
 });
 
+test('a helper refusal before its operation journal is "not sent"; any other helper refusal keeps its outcome',async t=>{
+  const {interpret}=await import('../src/server.js');
+  assert.throws(()=>interpret({state:'unknown',code:'not-sent',diagnostic:'IllegalStateException',reason:'Saved native repository binding changed'}),
+    (e:any)=>e.code==='tool.notSent'&&e.message==='Saved native repository binding changed'&&e.result.diagnostic==='IllegalStateException');
+  assert.throws(()=>interpret({state:'unknown',code:'unknown',diagnostic:'IllegalStateException',reason:'Check-in outcome is unknown'}),(e:any)=>e.code==='coordinator.unknown');
+  // Through the dispatch guard, the helper's own "not sent" settles the Update even though the helper answered.
+  const f=await unsentFixture(t,'absent'),backend=f.backend();
+  const notSent=(backend as unknown as {notSent:(phase:string,checkout:unknown,request:string,action:()=>Promise<unknown>)=>Promise<unknown>}).notSent.bind(backend);
+  await assert.rejects(notSent('update',f.checkout,f.q.id,async()=>interpret({state:'unknown',code:'not-sent',diagnostic:'IllegalStateException',reason:'Saved native repository binding changed'})),
+    (e:any)=>e.code==='coordinator.notSent'&&e.result.phase==='update'&&e.result.cause.code==='tool.notSent');
+});
+
 test('helper memory exhaustion is reported as such and keeps its failure code',async t=>{
   const root=await mkdtemp(join(tmpdir(),'insight-oom-'));t.after(()=>rm(root,{recursive:true,force:true}));
   const server=new GhidraServer(root,{} as never,{appArguments:{AppDataDirectory:root}} as never) as unknown as {memoryExhausted:(error:unknown)=>Promise<never>};
