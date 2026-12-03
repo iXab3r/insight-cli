@@ -34,10 +34,11 @@ const live = (pid: number) => {
 async function forgetAuthority(directory:string){await rm(join(directory,'server','authority.json'),{force:true});}
 export async function retireReusedServer(directory:string,control:string,local:LocalServer){
   if(!local.pid||!local.toolProcessId)return false;
-  const row=await processStatus(control,local.toolProcessId);
-  if(row.tool!=='ghidra'||row.role!=='server'||row.pid!==local.pid||typeof row.metadata?.serverDirectory!=='string'||await realpath(row.metadata.serverDirectory)!==await realpath(directory))return false;
-  // Proved freshly from the PID's current holder, never from the receipt's stored state or phase.
-  if(!await recordedProcessGone(control,local.toolProcessId))return false;
+  // Proved freshly from the PID's current holder on one validated receipt snapshot, never from its stored state or phase.
+  const row=await recordedProcessGone(control,local.toolProcessId);
+  if(!row||row.tool!=='ghidra'||row.role!=='server'||row.pid!==local.pid||typeof row.metadata?.serverDirectory!=='string')return false;
+  // A missing historical directory proves nothing; the authenticated stop path decides instead.
+  try{if(await realpath(row.metadata.serverDirectory)!==await realpath(directory))return false;}catch{return false;}
   const observed=await processIdentity(local.pid);
   await durable(join(directory,'server','retired-local-'+randomUUID()+'.json'),{schema:1,reason:'Original server birth is no longer alive; reused PID was not signaled.',local:{...local},process:row,observedBirth:observed?.birth??null});
   local.phase='stopped';delete local.pid;delete local.toolProcessId;

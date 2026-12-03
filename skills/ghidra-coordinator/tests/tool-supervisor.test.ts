@@ -190,10 +190,13 @@ test('server retirement follows only the supervisor decision, never a held live 
  const {recordedProcessGone}=await import('../src/tool-runtime/supervisor.js'),other=control+'-other';t.after(()=>rm(other,{recursive:true,force:true}));
  const copied=await staleRow(control,{tool:'ghidra',role:'server',metadata:{serverDirectory:workspace}});
  await atomicWrite(join(other,'runtime/processes',copied.id+'.json'),copied.row);
- assert.equal(await recordedProcessGone(control,copied.id),true);assert.equal(await recordedProcessGone(other,copied.id),false);
+ assert.equal((await recordedProcessGone(control,copied.id))?.id,copied.id);assert.equal(await recordedProcessGone(other,copied.id),undefined);
  await write(join(workspace,'server/local.json'),JSON.stringify(local(process.pid,copied.id)));
  assert.equal(await retireReusedServer(workspace,other,local(process.pid,copied.id) as never),false);
  assert.deepEqual((await runtimeProcesses(control,other)).map(p=>p.kind),['server']);
+ // A missing historical server directory proves nothing and does not throw; authenticated stop decides instead.
+ const missing=await staleRow(control,{tool:'ghidra',role:'server',metadata:{serverDirectory:join(control,'removed-workspace')}});
+ assert.equal(await retireReusedServer(workspace,control,local(process.pid,missing.id) as never),false);
 });
 
 test('headless worker retirement needs an exact end with strong identity or a fresh reuse proof',async t=>{

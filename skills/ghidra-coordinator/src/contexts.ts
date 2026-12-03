@@ -1925,17 +1925,18 @@ public class ${name} extends GhidraScript {
   private async retiredInventoryWorker(binding:ProcessBinding):Promise<boolean>{
     if(!binding.toolProcessId)return false;
     try{
-      const row=await processStatus(this.c.appArguments.AppDataDirectory,binding.toolProcessId);
       // Read-only retirement evidence: old locators may no longer exist. Exact
       // persisted locator equality is sufficient here; it never authorizes a signal.
-      if(row.id!==binding.toolProcessId||row.tool!=='ghidra'||row.role!==binding.kind||
-        row.pid!==binding.pid||row.target!==binding.target||row.session!==binding.session||
-        row.installation!==binding.runtimeFingerprint||typeof row.identity!=='string'||!row.identity||typeof row.metadata?.contextRoot!=='string'||
-        resolve(row.metadata.contextRoot)!==resolve(binding.root))return false;
+      const matches=(row:Awaited<ReturnType<typeof processStatus>>)=>row.id===binding.toolProcessId&&row.tool==='ghidra'&&row.role===binding.kind&&
+        row.pid===binding.pid&&row.target===binding.target&&row.session===binding.session&&
+        row.installation===binding.runtimeFingerprint&&typeof row.identity==='string'&&Boolean(row.identity)&&typeof row.metadata?.contextRoot==='string'&&
+        resolve(row.metadata.contextRoot)===resolve(binding.root);
+      const row=await processStatus(this.c.appArguments.AppDataDirectory,binding.toolProcessId);
       // A strongly identified receipt with an exactly recorded end, as before.
-      if(['exited','failed'].includes(row.state)&&row.strongIdentity===true&&validEnd(row.endedAt))return true;
-      // Otherwise proved freshly from the PID's current holder, never from the receipt's stored state or phase.
-      return await recordedProcessGone(this.c.appArguments.AppDataDirectory,binding.toolProcessId);
+      if(matches(row)&&['exited','failed'].includes(row.state)&&row.strongIdentity===true&&validEnd(row.endedAt))return true;
+      // Otherwise proved freshly from the PID's current holder, on the same receipt snapshot that is validated.
+      const gone=await recordedProcessGone(this.c.appArguments.AppDataDirectory,binding.toolProcessId);
+      return gone!==undefined&&matches(gone);
     }catch{return false;}
   }
 }

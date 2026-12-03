@@ -29,15 +29,21 @@ export type OwnershipVerifier=(record:ProcessRecord)=>Promise<boolean|undefined>
  * phase: no process holds the PID, or its holder has a different canonical birth. A child this owner still holds
  * alive is never gone. Grants no authority over the PID's current holder.
  */
-export async function recordedProcessGone(directory:string,id:string){
- if(!/^[a-f0-9-]{36}$/.test(id))return false;
- // Only a receipt of this profile (directly or through a proven alias) can prove anything.
- if((await processStatus(directory,id)).phase==='profile_binding_changed')return false;
+export async function recordedProcessGone(directory:string,id:string):Promise<ProcessRecord|undefined>{
+ if(!/^[a-f0-9-]{36}$/.test(id))return undefined;
+ // One snapshot: the receipt whose profile is checked is the one whose birth is compared, and callers validate
+ // their own fields (tool, role, PID, root) on this returned snapshot.
  const stored=await readJson<ProcessRecord>(join(directory,'runtime/processes',id+'.json'));
- if(!stored||stored.id!==id||!stored.pid||heldByThisOwner(id))return false;
+ if(!stored||stored.id!==id||!stored.pid||heldByThisOwner(id)||!ownedByProfile(directory,id,stored))return undefined;
  // A stored terminal state without its exact recorded end is ambiguous; a stored phase is never proof.
- if(['exited','failed'].includes(stored.state)&&!validEnd(stored.endedAt))return false;
- const current=await processIdentity(stored.pid);return !current||birthChanged(stored.identity,current);
+ if(['exited','failed'].includes(stored.state)&&!validEnd(stored.endedAt))return undefined;
+ const current=await processIdentity(stored.pid);return !current||birthChanged(stored.identity,current)?stored:undefined;
+}
+/** The receipt belongs to this profile directory, directly or through a proven alias of it. */
+function ownedByProfile(directory:string,id:string,record:ProcessRecord){
+ if(record.root===join(directory,'runtime/runs',id)&&record.profileBinding===digest(resolve(directory)))return true;
+ try{const recorded=resolve(record.root,'../../..');return record.root===join(recorded,'runtime/runs',id)&&record.profileBinding===digest(recorded)&&sameDirectory(recorded,directory);}
+ catch{return false;}
 }
 /** Exactly what the receipt writer emits (`Date#toISOString`); impossible dates are not normalized into evidence. */
 export function validEnd(value:unknown){
@@ -138,10 +144,8 @@ export async function processStatus(directory:string,id:string,verify?:Ownership
  const record=await readJson<ProcessRecord>(join(directory,'runtime/processes',id+'.json'));if(!record||record.id!==id)throw new CliError('Unknown tool process.',{code:'tool.process.missing'});
  if(record.root!==join(directory,'runtime/runs',id)||record.profileBinding!==digest(resolve(directory))){
   // Retain the recorded spelling/digest, but prove its owner is this same directory.
-  let alias=false;
-  try{const recorded=resolve(record.root,'../../..');alias=record.root===join(recorded,'runtime/runs',id)&&record.profileBinding===digest(recorded)&&sameDirectory(recorded,directory);}catch{}
   // A moved or copied receipt grants no authority and stays unresolved; storage migration has its own stricter proof.
-  if(!alias)return {...record,state:'unverified',phase:'profile_binding_changed'};
+  if(!ownedByProfile(directory,id,record))return {...record,state:'unverified',phase:'profile_binding_changed'};
  }
  const finishing=owned.get(ownedKey(directory,id));if(finishing&&(finishing.child.exitCode!==null||finishing.child.signalCode!==null)){await finishing.closed;return processStatus(directory,id,verify);}
  let children:Awaited<ReturnType<typeof nativeChildren>>;

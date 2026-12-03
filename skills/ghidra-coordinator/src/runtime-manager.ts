@@ -25,12 +25,11 @@ const live=(pid:unknown)=>{if(!Number.isSafeInteger(pid)||Number(pid)<1)return f
  * Receipts live in the Factory control directory, which can differ from the scanned analysis directory.
  */
 async function supervisorEnded(control:string,binding:Record<string,unknown>,role:string,root:string,rootKey:'contextRoot'|'serverDirectory'){
- if(typeof binding.toolProcessId!=='string'||!/^[a-f0-9-]{36}$/.test(binding.toolProcessId))return false;
+ if(typeof binding.toolProcessId!=='string')return false;
  try{
-  const row=await processStatus(control,binding.toolProcessId),recorded=row.metadata?.[rootKey];
-  if(row.tool!=='ghidra'||row.role!==role||row.pid!==binding.pid||typeof recorded!=='string')return false;
-  // The binding's PID is alive: only a fresh proof that it now holds another process settles it.
-  if(!await recordedProcessGone(control,binding.toolProcessId))return false;
+  // The binding's PID is alive: only a fresh proof, on one validated receipt snapshot, settles it.
+  const row=await recordedProcessGone(control,binding.toolProcessId),recorded=row?.metadata?.[rootKey];
+  if(!row||row.tool!=='ghidra'||row.role!==role||row.pid!==binding.pid||typeof recorded!=='string')return false;
   const scanned=await realpath(root);
   if(typeof binding.root==='string'&&await realpath(binding.root)!==scanned)return false;
   return await realpath(recorded)===scanned;
