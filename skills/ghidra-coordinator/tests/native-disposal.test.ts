@@ -152,7 +152,7 @@ for(const keep of [true,false])test((keep?'recover':'discard')+'-unsaved asks Gh
  }});
  const result=await lifecycle.unsaved(f.context,keep) as Record<string,unknown>;
  assert.equal(result.state,keep?'recovered':'discarded');assert.equal(result.unpublishedChanges,keep);
- assert.deepEqual(f.calls,[{operation:'unsaved',parameters:{keep}}]);
+ assert.deepEqual(f.calls,[{operation:'unsaved',parameters:{keep,baseVersion:1}}]);
  const after=f.workspace.context(f.context);
  assert.equal(await f.fingerprint(),keep?privateWork:base);assert.equal(after.viewEpoch??0,(before.viewEpoch??0)+Number(keep));
  assert.equal(after.generation,before.generation+Number(keep));assert.equal(after.nativeCheckout!.state,'active');

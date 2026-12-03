@@ -928,7 +928,7 @@ export class GhidraContexts {
     const context=this.workspace.context(scope),checkout=context.nativeCheckout;
     if(!checkout||checkout.state!=='active')fail('unsupported','This context has no active native checkout.');
     if(!await this.neverStartedOrClosed(context))fail('busy','Close this context before settling the unsaved changes of an interrupted session.');
-    const value=await this.nativeOperation(checkout,'unsaved',{keep});
+    const value=await this.nativeOperation(checkout,'unsaved',{keep,baseVersion:checkout.baseVersion});
     if(!['recovered','discarded','absent'].includes(String(value.state))||value.recoverable!==false||value.checkedOut!==true||value.checkoutId!==checkout.checkoutId||
       value.baseVersion!==checkout.baseVersion||typeof value.modified!=='boolean')
       fail('unknown','Ghidra did not report the unsaved changes settled; the project is retained. Run the command again.');
@@ -1594,10 +1594,10 @@ public class ${name} extends GhidraScript {
     }
     if(value.state!=='verified'||value.version!==revisionNumber)return this.recoverNativeRefusal(publication,checkout,saved);
     // The request journal and the repository history establish the outcome together. A journal that records this
-    // request ending before any check-in contradicts its marker in history: the lane stays frozen.
+    // request ending without a check-in (a refusal, or nothing to publish) contradicts its marker in history: the lane stays frozen.
     try{
       const journal=object(JSON.parse(await readFile(join(checkout.root,'operations',publication.id+'-checkin.json'),'utf8')));
-      if(journal.marker===undefined&&journal.result!==undefined)return {state:'unknown'};
+      if(journal.result!==undefined&&object(journal.result).state!=='checked_in')return {state:'unknown'};
     }catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
     // The marker names this exact version; its identity seeds the version view.
     if(value.fileId===checkout.fileId)await this.rememberVersion(publication.target,binding,value);

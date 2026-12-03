@@ -304,11 +304,18 @@ public final class InsightNativeCheckout {
             // reported as it is and never opened: that work is kept for its owner to recover.
             if(operation.equals("unsaved")){
                 // Ghidra's own open applies the recovery data or deletes it; this helper reads and writes none of it.
-                require(file.isCheckedOut(),"Native checkout missing");
+                // Everything is checked before the only effect.
+                require(file.isCheckedOut()&&file.getCheckoutStatus().getCheckoutVersion()==q.get("baseVersion").getAsInt(),"Native checkout differs from its receipt");
                 boolean keep=q.get("keep").getAsBoolean(),present=file.canRecover();
                 if(present){
                     ProgramDB p=(ProgramDB)file.getDomainObject(CONSUMER,false,keep,MONITOR);
-                    try{if(keep)p.save("insight recovered unsaved changes",MONITOR);}finally{p.release(CONSUMER);}
+                    if(keep)try{p.save("insight recovered unsaved changes",MONITOR);}
+                    catch(Throwable failure){
+                        // Closing a restored program that was not saved makes Ghidra delete its recovery data. The process
+                        // ends as an interrupted session does instead: the data stays and the command can be repeated.
+                        failure.printStackTrace(System.err);System.err.flush();Runtime.getRuntime().halt(70);
+                    }
+                    p.release(CONSUMER);
                     require(!file.canRecover(),"Ghidra kept the recovery data");
                 }
                 out.put("state",!present?"absent":keep?"recovered":"discarded");

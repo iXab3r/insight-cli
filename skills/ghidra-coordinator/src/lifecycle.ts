@@ -112,8 +112,8 @@ export class Lifecycle {
     return this.research.ordered(selected,async()=>{
       const context=this.workspace.context(selected);
       if(!context.nativeCheckout)fail('unsupported','This context has no native checkout.');
-      // The open that these unsaved changes refused may itself be recorded as unresolved; it changed nothing.
-      if(this.workspace.unresolved(selected).some(intent=>intent.operation!=='ghidra.open'))failUnresolved(this.workspace,selected,'This context retains an unresolved operation; settle it first.');
+      // An edit or open whose outcome is unknown is settled by reading the program back, which needs these changes settled first.
+      if(this.workspace.unresolved(selected).some(intent=>['ghidra.merge','ghidra.refresh','ghidra.changes.discard'].includes(intent.operation)))failUnresolved(this.workspace,selected,'This context retains an unresolved native operation; settle it first.');
       if(context.debugger?.connected)fail('busy','Close the live debugger context first.');
       const backend=await this.backend();
       if(!backend.settleUnsaved)fail('unsupported','The selected backend cannot settle unsaved changes of an interrupted session.');
