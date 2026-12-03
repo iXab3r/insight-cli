@@ -3,7 +3,7 @@ name: insight-frida
 description: Observe native call arguments/results or inspect runtime modules and exports in an explicitly selected authorized process with bounded Frida scripts. Use insight-cli frida to corroborate static findings with actual execution on macOS ARM64.
 ---
 
-# Insight Frida 0.8.2
+# Insight Frida 0.8.3
 
 AppData/IPC access denied: follow [host execution permissions](references/agent-execution.md).
 A lost mutation reply needs request/status recovery, never a blind retry.
