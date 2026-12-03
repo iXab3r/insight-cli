@@ -29,9 +29,16 @@ export type OwnershipVerifier=(record:ProcessRecord)=>Promise<boolean|undefined>
  * supervisor proved the PID now holds another process). Anything else is no proof.
  */
 export function endEvidence(row:ProcessRecord):'recorded'|'reused'|undefined{
+ // A child this owner still holds alive outranks anything its receipt says.
+ if(heldByThisOwner(row.id))return undefined;
  if(row.state==='exited'&&row.phase==='pid_identity_changed')return 'reused';
- if(['exited','failed'].includes(row.state)&&typeof row.endedAt==='string'&&Number.isFinite(Date.parse(row.endedAt)))return 'recorded';
+ if(['exited','failed'].includes(row.state)&&validEnd(row.endedAt))return 'recorded';
  return undefined;
+}
+/** Exactly what the receipt writer emits (`Date#toISOString`); impossible dates are not normalized into evidence. */
+function validEnd(value:unknown){
+ if(typeof value!=='string')return false;const at=Date.parse(value);
+ return Number.isFinite(at)&&new Date(at).toISOString()===value;
 }
 /** This owner launched the record's process and still holds it alive, whatever the record or its path spelling now says. */
 function heldByThisOwner(id:string){

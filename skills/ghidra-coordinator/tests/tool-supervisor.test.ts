@@ -140,7 +140,8 @@ test('runtime inventory trusts only a matching Ghidra receipt that proves the sa
  // A terminal state without a recorded end or a reuse proof is not terminal evidence.
  const {processIdentity}=await import('../src/tool-runtime/identity.js');
  await atomicWrite(path,{...row,state:'exited',identity:(await processIdentity(process.pid))!.birth});assert.equal(await count(),1,'exited without endedAt');
- await atomicWrite(path,{...row,state:'exited',endedAt:'',identity:(await processIdentity(process.pid))!.birth});assert.equal(await count(),1,'exited with an invalid end');
+ for(const endedAt of ['','2026-02-31T12:00:00.000Z','2026-12-03','yesterday'])
+  {await atomicWrite(path,{...row,state:'exited',endedAt,identity:(await processIdentity(process.pid))!.birth});assert.equal(await count(),1,'exited with an invalid end '+endedAt);}
  await atomicWrite(path,{...row,state:'failed',identity:(await processIdentity(process.pid))!.birth});assert.equal(await count(),1,'failed without an end');
  // A GUI worker stays blocking even with a reuse proof: its debugger cleanup is not established here.
  await atomicWrite(path,{...row,role:'gui'});await write(join(context,'process.json'),JSON.stringify({...binding,mode:'gui',toolProcessId:id}));
@@ -159,6 +160,9 @@ test('server retirement follows only the supervisor decision, never a held live 
  const child=await launchProcess(control,{tool:'ghidra',role:'server',installation:'fixture',metadata:{serverDirectory:workspace}},process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});
  const recordPath=join(control,'runtime/processes',child.toolProcessId+'.json'),record=JSON.parse(await readFile(recordPath,'utf8'));
  await atomicWrite(recordPath,{...record,identity:await otherBirth((await processIdentity(child.pid!))!.birth)});
+ assert.equal(await retireReusedServer(workspace,control,local(child.pid!,child.toolProcessId) as never),false);assert.equal(child.exitCode,null);
+ // Not even a terminal receipt with a valid recorded end retires a child this owner holds.
+ await atomicWrite(recordPath,{...record,state:'exited',endedAt:new Date().toISOString(),identity:await otherBirth((await processIdentity(child.pid!))!.birth)});
  assert.equal(await retireReusedServer(workspace,control,local(child.pid!,child.toolProcessId) as never),false);assert.equal(child.exitCode,null);
  // A proven reuse is retired by stopLocalServer without authenticating or signalling the new holder.
  const {id}=await staleRow(control,{tool:'ghidra',role:'server',metadata:{serverDirectory:workspace}});
