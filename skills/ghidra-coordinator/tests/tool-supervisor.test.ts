@@ -140,6 +140,11 @@ test('runtime inventory trusts only a matching Ghidra receipt that proves the sa
  // A terminal state without a recorded end or a reuse proof is not terminal evidence.
  const {processIdentity}=await import('../src/tool-runtime/identity.js');
  await atomicWrite(path,{...row,state:'exited',identity:(await processIdentity(process.pid))!.birth});assert.equal(await count(),1,'exited without endedAt');
+ await atomicWrite(path,{...row,state:'exited',endedAt:'',identity:(await processIdentity(process.pid))!.birth});assert.equal(await count(),1,'exited with an invalid end');
+ await atomicWrite(path,{...row,state:'failed',identity:(await processIdentity(process.pid))!.birth});assert.equal(await count(),1,'failed without an end');
+ // A GUI worker stays blocking even with a reuse proof: its debugger cleanup is not established here.
+ await atomicWrite(path,{...row,role:'gui'});await write(join(context,'process.json'),JSON.stringify({...binding,mode:'gui',toolProcessId:id}));
+ assert.equal(await count(),1,'GUI binding');await write(join(context,'process.json'),JSON.stringify({...binding,toolProcessId:id}));
  // A binding and receipt that both name a different root do not settle the scanned binding.
  await atomicWrite(path,{...row,metadata:{contextRoot:control}});
  await write(join(context,'process.json'),JSON.stringify({...binding,toolProcessId:id,root:control}));assert.equal(await count(),1,'another scanned root');
@@ -161,6 +166,14 @@ test('server retirement follows only the supervisor decision, never a held live 
  await stopLocalServer(workspace,{appArguments:{AppDataDirectory:control}} as never);
  const after=JSON.parse(await readFile(join(workspace,'server/local.json'),'utf8'));assert.equal(after.phase,'stopped');assert.equal(after.pid,undefined);
  assert.ok((await list(join(workspace,'server'))).some(name=>name.startsWith('retired-local-')));process.kill(process.pid,0);
+ // A finalized receipt with a valid recorded end retires too, once the PID's holder is proven to be another process.
+ const finalized=await staleRow(control,{tool:'ghidra',role:'server',state:'exited',phase:'exec_authorized',endedAt:new Date().toISOString(),metadata:{serverDirectory:workspace}});
+ await write(join(workspace,'server/local.json'),JSON.stringify(local(process.pid,finalized.id)));
+ await stopLocalServer(workspace,{appArguments:{AppDataDirectory:control}} as never);
+ assert.equal(JSON.parse(await readFile(join(workspace,'server/local.json'),'utf8')).phase,'stopped');
+ // The same receipt naming this live process's own birth proves nothing: retirement is refused.
+ await atomicWrite(finalized.path,{...finalized.row,identity:(await processIdentity(process.pid))!.birth});
+ assert.equal(await retireReusedServer(workspace,control,local(process.pid,finalized.id) as never),false);
 });
 
 test('a PID proven reused between the two status reads of a stop is not signalled or recorded as stopped',async t=>{

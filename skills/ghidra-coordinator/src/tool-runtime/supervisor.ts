@@ -24,6 +24,15 @@ const owned=new Map<string,Owned>();
 const ownedKey=(directory:string,id:string)=>resolve(directory)+'\0'+id;
 export interface TrackedChild extends ChildProcess {toolProcessId:string;toolClosed:Promise<void>}
 export type OwnershipVerifier=(record:ProcessRecord)=>Promise<boolean|undefined>;
+/**
+ * How a status row proves its process ended: `recorded` (terminal with a valid recorded end) or `reused` (the
+ * supervisor proved the PID now holds another process). Anything else is no proof.
+ */
+export function endEvidence(row:ProcessRecord):'recorded'|'reused'|undefined{
+ if(row.state==='exited'&&row.phase==='pid_identity_changed')return 'reused';
+ if(['exited','failed'].includes(row.state)&&typeof row.endedAt==='string'&&Number.isFinite(Date.parse(row.endedAt)))return 'recorded';
+ return undefined;
+}
 /** This owner launched the record's process and still holds it alive, whatever the record or its path spelling now says. */
 function heldByThisOwner(id:string){
  for(const current of owned.values())if(current.record.id===id&&current.child.exitCode===null&&current.child.signalCode===null)return true;

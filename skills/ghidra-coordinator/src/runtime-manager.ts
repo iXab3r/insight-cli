@@ -14,7 +14,7 @@ import {GhidraServer,stopLocalServer} from './server.js';
 import {fail,text,digest,object} from './model.js';
 import {atomicWrite,installationStage,removeInstallation,withToolLock,assertUnused} from './tool-runtime/store.js';
 import {lifecycleCommands as sharedLifecycle} from './tool-runtime/definition.js';
-import {processStatus} from './tool-runtime/supervisor.js';
+import {processStatus,endEvidence} from './tool-runtime/supervisor.js';
 import {managedGhidraDebugger,ghidraDebuggerInstaller,prepareGhidraDebugger} from './ghidra-debugger-runtime.js';
 const suffix=process.platform==='win32'?'.exe':'';
 export const runtimeWrite=atomicWrite;
@@ -29,8 +29,8 @@ async function supervisorEnded(control:string,binding:Record<string,unknown>,rol
  try{
   const row=await processStatus(control,binding.toolProcessId),recorded=row.metadata?.[rootKey];
   if(row.tool!=='ghidra'||row.role!==role||row.pid!==binding.pid||typeof recorded!=='string')return false;
-  // Terminal evidence: a recorded end, or the supervisor's proof that the PID was reused.
-  if(!(['exited','failed'].includes(row.state)&&(typeof row.endedAt==='string'||row.phase==='pid_identity_changed')))return false;
+  // Terminal evidence: a valid recorded end, or the supervisor's proof that the PID was reused.
+  if(!endEvidence(row))return false;
   const scanned=await realpath(root);
   if(typeof binding.root==='string'&&await realpath(binding.root)!==scanned)return false;
   return await realpath(recorded)===scanned;
@@ -42,7 +42,8 @@ export async function runtimeProcesses(directory:string,control=directory){
  async function walk(path:string,depth=0):Promise<void>{if(depth>6)return;let entries;try{entries=await readdir(path,{withFileTypes:true});}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}
   for(const entry of entries){const at=join(path,entry.name);if(entry.isDirectory())await walk(at,depth+1);else if(entry.name==='process.json'){
    const p=object(JSON.parse(await readFile(at,'utf8')));let stopped=false;try{const s=object(JSON.parse(await readFile(join(path,'stopped.json'),'utf8')));stopped=s.pid===p.pid&&s.tokenSecret===p.tokenSecret;}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
-   if(!stopped&&live(p.pid)&&!await supervisorEnded(control,p,p.mode==='gui'?'gui':String(p.kind),path,'contextRoot'))items.push({kind:p.kind,pid:p.pid,sessionContext:p.context,...(typeof p.session==='string'?{session:p.session}:{}),target:p.target,mode:p.mode});
+   // A GUI worker can own debugger state; it is settled only with debugger cleanup evidence (#153).
+   if(!stopped&&live(p.pid)&&(p.mode==='gui'||!await supervisorEnded(control,p,String(p.kind),path,'contextRoot')))items.push({kind:p.kind,pid:p.pid,sessionContext:p.context,...(typeof p.session==='string'?{session:p.session}:{}),target:p.target,mode:p.mode});
   }}
  }
  await walk(join(directory,'workspace','ghidra-native'));
