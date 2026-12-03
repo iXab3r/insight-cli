@@ -639,11 +639,20 @@ export class WorkStore {
         const data=JSON.parse(String(row.data));if(data.request)requests.add(data.request);
         line({record:'event',...row,data});
       }
+      // Restores key archived rows by caller label. Events reference internal
+      // request IDs, including individual outcomes within a retained history set.
+      const histories=new Map<string,Record<string,unknown>>();
+      for(const row of this.db.prepare('SELECT data FROM archived_requests').iterate()){
+        const record=JSON.parse(String(row.data));
+        for(const outcome of archivedOutcomes(record)){
+          const id=String(object(outcome.request).id);
+          if(requests.has(id)&&(record.kind!=='request-history-set'||!histories.has(id)))histories.set(id,outcome);
+        }
+      }
+      const receiptById=this.db.prepare('SELECT result FROM receipts WHERE id=?');
       for(const id of requests){
-        const archived=this.db.prepare("SELECT data FROM archived_requests WHERE json_extract(data,'$.request.id')=? LIMIT 1").get(id)
-          ??this.db.prepare("SELECT j.value data FROM archived_requests a,json_each(a.data,'$.histories') j WHERE json_extract(j.value,'$.request.id')=? LIMIT 1").get(id);
-        const history=archived?JSON.parse(String(archived.data)):undefined;
-        const request=history?.request??this.workspace.administration(id),receipt=this.db.prepare('SELECT result FROM receipts WHERE id=?').get(id);
+        const history=histories.get(id);
+        const request=history?.request??this.workspace.administration(id),receipt=receiptById.get(id);
         // The work receipt is authoritative during the small post-COMMIT/pre-ACK window.
         line({record:'request',value:request,workReceipt:history?.receipt??(receipt?JSON.parse(String(receipt.result)):null),
           ...(history?{historical:true,leaseAuthorization:'not-current'}:{})});}

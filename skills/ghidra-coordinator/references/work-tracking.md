@@ -196,3 +196,8 @@ author's first claim. A missing event yields null. The batch span is complete wh
 every selected row has a decision. For selected rework attempts, byFunction reports
 the first verdict and first approval observed in that cohort. Approval is bounded by the
 contract. Both pages and timing read stored metadata; neither rehashes the input binary.
+
+On large inventories the automatic planner examines at most twenty 5,000-row pages
+per lane. An empty result can describe that bounded window while later RVAs remain
+eligible. Use `work plan --after-rva 0x... --expect-revision ...` to continue.
+Timing uses the Work owner's wall clock; clock adjustments can affect intervals.

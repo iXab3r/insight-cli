@@ -202,6 +202,12 @@ test('M0.2: unknowns go to review, not back to reconstruction; approval keeps th
 test('work backup restores metadata, payloads and historical requests into a fresh epoch',async t=>{
   const f=await fixture(t,2),s=f.store,m=f.mutate;
   const task=m(()=>s.plan('demo',2,1,'reconstruct')).task,lease=m(()=>s.claim(task.id,'old-worker',60)).task;
+  for(let i=0;i<128;i++)m(()=>s.heartbeat(task.id,'old-worker',lease.fence,3600));
+  const readRequests=async(path:string)=>(await readFile(path,'utf8')).trimEnd().split('\n')
+    .map(line=>JSON.parse(line)).filter(row=>row.record==='request');
+  const before=join(f.root,'before.jsonl');s.export('demo',before);
+  const original=await readRequests(before);
+  assert.ok(original.length>=128);
   const output=join(f.root,'backup');const backed=await backupWork(s,f.workspace,output);
   assert.equal(backed.accepted1to1,0);await assert.rejects(backupWork(s,f.workspace,output),/exist/i);
   const dest=new Workspace(join(f.root,'restored'),'fresh'),restored=new WorkStore(dest);
@@ -209,6 +215,9 @@ test('work backup restores metadata, payloads and historical requests into a fre
     const prepared=await prepareWorkRestore(restored,dest,output);
     let result;try{result=restored.mutate('restore',prepared.intent,'new-restore',()=>restored.restoreState(prepared.stage,prepared.targets,prepared.origin));}
     finally{await prepared.cleanup();}
+    const after=join(f.root,'after.jsonl');restored.export('demo',after);
+    const archived=(await readRequests(after)).filter(row=>row.historical);
+    assert.deepEqual(archived.map(row=>[row.value.id,row.workReceipt]),original.map(row=>[row.value.id,row.workReceipt]));
     assert.equal(result.cancelledTasks,1);
     const current=restored.snapshot('demo');assert.notEqual(current.project.epoch,s.snapshot('demo').project.epoch);
     assert.equal(current.project.epochRequired,undefined);
