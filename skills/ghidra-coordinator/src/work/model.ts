@@ -29,14 +29,6 @@ export function array(value:unknown,max:number):unknown[] {
   if(!Array.isArray(value)||value.length>max)fail('invalid',`Expected an array of at most ${max} entries.`);
   return value;
 }
-/** A caller label may have outcomes from several restored incarnations. Never choose one silently. */
-export function archivedOutcomes(value:unknown):Record<string,unknown>[] {
-  const record=object(value);
-  if(record.kind!=='request-history-set')return [record];
-  const records=array(record.histories,100_000_000).map(object);
-  if(!records.length||records.some(row=>row.kind==='request-history-set'))fail('backup','Malformed historical request set.');
-  return records;
-}
 export function sha(value:unknown):string {
   const result=string(value,64).toLowerCase();
   if(!/^[a-f0-9]{64}$/.test(result))fail('invalid','Expected a full SHA-256.');return result;

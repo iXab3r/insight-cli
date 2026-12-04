@@ -1,23 +1,11 @@
 import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,rm,writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join,resolve,sep} from 'node:path';
-import {Workspace} from '../src/workspace.js';
-import {WorkStore} from '../src/work/store.js';
-import {functionIdentity,reviewState,type Attachment} from '../src/work/model.js';
+import {functionIdentity,reviewState} from '../src/work/model.js';
+import {storeFixture} from './ledger-fixture.js';
 
 async function fixture(t:TestContext,unknowns:string[]=[]) {
-  const root=await mkdtemp(join(tmpdir(),'insight-work-reopen-'));
-  const input=join(root,'fixture.bin');await writeFile(input,'Offline synthetic review fixture');
-  const workspace=new Workspace(join(root,'workspace'),'default'),s=new WorkStore(workspace);
-  t.after(async()=>{s.close();workspace.close();const path=resolve(root);
-    assert.ok(path.startsWith(resolve(tmpdir())+sep)&&path.includes('insight-work-reopen-'));await rm(path,{recursive:true,force:true});});
-  const target=await workspace.importTarget(input),attachment:Attachment={...target.input,name:'fixture.bin'};
-  let serial=0;const m=<T>(action:()=>T)=>s.mutate('fixture',{serial:++serial},'fixture-'+serial,action);
-  m(()=>s.create('demo',target.id,'Review reopening fixture'));
-  m(()=>s.importInventory('demo',{schema:1,kind:'function-definitions',binarySha256:target.binarySha256,
-    functions:[{rva:'0x1000',name:'fixture'}]},attachment));
+  const f=await storeFixture(t,{name:'Review reopening fixture',functions:()=>[{rva:'0x1000',name:'fixture'}]});
+  const {store:s,mutate:m,attachment,layout,target}=f;
   const id=functionIdentity(target.binarySha256,0x1000),passport={signature:'void f()',abi:'synthetic',inputs:'none',outputs:'none',
     memoryEffects:'none',errors:'none',threading:'single',nondeterminism:'none',recheck:'offline',unknowns,
     dependencies:[],observations:[],inferences:[],rejectedIdeas:[]};
@@ -26,9 +14,7 @@ async function fixture(t:TestContext,unknowns:string[]=[]) {
   const reviewed=m(()=>s.next('demo','reviewer',1,'review',600));
   m(()=>s.review(reviewed.task.id,'reviewer',reviewed.task.fence,[{id,sourceSha256:attachment.sha256,approved:true,note:attachment}]));
   const current=()=>s.snapshot('demo').functions[0]!;
-  const reopen=(version=current().version,hash=attachment.sha256,epoch?:string)=>m(()=>s.reopenReview('demo',id,hash,version,'New native exception evidence',epoch));
-  const layoutPath=join(root,'layout.json');await writeFile(layoutPath,'{"schema":1,"kind":"observation-layout","description":"synthetic"}');
-  const layout:Attachment={...await workspace.artifacts.capture(layoutPath,'input'),name:'layout.json'};
+  const reopen=(version=current().version,hash=attachment.sha256,epoch?:string,reason='New native exception evidence')=>m(()=>s.reopenReview('demo',id,hash,version,reason,epoch));
   const corpus={schema:1,binarySha256:target.binarySha256,function:id,cases:[{input:'00',outcome:{encoding:'hex-bytes-v1',bytes:'00',layoutSha256:layout.sha256}}]};
   const compare=()=>m(()=>s.compare('demo',id,attachment.sha256,corpus,{...corpus,sourceSha256:attachment.sha256},[attachment],layout));
   return {s,m,id,attachment,passport,current,reopen,reviewed,compare};
@@ -55,12 +41,11 @@ test('reopen uses source, package-version and epoch guards; failed mutations lea
   assert.deepEqual(f.current(),before);
 });
 
-test('durable request replay does not reopen twice and rejects changed intent',async t=>{
-  const f=await fixture(t),version=f.current().version,input={id:f.id,version,reason:'new evidence'};
-  const apply=()=>f.s.reopenReview('demo',f.id,f.attachment.sha256,version,input.reason);
-  const a=f.s.mutate('reopen-review',input,'reopen-once',apply),b=f.s.mutate('reopen-review',input,'reopen-once',apply);
+test('repeating the same reopening converges; a different reason against the old version is refused',async t=>{
+  const f=await fixture(t),version=f.current().version;
+  const a=f.reopen(version),b=f.reopen(version);
   assert.deepEqual(a,b);assert.equal(f.current().version,version+1);
-  assert.throws(()=>f.s.mutate('reopen-review',{...input,reason:'other'},'reopen-once',apply));
+  assert.throws(()=>f.reopen(version,f.attachment.sha256,undefined,'other'),(e:any)=>e.code==='work.staleFunction');
 });
 
 test('queued/leased assignments block reopening; cancellation fences the old lease and then permits it',async t=>{
@@ -80,12 +65,15 @@ test('queued/leased assignments block reopening; cancellation fences the old lea
 test('finite corpus match cannot close reopened review; author and stale submitted leases still cannot review',async t=>{
   const f=await fixture(t);f.reopen();f.compare();
   assert.equal(f.current().stage,'partial');assert.equal(reviewState(f.current()),'stale');
+  // Repeating the original review returns its stored outcome and changes nothing; another decision on that lease is refused.
+  f.m(()=>f.s.review(f.reviewed.task.id,'reviewer',f.reviewed.task.fence,[{id:f.id,sourceSha256:f.attachment.sha256,approved:true,note:f.attachment}]));
+  assert.equal(reviewState(f.current()),'stale');
   assert.throws(()=>f.m(()=>f.s.review(f.reviewed.task.id,'reviewer',f.reviewed.task.fence,
-    [{id:f.id,sourceSha256:f.attachment.sha256,approved:true,note:f.attachment}])),(e:any)=>e.code==='work.staleLease');
+    [{id:f.id,sourceSha256:f.attachment.sha256,approved:false,note:f.attachment}])),(e:any)=>e.code==='work.staleLease');
   assert.throws(()=>f.m(()=>f.s.next('demo','author',1,'review',600)),/own reconstructions/);
   const pending=f.m(()=>f.s.next('demo','new-reviewer',1,'review',600));
   assert.throws(()=>f.m(()=>f.s.review(pending.task.id,'author',pending.task.fence,
-    [{id:f.id,sourceSha256:f.attachment.sha256,approved:true,note:f.attachment}])),(e:any)=>e.code==='work.staleLease');
+    [{id:f.id,sourceSha256:f.attachment.sha256,approved:true,note:f.attachment}])),(e:any)=>e.code==='work.leaseHeld');
   f.m(()=>f.s.review(pending.task.id,'new-reviewer',pending.task.fence,
     [{id:f.id,sourceSha256:f.attachment.sha256,approved:false,note:f.attachment}]));
   assert.equal(reviewState(f.current()),'rejected');assert.equal(f.current().reviewRequired,undefined);
