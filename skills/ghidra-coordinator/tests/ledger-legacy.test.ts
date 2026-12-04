@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdir,readFile,writeFile} from 'node:fs/promises';
+import {mkdir,readFile,rm,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {targetId} from '../src/hub/store.js';
@@ -26,14 +26,20 @@ test('work import-legacy copies the profile ledger into the hub project with ids
   const target=await h.target('Synthetic legacy ledger fixture binary.');
   assert.equal(target.sha256,legacyLedger.target.binarySha256);
   const source=await writeLegacy(join(f.appArguments.AppDataDirectory,'workspace')),before=sha(await readFile(source));
+  // The profile workspace database is never opened (not even writable for a dry run).
+  const workspaceDb=join(f.appArguments.AppDataDirectory,'workspace','workspace.sqlite');
+  {const db=new DatabaseSync(workspaceDb);db.exec('CREATE TABLE marker(x);');db.close();}
+  const workspaceBefore=sha(await readFile(workspaceDb));
   const dry=await f.json(app,['work','import-legacy','--dry-run']) as any;
   assert.equal(dry.state,'import');assert.equal(dry.counts.tasks,3);assert.equal(dry.counts.events,legacyLedger.tables.events.length);
   assert.equal(dry.attachments.present,Object.keys(legacyLedger.files).length);assert.deepEqual(dry.attachments.missing,[]);
   assert.deepEqual((await f.json(app,['work','projects']) as any).projects,[],'a dry run writes nothing');
+  assert.equal(sha(await readFile(workspaceDb)),workspaceBefore,'a dry run leaves workspace.sqlite byte-identical');
   assert.equal((await f.json(app,['work','import-legacy']) as any).state,'imported');
   assert.equal((await f.json(app,['work','import-legacy']) as any).state,'unchanged','a repeat of the same data converges');
   assert.equal((await f.json(app,['work','import-legacy','--dry-run']) as any).state,'unchanged');
   assert.equal(sha(await readFile(source)),before,'the profile ledger file is not changed');
+  assert.equal(sha(await readFile(workspaceDb)),workspaceBefore,'an import leaves workspace.sqlite byte-identical');
 
   const brief=await f.json(app,['work','brief','--project','demo']) as any;
   assert.equal(brief.project.target,targetId(h.project.id,target.sha256));assert.equal(brief.project.target,target.id);
@@ -61,4 +67,18 @@ test('work import-legacy copies the profile ledger into the hub project with ids
   const refused=await f.run(app,['work','import-legacy','--json']);
   assert.notEqual(refused.exitCode,0);assert.match(refused.stderr,/work\.conflict/);
   assert.equal(sha(await readFile(source)),before);
+});
+
+test('work import-legacy refuses missing attachments by name unless --allow-missing accepts them',async t=>{
+  const {f,app,h}=await cliFixture(t,24493);
+  await h.target('Synthetic legacy ledger fixture binary.');
+  const workspace=join(f.appArguments.AppDataDirectory,'workspace');await writeLegacy(workspace);
+  const [name,content]=Object.entries(legacyLedger.files)[0]!;await rm(join(workspace,'artifacts',sha(content)+'.bin'));
+  const dry=await f.json(app,['work','import-legacy','--dry-run']) as any;
+  assert.deepEqual(dry.attachments.missing.map((a:any)=>a.sha256),[sha(content)]);
+  const refused=await f.run(app,['work','import-legacy','--json']);
+  assert.notEqual(refused.exitCode,0);assert.match(refused.stderr,/work.notFound/);assert.match(refused.stderr,new RegExp(sha(content)));
+  assert.deepEqual((await f.json(app,['work','projects']) as any).projects,[],'nothing was imported');
+  assert.equal((await f.json(app,['work','import-legacy','--allow-missing']) as any).state,'imported');
+  void name;
 });

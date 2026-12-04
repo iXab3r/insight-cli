@@ -6,6 +6,7 @@ import {mkdir,mkdtemp,readFile,rm,stat,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {type Workspace} from '../workspace.js';
+import {Artifacts} from '../artifacts.js';
 import {analysisDirectory} from '../analysis-storage.js';
 import {localPaths} from '../core/layout.js';
 import {connectHub} from '../hub/client.js';
@@ -109,12 +110,16 @@ async function materialize(ledger:LedgerClient,handoff:any,directory:string) {
         +'then: work submit --lease LEASE --file '+manifest};
 }
 
-/** Uploads the legacy profile ledger's attachments and rows into the profile hub project. */
-async function importLegacy(ledger:LedgerClient,workspace:Workspace,dryRun:boolean){
-  const source=join(workspace.directory,'work.sqlite'),legacy=legacyRows(source,ledger.project.id);
+/**
+ * Uploads the legacy profile ledger's attachments and rows into the profile hub project. The profile workspace is only
+ * read: its ledger is opened read-only and its workspace database is not opened at all. Missing attachments refuse the
+ * import unless `allowMissing` accepts them.
+ */
+async function importLegacy(ledger:LedgerClient,directory:string,dryRun:boolean,allowMissing=false){
+  const source=join(directory,'work.sqlite'),legacy=legacyRows(source,ledger.project.id),artifacts=new Artifacts(directory);
   const present:Attachment[]=[],missing:Attachment[]=[];
   for(const a of legacy.attachments){
-    const path=workspace.artifacts.path({id:a.id,kind:'input',sha256:a.sha256,size:a.size});
+    const path=artifacts.path({id:a.id,kind:'input',sha256:a.sha256,size:a.size});
     const ok=await stat(path).then(s=>s.isFile()&&s.size===a.size,()=>false)&&await fileSha256(path)===a.sha256;
     (ok?present:missing).push(a);
   }
@@ -125,14 +130,17 @@ async function importLegacy(ledger:LedgerClient,workspace:Workspace,dryRun:boole
   const summary={source,hubProject:ledger.project,counts,attachments:{present:present.length,missing:missing.map(a=>({sha256:a.sha256,size:a.size,name:a.name}))},
     sourceKept:'The profile ledger file is not changed or removed.'};
   if(dryRun)return {dryRun:true,state,...summary};
-  for(const a of present)await ledger.hub.putBlob(a.sha256,workspace.artifacts.path({id:a.id,kind:'input',sha256:a.sha256,size:a.size}));
-  const directory=await mkdtemp(join(tmpdir(),'insight-ledger-import-'));
+  if(missing.length&&!allowMissing&&state==='import')
+    fail('notFound',`${missing.length} ledger attachment(s) are missing from ${join(directory,'artifacts')}: ${missing.map(a=>a.name+' ('+a.sha256+')').join(', ')}. Restore them, or import without them with --allow-missing.`,
+      {missing:summary.attachments.missing});
+  for(const a of present)await ledger.hub.putBlob(a.sha256,artifacts.path({id:a.id,kind:'input',sha256:a.sha256,size:a.size}));
+  const temporary=await mkdtemp(join(tmpdir(),'insight-ledger-import-'));
   try{
-    const bundle=join(directory,'ledger.json');
+    const bundle=join(temporary,'ledger.json');
     await writeFile(bundle,JSON.stringify({schema:1,kind:'insight-ledger',tables:legacy.rows}),{flag:'wx'});
     const result=await ledger.call<{state:string}>('import-ledger',{artifact:await ledger.upload(bundle,1024*1024*1024)});
     return {dryRun:false,state:result.state==='imported'?'imported':'unchanged',...summary};
-  }finally{await rm(directory,{recursive:true,force:true});}
+  }finally{await rm(temporary,{recursive:true,force:true});}
 }
 
 /** `connect` is the hub seam; production uses connectHub. The workspace keeps dashboards and the legacy profile ledger. */
@@ -173,8 +181,9 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
     read('history','Page retained package and definition versions',[project,functionId,pageLimit,{flags:'--after-version <n>',description:'Exclusive retained version',defaultValue:0}],
       o=>({project:o.project,function:o.function,afterVersion:o.afterVersion,limit:o.limit})),
     command('import-legacy','Copy this profile\'s pre-hub ledger into the profile hub project; ids and fences are kept, the source file is untouched',
-      ({options:o},c)=>access(c,async w=>importLegacy(await openLedger(c,connect),w,o.dryRun===true)),
-      {permission:Permission.Update,options:[{flags:'--dry-run',description:'Report what would be imported without writing to the hub'}]}),
+      async({options:o},c)=>importLegacy(await openLedger(c,connect),join(analysisDirectory(c),'workspace'),o.dryRun===true,o.allowMissing===true),
+      {permission:Permission.Update,options:[{flags:'--dry-run',description:'Report what would be imported without writing to the hub'},
+        {flags:'--allow-missing',description:'Import even though some ledger attachments are missing from the profile (they stay missing on the hub)'}]}),
     read('brief','Current consistent overview with bounded rows and explicit limits',[project,pageLimit],o=>({project:o.project,limit:o.limit})),
     read('events','Keyset page of project events',[project,pageLimit,{flags:'--after <seq>',description:'Exclusive project event sequence',defaultValue:0}],
       o=>({project:o.project,after:o.after,limit:o.limit})),
