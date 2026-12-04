@@ -28,9 +28,94 @@ The hub is an insight-cli server process, one per installation that hosts it. It
   the hub and lease time measured by the hub clock.
 - **Saved artifacts** (later, optional).
 
-The hub is a separate long-running process, not the Factory IPC owner. The IPC owner idles out
-and restarts on CLI upgrade; remote machines must not lose their hub because of that. In local
-mode the IPC owner starts the hub on first need; in shared mode the hub keeps running.
+The hub is a separate long-running process (`insight-cli hub run`), not the Factory IPC owner.
+The IPC owner idles out and restarts on CLI upgrade; remote machines must not lose their hub
+because of that.
+
+## Lifecycle
+
+Principle: the user never has to think about the hub. A command that needs it finds it running
+or starts it. The hub keeps almost no lifecycle state of its own.
+
+**State on disk.** Only `hub.lock` in the data root: an OS file lock that guarantees one hub per
+data root, with the hub PID inside. No receipts, identity tokens or supervisor records. Whether a
+hub is running is answered by connecting to the configured port: `GET /status` returns hub id,
+version, data root and PID.
+
+**On-demand start** (mode local or shared):
+1. Connect to the configured address. If it answers, use it.
+2. If an autostart registration exists, ask the OS to start it; otherwise start `hub run`
+   detached. Wait until `/status` answers.
+3. The on-demand hub keeps running until `hub stop` or reboot. There is no idle shutdown.
+
+In remote mode the CLI never starts anything; an unreachable hub is reported as unavailable.
+
+**Ghidra Server child.** The hub starts Ghidra Server as a child JVM and passes it a pipe. The JVM
+exits when the pipe closes, so a killed hub never leaves an orphaned Ghidra Server, on every OS,
+without process records. The hub restarts a child that exits unexpectedly.
+
+**Stop.** `hub stop` asks the local hub to shut down (`POST /shutdown`). The hub stops Ghidra
+Server and exits. `hub stop --force` kills the PID from `hub.lock` when the hub does not answer.
+Working copies and open contexts survive a stop; operations that need the hub fail until it is
+back. Clients do not stop a remote hub.
+
+**Autostart.** Optional, cross-platform, managed only by explicit commands:
+
+| Command | Effect |
+|---|---|
+| `hub service install [--at logon\|boot]` | Registers `insight-cli hub run` with the OS |
+| `hub service uninstall` | Removes the registration |
+| `hub service status` | Reads the registration from the OS |
+
+| OS | Registration | `logon` | `boot` |
+|---|---|---|---|
+| Windows | Task Scheduler task | at user logon, no admin | at startup, `S4U` logon, needs admin once |
+| Linux | systemd user unit | `systemctl --user enable` | plus `loginctl enable-linger` |
+| macOS | launchd LaunchAgent | at login | not supported; use `logon` |
+
+The OS registration is the only record. insight-cli does not store an "installed" flag, so a
+registration removed by someone else is simply "not installed" and is never recreated unless the
+user runs `install` again. On-demand start still works without it. The registration runs the
+installed CLI entry point, so a CLI upgrade takes effect on the next hub start.
+
+**Binding at boot.** A configured listen address may not exist yet at boot (e.g. Tailscale is
+still starting). The hub retries binding until the address appears and reports this in `/status`.
+
+**Upgrade.** Clients compare the hub version with their own. A local hub of another version is
+restarted by the CLI when no client is connected; until then a compatible API is used and
+`hub status` shows the pending restart. An incompatible remote hub is refused with both versions
+in the message.
+
+**Configuration.** `hub config` shows and sets mode, remote address, listen address, port and data
+root. A change that needs a restart says so; it does not restart a running hub on its own.
+
+## Storage and garbage collection
+
+Hub data root:
+
+```
+<hub root>/
+  hub.lock
+  hub.db        projects, targets, binary references (later: ledger)
+  ghidra/       Ghidra Server repositories and users
+  blobs/        binaries by sha256
+```
+
+`hub storage move --to <dir>` moves the hub data root, e.g. to another disk: stop the hub, copy,
+verify every file hash, switch the setting, start, and then delete the source.
+`--keep-source` keeps it. Machine-local storage (working copies, binary cache, runtime) keeps its
+own `storage move`.
+
+GC runs on both sides and only removes what nothing references:
+
+| Command | Removes |
+|---|---|
+| `hub gc` | Ghidra items of deleted targets; binaries with no target; tombstones older than their notice period |
+| `hub gc --versions <keep>` | Older Ghidra versions of each program beyond `<keep>` (explicit only) |
+| `gc` (machine) | Closed and released working copies; cached binaries of targets with no open context |
+
+Checkouts left by a machine that no longer exists are listed by `hub checkouts` and released by
+`hub checkouts release` (explicit). GC never deletes unpublished work.
 
 ## Modes
 
@@ -129,7 +214,25 @@ Reader/publisher passwords and roles, keystore and its password, identity token,
 tokens, external authenticated server mode (`auth login --role`), `ghidra server admin`,
 `server connect|disconnect`, and the #160 credential recovery.
 
+## Agent documentation
+
+The skill references grew to about 21,500 words (recovery alone 2,600). Most of it describes
+internal receipts, journals and edge cases that an agent cannot act on. They are rewritten with
+the hub, with these rules:
+
+- Describe what an agent does, not how the coordinator proves it.
+- Recovery instructions live in command output: a refused or unknown outcome names the exact
+  next command. The docs state one rule: on `blocked`/`unknown`, run what the output says;
+  never repeat a changing command under a new request id.
+- Hub lifecycle, credentials and server administration are not agent topics. Agents need only
+  "if the hub is unavailable, report it".
+- Target layout: `SKILL.md` (entry, under 500 words) plus short references for open and research,
+  publish (merge/refresh), work ledger, tools (debugger, ILSpy, 7-Zip), and an operator reference
+  for hub setup, autostart, storage move and GC.
+- Generated help stays the syntax authority; references do not repeat flags.
+
 ## Out of scope
 
-Authentication, authorization and encryption beyond Ghidra's own TLS. A Windows service wrapper.
-Sharing sessions or contexts between machines.
+Authentication, authorization and encryption beyond Ghidra's own TLS. A native Windows service
+(Task Scheduler covers autostart without a service wrapper). Sharing sessions or contexts between
+machines.
