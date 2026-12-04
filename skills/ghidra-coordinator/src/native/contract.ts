@@ -25,6 +25,8 @@ export type NativeConflict={state:'conflict';conflicts:number;summary:string};
 
 export interface NativeWorker {
   pid:number;
+  /** Program path the worker serves (optional for fakes). */
+  program?:string;
   /** Calls the GhidraMCP bridge of this worker (loopback HTTP, no token). */
   request(method:'GET'|'POST',path:string,parameters:Record<string,unknown>):Promise<unknown>;
   /** Saves the program into the working copy (not to the server). */
@@ -32,7 +34,17 @@ export interface NativeWorker {
   stop():Promise<void>;
 }
 
+/** Explicit loader choices for the first import of a program (all optional). */
+export interface LoaderInputs {language?:string;compilerSpec?:string;imageBase?:string;loader?:string;loaderOptions?:Record<string,string|number|boolean>}
+
 export interface NativeGhidra {
+  /** Installation and managed extension roots (script inventory); optional for fakes. */
+  readonly ghidraHome?:string;
+  readonly extensionRoots?:readonly string[];
+  /** Runs one file-level helper (InsightSdkFiles, InsightFunctionDatabases, InsightVersionTracking) in a fresh JVM; returns its value. */
+  helper?(main:string,request:Record<string,unknown>,timeoutMs?:number):Promise<unknown>;
+  /** Writes version `version` (0 = latest) of programPath from the repository as a packed GZF file. */
+  exportVersion?(repository:RepositoryRef,programPath:string,version:number,output:string):Promise<{version:number}>;
   /** True if the program exists in the repository. */
   exists(repository:RepositoryRef,programPath:string):Promise<boolean>;
   /**
@@ -40,7 +52,7 @@ export interface NativeGhidra {
    * Atomic first-writer-wins: if the item already exists (another machine won), the local import is
    * discarded and the result is 'exists'.
    */
-  importPublish(input:{repository:RepositoryRef;file:string;programPath:string;name:string;analysis:boolean;timeoutSeconds?:number}):
+  importPublish(input:{repository:RepositoryRef;file:string;programPath:string;name:string;analysis:boolean;timeoutSeconds?:number;loader?:LoaderInputs}):
     Promise<{state:'published'|'exists';version:number}>;
   /**
    * Ensures the working copy holds a checkout of programPath. Idempotent: an existing copy is kept,

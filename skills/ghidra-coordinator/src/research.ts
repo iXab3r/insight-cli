@@ -7,8 +7,15 @@ import {inspectAnchors,type AnchorRequest} from './string-anchors.js';
 import {inspectCodeReferences,type ReferenceRequest} from './code-references.js';
 import {navigationResult} from './context-diagnostics.js';
 import {fail,id,object,text,digest} from './model.js';
+import {nativeQueries} from './query-policy.js';
+import {sdkWrites} from './sdk-contracts.js';
+import {scriptInventory,scriptPath} from './scripts.js';
+import {logicalPrograms,transferResult} from './cross-results.js';
 import type {Coordinator,Scope} from './core/coordinator.js';
-import type {NativeWorker} from './native/contract.js';
+import type {NativeGhidra,NativeWorker} from './native/contract.js';
+import {randomUUID} from 'node:crypto';
+import {readFile,rm} from 'node:fs/promises';
+import {join} from 'node:path';
 
 /** What the inspection helpers need from a running worker. */
 export interface ResearchBackend {
@@ -62,26 +69,155 @@ function wire(operation:string,parameters:Record<string,unknown>) {
   if(operation==='/create_function_signature'&&typeof parameters.parameters!=='string')return {...parameters,parameters:JSON.stringify(parameters.parameters)};
   return parameters;
 }
-const notAvailable=(what:string):never=>fail('notAvailable',what+' is not available in this build; returns in wave 2.');
+/** Runs a fixed helper of this package (references/native/<base>.java) as an inline script in the worker. */
+export async function helperScript(worker:NativeWorker,base:string,args?:string,code?:string):Promise<Record<string,unknown>> {
+  if(!/^Insight[A-Za-z]+$/.test(base))fail('invalid','Unsupported helper script.');
+  let source=code;
+  if(source===undefined){
+    const declaration='class '+base+' ';source=await readFile(new URL('../../references/native/'+base+'.java',import.meta.url),'utf8');
+    if(!source.includes(declaration))fail('configuration','Installed package omitted a native helper source.');
+    source=source.replace(declaration,'class '+base+'_'+randomUUID().replaceAll('-','')+' ');
+  }
+  const raw=await worker.request('POST','/run_script_inline',{...(worker.program?{program:worker.program}:{}),code:source,...(args===undefined?{}:{args})});
+  return raw&&typeof raw==='object'&&!Array.isArray(raw)?raw as Record<string,unknown>:{console_output:String(raw)};
+}
+/** One facade-owned native query (`INSIGHT_QUERY:<json>`) run by its helper inside the worker. */
+export async function nativeQuery(worker:NativeWorker,operation:string,parameters:Record<string,unknown>,write=false) {
+  const base=operation==='/code_references'?'InsightCodeReferences':operation.startsWith('/sdk/')?'InsightSdkScript':operation.startsWith('/emulate_')?'InsightEmulation':'InsightResearchQueries';
+  const response=await helperScript(worker,base,Buffer.from(JSON.stringify({operation,parameters,...(write?{write:true}:{})}),'utf8').toString('base64'));
+  if(response.success!==true||typeof response.console_output!=='string')fail('partial','Native research helper did not complete'+(typeof response.error==='string'?': '+response.error.slice(0,500):'.'));
+  const matches=[...response.console_output.matchAll(/^INSIGHT_QUERY:(.+)$/gm)];
+  if(matches.length!==1)fail('partial','Native research helper omitted its unique result.');
+  let result;try{result=object(JSON.parse(matches[0]![1]!));}catch{fail('partial','Native research helper returned malformed JSON.');}
+  if(result.error){const error=object(result.error),code=String(error.code);fail(['invalid','unsupported','limit',...(operation.startsWith('/sdk/')?['rejected']:[])].includes(code)?code:'partial',
+    typeof error.message==='string'?error.message.slice(0,500):'Native research failed.');}
+  if(!Object.hasOwn(result,'value'))fail('partial','Native research helper omitted its value.');
+  return result.value;
+}
+/** The single `<marker><json>` line a helper script prints. */
+export function markedLine(response:Record<string,unknown>,marker:string):Record<string,unknown> {
+  const lines=typeof response.console_output==='string'?response.console_output.split(/\r?\n/).filter(line=>line.includes(marker)):[];
+  if(response.success!==true||lines.length!==1)fail('partial','Native helper '+marker.replace(/[: ]+$/,'')+' did not complete'+(typeof response.error==='string'?': '+response.error.slice(0,500):'.'));
+  return object(JSON.parse(lines[0]!.slice(lines[0]!.indexOf(marker)+marker.length)));
+}
+const analyzerOptions=(name:string)=>`import ghidra.app.script.GhidraScript;
+public class ${name} extends GhidraScript {public void run(){ghidra.app.plugin.core.analysis.AutoAnalysisManager.getAnalysisManager(currentProgram).initializeOptions();println("INSIGHT_ANALYZER_OPTIONS_READY");}}`;
+// The pinned handler calls clone(manager), which can return the source itself; copy(manager) creates an independent type.
+const copyType=(name:string)=>`import ghidra.app.script.GhidraScript;
+import ghidra.program.model.data.*;
+public class ${name} extends GhidraScript {
+ public void run() throws Exception {
+  String[] args=getScriptArgs();
+  String original=new String(java.util.Base64.getDecoder().decode(args[0]),java.nio.charset.StandardCharsets.UTF_8);
+  String desired=new String(java.util.Base64.getDecoder().decode(args[1]),java.nio.charset.StandardCharsets.UTF_8);
+  DataTypeManager manager=currentProgram.getDataTypeManager();DataType source=null;
+  var types=manager.getAllDataTypes();while(types.hasNext()){DataType value=types.next();if(value.getName().equals(original)||value.getPathName().equals(original)){if(source!=null)throw new IllegalArgumentException("Ambiguous source type");source=value;}}
+  if(source==null)throw new IllegalArgumentException("Source type not found");
+  int transaction=currentProgram.startTransaction("Copy data type");boolean committed=false;
+  try {DataType copied=source.copy(manager);if(copied==source)throw new IllegalStateException("Copy reused its source");copied.setName(desired);
+    manager.addDataType(copied,DataTypeConflictHandler.REPLACE_HANDLER);committed=true;}
+  finally {currentProgram.endTransaction(transaction,committed);}
+  println("insight-copy-type:completed");
+ }
+}`;
+const unique=(base:string)=>base+'_'+randomUUID().replaceAll('-','');
+/** Imports a GZF as a temporary program next to the worker's own, runs `action` with its project path and removes it. */
+export async function withPeer<T>(worker:NativeWorker,gzf:string,action:(peer:string)=>Promise<T>):Promise<T> {
+  const name=unique('__insight_peer'),path='/'+name;
+  const imported=object(await worker.request('POST','/import_program',{gzf_path:gzf,target_folder:'/',target_name:name,overwrite:false}));
+  if(imported.success!==true&&imported.status!=='success')fail('partial','Ghidra did not import the comparison program'+(typeof imported.error==='string'?': '+imported.error:'.'));
+  try{await worker.request('POST','/open_program',{path});return await action(path);}
+  finally{
+    await worker.request('POST','/close_program',{name:path,save:false}).catch(()=>{});
+    await worker.request('POST','/delete_file',{filePath:path}).catch(()=>{});
+  }
+}
 
 /** Research surface of one profile: every call goes to the selected context's worker. */
 export class Research {
   constructor(readonly core:Coordinator) {}
-  private backend(worker:NativeWorker):Required<ResearchBackend> {
-    return {call:(_s,operation,parameters={})=>worker.request('GET',operation,wire(operation,parameters)),
-      observation:()=>worker.request('GET','/research_view',{}),inspectObservation:()=>worker.request('GET','/insight/research-view/v1',{})};
+  private backend(selected:Scope,worker:NativeWorker):Required<ResearchBackend> {
+    return {call:(_s,operation,parameters={})=>this.route(selected,worker,'GET',operation,parameters),
+      observation:()=>nativeQuery(worker,'/research_view',{}),inspectObservation:()=>worker.request('GET','/insight/research-view/v1',{})};
+  }
+  /** Sends one operation to the worker; facade-owned operations run their fixed helpers there. */
+  private async route(selected:Scope,worker:NativeWorker,method:'GET'|'POST',operation:string,parameters:Record<string,unknown>):Promise<unknown> {
+    parameters=wire(operation,parameters);
+    if(operation.startsWith('/sdk/'))return nativeQuery(worker,operation,parameters,sdkWrites.has(operation));
+    if(nativeQueries.has(operation))return nativeQuery(worker,operation,parameters);
+    if(operation==='/set_function_prototype'&&parameters.calling_convention==='default'){
+      const validation=object(await nativeQuery(worker,'/validate_function_prototype',{function:parameters.function_address,prototype:parameters.prototype,calling_convention:'default'}));
+      if(validation.valid!==true)fail('invalid','Prototype or default convention could not be resolved by Ghidra.');
+      parameters={...parameters,calling_convention:object(validation.signature).calling_convention};
+    }
+    if(operation==='/apply_function_documentation')
+      return helperScript(worker,'InsightApplyDocumentation',Buffer.from(JSON.stringify(parameters.json_body),'utf8').toString('base64'));
+    if(operation==='/configure_analyzer'&&((await this.native()).extensionRoots?.length??0)>0){
+      // A packed program need not persist analyzer option registrations of managed extensions; register them first.
+      const name=unique('InsightAnalyzerOptions'),initialized=await helperScript(worker,'InsightAnalyzerOptions',undefined,analyzerOptions(name));
+      if(initialized.success!==true||!String(initialized.console_output??'').includes('INSIGHT_ANALYZER_OPTIONS_READY'))fail('partial','Installed analyzer option registration could not be established.');
+    }
+    if(operation==='/run_ghidra_script'){
+      const native=await this.native(),script=String(parameters.script_name);
+      if(!native.ghidraHome)fail('configuration','The native layer does not expose its installation.');
+      const path=await scriptPath(native.ghidraHome,this.core.copyRoot(selected),script,[...native.extensionRoots??[]]);
+      const value=object(await worker.request(method,operation,{...parameters,script_name:path,...(worker.program?{program:worker.program}:{})}));
+      delete value.script_path;value.script_name=script;return value;
+    }
+    if(operation==='/clone_data_type')
+      return helperScript(worker,'InsightCopyType',[parameters.source_type,parameters.new_name].map(value=>Buffer.from(text(value,512),'utf8').toString('base64')).join(' '),copyType(unique('InsightCopyType')));
+    return worker.request(method,operation,parameters);
   }
   private using<T>(selected:Scope,action:(backend:Required<ResearchBackend>,worker:NativeWorker)=>Promise<T>):Promise<T> {
-    return this.core.withWorker(selected,worker=>action(this.backend(worker),worker));
+    return this.core.withWorker(selected,worker=>action(this.backend(selected,worker),worker));
   }
+  private async native():Promise<NativeGhidra>{return this.core.nativeLayer();}
   async read(selected:Scope,operation:string,parameters:Record<string,unknown>) {
     return this.using(selected,backend=>backend.call(selected,operation,parameters));
   }
+  /** Installation, managed extension and context scripts (`ghidra_scripts` in the working copy). */
   async scripts(selected:Scope,filter:string,limit:number,offset:number) {
-    return this.read(selected,'/list_scripts',{filter,limit,offset});
+    const native=await this.native();if(!native.ghidraHome)fail('configuration','The native layer does not expose its installation.');
+    await this.core.mode(selected);
+    return scriptInventory(native.ghidraHome,this.core.copyRoot(selected),filter,limit,offset,[...native.extensionRoots??[]]);
   }
-  async crossRead(_selected:Scope,_other:Scope,_operation:string,_parameters:Record<string,unknown>):Promise<unknown> {return notAvailable('Cross-target comparison');}
-  async transfer(_selected:Scope,_source:Scope,_dryRun:boolean):Promise<unknown> {return notAvailable('Documentation transfer');}
+  /** A GZF of `other` (another context, or this copy's base version) imported next to the selected program for one comparison. */
+  private async peer<T>(selected:Scope,other:Scope|'base',action:(worker:NativeWorker,peer:string)=>Promise<T>):Promise<T> {
+    if(other!=='base'&&other.session===selected.session&&other.target===selected.target)fail('invalid','Select two different contexts, or omit --other-target to compare with the base version.');
+    const directory=await this.core.copyScratch(selected),gzf=join(directory,'peer.gzf');
+    try{
+      if(other==='base')await this.core.exportBase(selected,gzf);else await this.core.exportProgram(other,gzf);
+      return await this.core.withWorker(selected,worker=>withPeer(worker,gzf,peer=>action(worker,peer)));
+    }finally{await rm(directory,{recursive:true,force:true}).catch(()=>{});}
+  }
+  /** Read-only comparison of two contexts, or of a context with its base version (`/sdk/changes` only). */
+  async crossRead(selected:Scope,other:Scope|'base',operation:string,parameters:Record<string,unknown>):Promise<unknown> {
+    if(other==='base'&&operation!=='/sdk/changes')fail('invalid','Only changes compare can use the base version.');
+    return this.peer(selected,other,async(worker,peer)=>{
+      const program=worker.program??'/'+selected.target+'.bin',otherScope=other==='base'?selected:other;
+      if(operation==='/sdk/changes')return nativeQuery(worker,operation,{...parameters,peer_program:peer});
+      let routing:Record<string,string>;
+      if(operation==='/diff_functions')routing={program_a:program,program_b:peer};
+      else if(operation==='/compare_programs_documentation')routing={program};
+      else if(['/bulk_fuzzy_match','/find_similar_functions_fuzzy'].includes(operation))routing={source_program:program,target_program:peer};
+      else fail('invalid','Unsupported cross-target comparison.');
+      const value=object(await worker.request('GET',operation,{...parameters,...routing}));
+      if(operation==='/compare_programs_documentation'){
+        if(!Array.isArray(value.programs))fail('partial','Comparison omitted its programs.');
+        value.programs=value.programs.map(raw=>{const row=object(raw),who=row.path===program?selected:row.path===peer?otherScope:undefined;
+          if(!who)fail('binding','Comparison included an undeclared program.');const {name:_n,path:_p,is_current:_c,...counts}=row;return {...who,...counts};});
+      }
+      return logicalPrograms(value,new Map([[program,selected],['program',selected],[peer,otherScope],[peer.slice(1),otherScope]]));
+    });
+  }
+  /** Copies documentation from another context into this working copy (Ghidra's merge_program_documentation) and saves it. */
+  async transfer(selected:Scope,source:Scope,dryRun:boolean):Promise<unknown> {
+    const value=await this.peer(selected,source,async(worker,peer)=>{
+      const result=transferResult(await worker.request('POST','/merge_program_documentation',{source:peer,target:worker.program??'/'+selected.target+'.bin',dry_run:dryRun}),dryRun);
+      if(!dryRun)await worker.save();return result;
+    });
+    return {...selected,source,state:dryRun?'preview':'applied',value};
+  }
   async strings(selected: Scope, contains: string, limit: number, offset: number) {
     const pattern=text(contains,4096).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
     const value=await this.read(selected,'/search_strings',{search_term:pattern,min_length:0,offset,limit});
@@ -173,7 +309,7 @@ export class Research {
   /** Runs one program change on the worker, checks its acknowledgement and saves the working copy. */
   async mutate(selected:Scope,operation:string,parameters:Record<string,unknown>,verify:(backend:ResearchBackend,result:Record<string,unknown>)=>Promise<unknown>=async(_b,r)=>r) {
     return this.using(selected,async(backend,worker)=>{
-      const raw=await worker.request('POST',operation,wire(operation,parameters));
+      const raw=await this.route(selected,worker,'POST',operation,parameters);
       const response=raw&&typeof raw==='object'&&!Array.isArray(raw)?object(raw):{output:raw};
       if(['rejected','partial','failed','error'].includes(String(response.status))||response.success===false)
         fail(operation.startsWith('/sdk/')?'rejected':'partial','Program operation reported a rejected or incomplete effect.',{...selected,response});

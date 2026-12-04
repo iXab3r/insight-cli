@@ -1,0 +1,78 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,readFile,rm,stat,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {nativeInputs} from '../src/native-inputs.js';
+import {JvmNativeGhidra,nativeRuntime} from '../src/native/index.js';
+import {Coordinator} from '../src/core/coordinator.js';
+import {Research} from '../src/research.js';
+import {ProgramFiles} from '../src/program-files.js';
+import {Debugger} from '../src/debugger.js';
+import {FakeHub} from './hub-fakes.js';
+import {compileTestServer,startTestServer,tinyPe,type TestServer} from './native-wc-fixture.js';
+
+// Real Ghidra on disposable data: loader inputs at the first import, research through helper scripts in the worker,
+// program export, file-level helpers on the GZF and changes compare against the base version.
+// INSIGHT_TEST_GUI=1 also starts a GUI worker (it opens a window).
+const home=process.env.INSIGHT_TEST_GHIDRA_HOME,java=process.env.INSIGHT_TEST_JAVA;
+const skip=!home||!java?'Native wave 2 test: set INSIGHT_TEST_GHIDRA_HOME and INSIGHT_TEST_JAVA':false;
+const PORT=24210;
+
+test('loader inputs, export, helpers and changes compare work on a native working copy',{skip,timeout:1_800_000},async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'insight-wave2-'));
+  let server:TestServer|undefined,core:Coordinator|undefined;
+  t.after(async()=>{await core?.dispose();await server?.stop();await rm(directory,{recursive:true,force:true,maxRetries:5,retryDelay:500});});
+  const inputs=await nativeInputs({java,ghidraHome:home});
+  const hub=new FakeHub('tester.HOST',inputs.fingerprint),project=await hub.project('demo');
+  hub.ensureGhidra=async fingerprint=>({host:'127.0.0.1',port:PORT,runtimeFingerprint:fingerprint});
+  server=await startTestServer(inputs,await compileTestServer(inputs,join(directory,'server')),join(directory,'data'),PORT,project.repository,join(directory,'server-home'));
+  const native=new JvmNativeGhidra(await nativeRuntime(inputs,join(directory,'helpers'),join(directory,'temp'),undefined,'alice.HOSTA'));
+  core=new Coordinator({hub:async()=>hub,native:async()=>({native,runtimeFingerprint:inputs.fingerprint}),analysis:join(directory,'analysis'),roaming:join(directory,'roaming'),project:'demo'});
+  const research=new Research(core),files=new ProgramFiles(core);
+  const pe=join(directory,'tiny.exe');await writeFile(pe,tinyPe());
+
+  // Explicit loader inputs reach Ghidra's loader: language, compiler spec and image base.
+  const opened=await core.open({file:pe,session:'new',analysis:true,timeoutSeconds:300,loader:{language:'x86:LE:32:default',compilerSpec:'windows',imageBase:'10000000',loader:'PeLoader'}});
+  assert.equal(opened.published,true);
+  const s={session:opened.session,target:opened.target};
+  const view=await research.read(s,'/research_view',{}) as Record<string,unknown>;
+  assert.equal(view.language,'x86:LE:32:default');assert.equal(view.compiler,'windows');
+  const renamed=await research.edit(s,'10001010','function.name','alpha');
+  assert.equal(renamed.value,'alpha');
+
+  // Program export: a GZF of the working copy, including the unpublished rename.
+  const gzf=join(directory,'out','program.gzf');
+  const exported=await files.exportProgram(s,gzf);
+  assert.equal(exported.size,(await stat(gzf)).size);assert.ok(exported.size>1000);
+  assert.equal((await readFile(gzf)).subarray(0,2).length,2);
+  const exporters=await files.exporters(s) as unknown as {value:{items:{name:string}[]}};
+  assert.ok(exporters.value.items.some(e=>/Ascii|C\/C\+\+|Binary/i.test(e.name)),JSON.stringify(exporters.value.items.map(e=>e.name)));
+  const loaders=await files.loaders(pe) as unknown as {supported:{name:string}[]};
+  assert.ok(loaders.supported.some(l=>/Portable Executable/.test(l.name)),JSON.stringify(loaders.supported.map(l=>l.name)));
+
+  // Changes compare: the working copy against version 1 shows the rename; the worker keeps no comparison program.
+  const changes=await research.crossRead(s,'base','/sdk/changes',{categories:['symbols'],max_ranges:100,timeout_seconds:60}) as Record<string,unknown>;
+  assert.ok(JSON.stringify(changes).includes('10001010'),JSON.stringify(changes).slice(0,2000));
+  const programs=await research.read(s,'/list_open_programs',{}).catch(()=>undefined);
+  if(programs)assert.ok(!JSON.stringify(programs).includes('__insight_peer'));
+  assert.deepEqual(await core.merge(s),{...s,state:'published',version:2});
+  const unchanged=await research.crossRead(s,'base','/sdk/changes',{categories:['symbols'],max_ranges:100,timeout_seconds:60});
+  assert.ok(!JSON.stringify(unchanged).includes('10001010'),JSON.stringify(unchanged).slice(0,2000));
+
+  if(process.env.INSIGHT_TEST_GUI==='1'){
+    await core.setMode(s,'gui');
+    const info=await core.request(s,'GET','/mcp/instance_info',{}) as Record<string,unknown>;
+    assert.ok(info&&typeof info==='object',JSON.stringify(info));
+    assert.equal((await research.function(s,'10001010')).name,'alpha');
+    // Ghidra's Debugger tool starts in the same GUI worker with its Python agents prepared.
+    const debug=new Debugger(core);
+    const status=await debug.read(s,'status',{}) as {value:Record<string,unknown>};
+    assert.equal(status.value.debugger_active,true);
+    const offers=await debug.read(s,'launch_offers',{limit:100,offset:0}) as {value:{items:{title:string}[]}};
+    assert.ok(offers.value.items.length>0,JSON.stringify(offers.value));
+    // Opening the program in a GUI tool writes tool/program state into the copy, so it is released with force.
+    await core.close(s,{release:true,force:true});return;
+  }
+  await core.close(s,{release:true});
+});

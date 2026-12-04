@@ -1,6 +1,6 @@
 // Ghidra JVMs of the native layer (#161): argument building, reply parsing and one-shot helper runs.
 import {spawn} from 'node:child_process';
-import {mkdir,mkdtemp,rm} from 'node:fs/promises';
+import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {nativeJvmDirectories} from '../native-inputs.js';
 import {javaClasspathArguments} from '../tool-runtime/java-arguments.js';
@@ -16,6 +16,10 @@ export interface NativeRuntime {
   /** Parent of per-call private JVM directories (user.home, tmpdir, Ghidra settings). */
   temp:string;
   heap?:string;
+  /** Managed extension module roots (script inventory). */
+  extensionRoots?:string[];
+  /** Pure Python wheels of Ghidra's trace RMI agents, extracted for GUI workers (debugger). */
+  debuggerWheels?:string[];
 }
 
 export type NativeCode='busy'|'not_found'|'modified'|'invalid'|'unavailable'|'failed'|'remote'|'timeout';
@@ -56,25 +60,52 @@ export class Tail {
   push(chunk:Buffer|string){this.text=(this.text+chunk.toString()).slice(-this.limit);}
 }
 
+/** Runs a JVM to completion; returns its output tails. */
+export async function runJvm(r:NativeRuntime,temp:string,main:string,args:string[],stdin:string|undefined,timeoutMs:number,signal?:AbortSignal){
+  const child=spawn(r.java,await javaClasspathArguments(temp,'ghidra',r.java,jvmArguments(r,temp,main,{args})),{cwd:temp,windowsHide:true,stdio:['pipe','pipe','pipe'],env:jvmEnvironment(temp)});
+  // A helper's single answer line can be large (exporter options, inventories).
+  const stdout=new Tail(16*1024*1024),stderr=new Tail();child.stdout.on('data',c=>stdout.push(c));child.stderr.on('data',c=>stderr.push(c));
+  child.stdin.on('error',()=>{});child.stdin.end(stdin??'');
+  let timedOut=false;
+  const kill=()=>{if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');};
+  const timer=setTimeout(()=>{timedOut=true;kill();},timeoutMs);signal?.addEventListener('abort',kill,{once:true});
+  try{await new Promise<void>((resolve,reject)=>{child.once('error',reject);child.once('close',()=>resolve());});}
+  finally{clearTimeout(timer);signal?.removeEventListener('abort',kill);}
+  if(timedOut)throw nativeError('timeout',`The Ghidra helper exceeded ${Math.round(timeoutMs/1000)} seconds and was stopped.`);
+  if(signal?.aborted)throw nativeError('failed','The Ghidra helper was cancelled.');
+  return {stdout:stdout.text,stderr:stderr.text};
+}
+/** The `{"value":...}` line of a file-level helper; `{"error":...}` becomes a native failure naming the helper's last diagnostics. */
+export function parseHelperReply(main:string,stdout:string,stderr:string):unknown{
+  const lines=(text:string)=>text.split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
+  const line=lines(stdout).filter(l=>l.startsWith('{')).at(-1);
+  let value:Record<string,unknown>|undefined;try{value=line?JSON.parse(line) as Record<string,unknown>:undefined;}catch{value=undefined;}
+  if(value&&Object.hasOwn(value,'value'))return value.value;
+  // The thrown exception (`pkg.SomeException: message`), not log lines around it.
+  const cause=lines(stderr).find(l=>/^(Caused by: )?[\w.$]+(Exception|Error)(: |$)/.test(l))??lines(stderr).at(-1)??'';
+  throw nativeError(/IllegalArgument/.test(cause)?'invalid':'failed',main+' failed'+(cause?': '+cause.slice(0,1000):'.'));
+}
+/** Runs one file-level helper (`main <request.json>`, one `{"value":...}` line) in a fresh JVM. */
+export async function runHelper(r:NativeRuntime,main:string,request:Record<string,unknown>,timeoutMs=1_800_000,signal?:AbortSignal):Promise<unknown>{
+  if(!/^Insight[A-Za-z]+$/.test(main))throw nativeError('invalid','Unsupported native helper.');
+  await mkdir(r.temp,{recursive:true});const temp=await mkdtemp(join(r.temp,'helper-'));
+  try{
+    const file=join(temp,'request.json');await writeFile(file,JSON.stringify(request));
+    const {stdout,stderr}=await runJvm(r,temp,main,[file],undefined,timeoutMs,signal);
+    try{return parseHelperReply(main,stdout,stderr);}
+    catch(error){if(process.env.INSIGHT_NATIVE_DEBUG)(error as Error).message+='\n'+stderr.slice(-4000);throw error;}
+  }finally{await rm(temp,{recursive:true,force:true}).catch(()=>{});}
+}
+
 /** Runs one InsightWcOps request in a fresh JVM. */
 export async function runOperation(r:NativeRuntime,request:Record<string,unknown>,timeoutMs=1_800_000,signal?:AbortSignal):Promise<Record<string,unknown>>{
   await mkdir(r.temp,{recursive:true});const temp=await mkdtemp(join(r.temp,'op-'));
   try{
-    const args=await javaClasspathArguments(temp,'ghidra',r.java,jvmArguments(r,temp,'InsightWcOps'));
-    const child=spawn(r.java,args,{cwd:temp,windowsHide:true,stdio:['pipe','pipe','pipe'],env:jvmEnvironment(temp)});
-    const stdout=new Tail(),stderr=new Tail();child.stdout.on('data',c=>stdout.push(c));child.stderr.on('data',c=>stderr.push(c));
-    child.stdin.on('error',()=>{});child.stdin.end(JSON.stringify({...request,temp}));
-    let timedOut=false;
-    const kill=()=>{if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');};
-    const timer=setTimeout(()=>{timedOut=true;kill();},timeoutMs);signal?.addEventListener('abort',kill,{once:true});
-    try{await new Promise<void>((resolve,reject)=>{child.once('error',reject);child.once('close',()=>resolve());});}
-    finally{clearTimeout(timer);signal?.removeEventListener('abort',kill);}
-    if(timedOut)throw nativeError('timeout',`The Ghidra helper exceeded ${Math.round(timeoutMs/1000)} seconds and was stopped.`);
-    if(signal?.aborted)throw nativeError('failed','The Ghidra helper was cancelled.');
-    try{return parseReply(stdout.text,stderr.text);}
+    const {stdout,stderr}=await runJvm(r,temp,'InsightWcOps',[],JSON.stringify({...request,temp}),timeoutMs,signal);
+    try{return parseReply(stdout,stderr);}
     catch(error){
       // An unexpected failure names where it happened; refusals speak for themselves.
-      if((error as {code?:string}).code==='native.failed'&&process.env.INSIGHT_NATIVE_DEBUG)(error as Error).message+='\n'+stderr.text.slice(-4000);
+      if((error as {code?:string}).code==='native.failed'&&process.env.INSIGHT_NATIVE_DEBUG)(error as Error).message+='\n'+stderr.slice(-4000);
       throw error;
     }
   }finally{await rm(temp,{recursive:true,force:true}).catch(()=>{});}

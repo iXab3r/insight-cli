@@ -1,8 +1,8 @@
 // NativeGhidra over one-shot Ghidra JVMs (#161). Every answer comes from Ghidra's own state.
 import {rm} from 'node:fs/promises';
 import {resolve} from 'node:path';
-import type {CheckoutStatus,NativeConflict,NativeGhidra,NativeWorker,RepositoryRef,WorkingCopy} from './contract.js';
-import {nativeError,repositoryRequest,runOperation,type NativeRuntime} from './jvm.js';
+import type {CheckoutStatus,LoaderInputs,NativeConflict,NativeGhidra,NativeWorker,RepositoryRef,WorkingCopy} from './contract.js';
+import {nativeError,repositoryRequest,runHelper,runOperation,type NativeRuntime} from './jvm.js';
 import {startWorker,type JvmWorker} from './worker.js';
 
 export function checkoutStatus(value:Record<string,unknown>):CheckoutStatus{
@@ -16,10 +16,25 @@ export function versionResult<S extends string>(value:Record<string,unknown>,sta
   return {state:value.state as S,version:value.version};
 }
 
+/** Loader choices as InsightWcOps reads them. */
+export function loaderRequest(l:LoaderInputs|undefined):Record<string,unknown>{
+  if(!l)return {};
+  return {...(l.language?{language:l.language}:{}),...(l.compilerSpec?{compilerSpec:l.compilerSpec}:{}),...(l.imageBase?{imageBase:l.imageBase}:{}),
+    ...(l.loader?{loader:l.loader}:{}),...(l.loaderOptions?{loaderOptions:l.loaderOptions}:{})};
+}
+
 export class JvmNativeGhidra implements NativeGhidra {
   /** Workers started by this instance, by working-copy root. Other processes' workers hold Ghidra's project lock. */
   private readonly workers=new Map<string,JvmWorker>();
   constructor(readonly runtime:NativeRuntime){}
+  get ghidraHome(){return this.runtime.ghidraHome;}
+  get extensionRoots(){return this.runtime.extensionRoots??[];}
+  helper(main:string,request:Record<string,unknown>,timeoutMs?:number){return runHelper(this.runtime,main,request,timeoutMs);}
+  async exportVersion(repository:RepositoryRef,programPath:string,version:number,output:string){
+    const result=await runOperation(this.runtime,{operation:'export',...repositoryRequest(repository),programPath,version,output:resolve(output)});
+    if(typeof result.version!=='number')throw nativeError('failed','Malformed native export result.');
+    return {version:result.version};
+  }
   private key(copy:WorkingCopy){const root=resolve(copy.root);return process.platform==='win32'?root.toLowerCase():root;}
   private idle(copy:WorkingCopy){if(this.workers.get(this.key(copy))?.running)throw nativeError('busy','A worker is running on this working copy; stop it first.');}
   private copy(operation:string,repository:RepositoryRef,copy:WorkingCopy,extra:Record<string,unknown>={}){
@@ -28,10 +43,10 @@ export class JvmNativeGhidra implements NativeGhidra {
   async exists(repository:RepositoryRef,programPath:string){
     return (await runOperation(this.runtime,{operation:'exists',...repositoryRequest(repository),programPath})).exists===true;
   }
-  async importPublish(input:{repository:RepositoryRef;file:string;programPath:string;name:string;analysis:boolean;timeoutSeconds?:number}){
+  async importPublish(input:{repository:RepositoryRef;file:string;programPath:string;name:string;analysis:boolean;timeoutSeconds?:number;loader?:LoaderInputs}){
     const timeout=input.timeoutSeconds===undefined?undefined:Math.max(1,Math.floor(input.timeoutSeconds));
     const result=await runOperation(this.runtime,{operation:'import',...repositoryRequest(input.repository),file:resolve(input.file),programPath:input.programPath,
-      name:input.name,analysis:input.analysis,...(timeout===undefined?{}:{timeoutSeconds:timeout})},timeout===undefined?6*3_600_000:(timeout+1800)*1000);
+      name:input.name,analysis:input.analysis,...(timeout===undefined?{}:{timeoutSeconds:timeout}),...loaderRequest(input.loader)},timeout===undefined?6*3_600_000:(timeout+1800)*1000);
     if((result.state!=='published'&&result.state!=='exists')||typeof result.version!=='number')throw nativeError('failed','Malformed native import result.');
     return {state:result.state,version:result.version} as {state:'published'|'exists';version:number};
   }

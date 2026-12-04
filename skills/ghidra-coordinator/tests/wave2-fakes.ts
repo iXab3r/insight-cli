@@ -1,0 +1,66 @@
+// Offline fakes for the wave 2 features (#161): a native layer with file-level helpers and repository export, and
+// workers that record their requests and answer the bridge paths these features use.
+import {writeFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import type {LoaderInputs,NativeGhidra,NativeWorker,RepositoryRef,WorkingCopy} from '../src/native/contract.js';
+import {FakeNative} from './hub-fakes.js';
+
+export interface Recorded {method:string;path:string;parameters:Record<string,unknown>;mode:string;program:string}
+type Reply=(p:Record<string,unknown>)=>unknown;
+
+/** Decodes the JSON argument of an inline helper script (`INSIGHT_QUERY` helpers and InsightPlugins). */
+export const scriptArgs=(p:Record<string,unknown>)=>JSON.parse(Buffer.from(String(p.args),'base64').toString('utf8')) as Record<string,unknown>;
+export const scriptClass=(p:Record<string,unknown>)=>/public class (\w+?)(?:_[a-f0-9]{32})? /.exec(String(p.code))?.[1];
+
+/** FakeNative's repository and checkouts, plus the members the wave 2 features use. */
+export class FeatureNative implements NativeGhidra {
+  readonly base=new FakeNative();
+  readonly requests:Recorded[]=[];
+  readonly helpers:{main:string;request:Record<string,unknown>}[]=[];
+  readonly exported:{repository:string;programPath:string;version:number;output:string}[]=[];
+  readonly loaders:unknown[]=[];
+  readonly traces:Record<string,unknown>[]=[];
+  readonly replies=new Map<string,Reply>();
+  extensionRoots:string[]=[];
+  helperReply:(main:string,request:Record<string,unknown>)=>unknown=(_main,request)=>request.output?{state:'exported'}:{items:[]};
+  constructor(readonly ghidraHome:string){}
+  exists(r:RepositoryRef,path:string){return this.base.exists(r,path);}
+  async importPublish(input:Parameters<FakeNative['importPublish']>[0]&{loader?:LoaderInputs}){this.loaders.push(input.loader);return this.base.importPublish(input);}
+  checkout(r:RepositoryRef,copy:WorkingCopy){return this.base.checkout(r,copy);}
+  status(r:RepositoryRef,copy:WorkingCopy){return this.base.status(r,copy);}
+  checkin(r:RepositoryRef,copy:WorkingCopy,comment:string){return this.base.checkin(r,copy,comment);}
+  update(r:RepositoryRef,copy:WorkingCopy){return this.base.update(r,copy);}
+  discard(r:RepositoryRef,copy:WorkingCopy){return this.base.discard(r,copy);}
+  release(r:RepositoryRef,copy:WorkingCopy,force:boolean){return this.base.release(r,copy,force);}
+  async helper(main:string,request:Record<string,unknown>){
+    this.helpers.push({main,request});
+    const value=this.helperReply(main,request);
+    if(request.output)await writeFile(String(request.output),'native output');
+    return value;
+  }
+  async exportVersion(repository:RepositoryRef,programPath:string,version:number,output:string){
+    this.exported.push({repository:repository.repository,programPath,version,output});await writeFile(output,'version '+version);return {version};
+  }
+  /** Script calls answered by default: INSIGHT_QUERY helpers echo their operation, InsightPlugins lists nothing. */
+  private script(p:Record<string,unknown>){
+    const name=scriptClass(p);
+    if(name==='InsightPlugins')return {success:true,console_output:'INSIGHT_PLUGINS:'+JSON.stringify({items:[],request:scriptArgs(p)})};
+    if(name==='InsightAnalyzerOptions')return {success:true,console_output:'INSIGHT_ANALYZER_OPTIONS_READY'};
+    if(name==='InsightCopyType'||name==='InsightApplyDocumentation')return {success:true,console_output:name};
+    if(name==='InsightStartDebugger')return {success:true,console_output:'INSIGHT_DEBUGGER_READY'};
+    if(name==='InsightTraceState'){const request=scriptArgs(p);this.traces.push(request);return {success:true,console_output:'INSIGHT_TRACE_STATE '+JSON.stringify({items:[],...request})};}
+    return {success:true,console_output:'INSIGHT_QUERY:'+JSON.stringify({value:{helper:name,...scriptArgs(p)}})};
+  }
+  async startWorker(r:RepositoryRef,copy:WorkingCopy,mode:'headless'|'gui'):Promise<NativeWorker>{
+    const inner=await this.base.startWorker(r,copy);
+    return {pid:inner.pid,program:copy.programPath,save:()=>inner.save(),stop:()=>inner.stop(),
+      request:async(method,path,parameters)=>{
+        this.requests.push({method,path,parameters,mode,program:copy.programPath});
+        const reply=this.replies.get(path);if(reply)return reply(parameters);
+        if(path==='/export_program'){await writeFile(join(String(parameters.output_dir),String(parameters.output_name)),'gzf of '+copy.programPath);return {success:true};}
+        if(['/import_program','/open_program','/close_program','/delete_file'].includes(path))return {success:true};
+        if(path==='/run_script_inline')return this.script(parameters);
+        return inner.request(method,path,parameters);
+      }};
+  }
+}

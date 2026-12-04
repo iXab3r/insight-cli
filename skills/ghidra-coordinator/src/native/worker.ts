@@ -5,7 +5,7 @@ import {createServer} from 'node:net';
 import {join} from 'node:path';
 import type {NativeWorker,RepositoryRef,WorkingCopy} from './contract.js';
 import {javaClasspathArguments} from '../tool-runtime/java-arguments.js';
-import {jvmArguments,jvmEnvironment,nativeError,parseReply,repositoryRequest,Tail,type NativeRuntime} from './jvm.js';
+import {jvmArguments,jvmEnvironment,nativeError,parseReply,repositoryRequest,runJvm,Tail,type NativeRuntime} from './jvm.js';
 
 export const freePort=()=>new Promise<number>((resolve,reject)=>{
   const server=createServer();server.once('error',reject);
@@ -71,14 +71,27 @@ export class JvmWorker implements NativeWorker {
   }
 }
 
+/**
+ * Environment of a GUI worker's debugger: Ghidra's pure Python trace agents extracted into the worker's private
+ * directory (InsightPythonWheels), so launchers find them without touching the user's Python.
+ */
+export async function debuggerEnvironment(r:NativeRuntime,temp:string):Promise<Record<string,string>>{
+  if(r.debuggerWheels?.length!==3)return {};
+  const python=join(temp,'python'),jvm=join(temp,'wheels');await mkdir(python,{recursive:true});await mkdir(jvm,{recursive:true});
+  const {stdout,stderr}=await runJvm(r,jvm,'InsightPythonWheels',[python,...r.debuggerWheels],undefined,120_000);
+  if(!/"state":"prepared"/.test(stdout))throw nativeError('failed','Ghidra debugger Python agents could not be prepared: '+stderr.split(/\r?\n/).filter(Boolean).slice(-3).join(' | '));
+  return {INSIGHT_DEBUGGER_PYTHON:python,PYTHONPATH:python,PYTHONNOUSERSITE:'1',PYTHONDONTWRITEBYTECODE:'1',PYTHONPYCACHEPREFIX:join(python,'isolated-cache')};
+}
+
 export async function startWorker(r:NativeRuntime,repository:RepositoryRef,copy:WorkingCopy,mode:'headless'|'gui',stopped:()=>void):Promise<JvmWorker>{
   await mkdir(r.temp,{recursive:true});const temp=await mkdtemp(join(r.temp,'worker-')),port=await freePort();
   let child:ChildProcess|undefined;const stdout=new Tail(),stderr=new Tail();
   try{
     const request={...repositoryRequest(repository),root:copy.root,programPath:copy.programPath,mode,bridgePort:String(port)};
+    const agents=mode==='gui'?await debuggerEnvironment(r,temp):{};
     const args=await javaClasspathArguments(temp,'ghidra',r.java,jvmArguments(r,temp,'InsightWcWorker',{gui:mode==='gui',args:[JSON.stringify(request)]}));
     const proc=child=spawn(r.java,args,{cwd:temp,windowsHide:mode!=='gui',stdio:['pipe','pipe','pipe'],
-      env:jvmEnvironment(temp,{GHIDRA_MCP_FILE_ROOT:copy.root,GHIDRA_MCP_SHARED_PROJECT_DIR:copy.root,GHIDRA_MCP_ALLOW_SCRIPTS:'1'})});
+      env:jvmEnvironment(temp,{GHIDRA_MCP_FILE_ROOT:copy.root,GHIDRA_MCP_SHARED_PROJECT_DIR:copy.root,GHIDRA_MCP_ALLOW_SCRIPTS:'1',...agents})});
     proc.stdin.on('error',()=>{});
     proc.stderr.on('data',c=>stderr.push(c));
     const ready=await new Promise<Record<string,unknown>>((resolve,reject)=>{
