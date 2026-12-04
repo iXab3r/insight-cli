@@ -3,7 +3,7 @@ import {sdkOperations} from './sdk-contracts.js';
 import {option,key,parsed,selectedOptions} from './arguments.js';
 import {Research,scope,address,number} from './research.js';
 import {id,fail,object,text} from './model.js';
-import {verifyMutation} from './mutation-effects.js';
+import {stat} from 'node:fs/promises';
 import {resolve} from 'node:path';
 
 export function sdkInputs(operation:string,p:Record<string,unknown>) {
@@ -54,16 +54,15 @@ export function sdkCommands(research:(c:CommandContext)=>Research):CommandDefini
       for(const parameter of entry.params){const value=o[key(parameter.name)];if(value!==undefined)p[parameter.name]=parsed(parameter,value);else if(parameter.required)fail('invalid','Missing '+parameter.name);}
       sdkInputs(entry.operation,p);const api=research(c),operation='/sdk/'+entry.operation;
       if(entry.operation==='type-archive-import'){
-        const archive=await api.workspace.artifacts.capture(resolve(c.cwd,String(p.input)),'input');if(archive.size>67108864)fail('limit','Type archive exceeds 64 MiB.');delete p.input;p.archive=archive;
+        const input=resolve(c.cwd,String(p.input));if((await stat(input)).size>67108864)fail('limit','Type archive exceeds 64 MiB.');delete p.input;p.input_path=input;
       }
-      if(entry.write)return api.mutate(selected,operation,p,async()=>({}),o.requestId===undefined?undefined:id(o.requestId,'--request-id'),(backend,snapshot,response)=>verifyMutation(backend,snapshot,operation,p,response));
+      if(entry.write)return api.mutate(selected,operation,p);
       const other=entry.pair?{session:o.otherSession===undefined?selected.session:id(o.otherSession),target:id(o.otherTarget)}:undefined;
       const value=object(other?await api.crossRead(selected,other,operation,p):await api.read(selected,operation,p));
       if(Buffer.byteLength(JSON.stringify(value))>1048576)fail('limit','SDK result exceeds 1 MiB; narrow the operation.');
       return {...selected,...(other?{other}:{}),value};
     },{permission:entry.write?'Destructive':Permission.ReadOnly,options:[...selectedOptions,...entry.params.map(option),
-      ...(entry.pair?[{flags:'--other-target <id>',description:'Second immutable target',required:true},{flags:'--other-session <id>',description:'Second session (default selected session)'}]:[]),
-      ...(entry.write?[{flags:'--request-id <id>',description:'Retrieve this changing intent without repeating it'}]:[])]}));
+      ...(entry.pair?[{flags:'--other-target <id>',description:'Second immutable target',required:true},{flags:'--other-session <id>',description:'Second session (default selected session)'}]:[])]}));
   }
   return [...groups].map(([name,children])=>command(name,name+' native SDK workflows',children));
 }

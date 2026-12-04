@@ -10,7 +10,7 @@ const passport={signature:'void f()',abi:'x64',inputs:'none',outputs:'none',memo
 
 test('materialized handoff gives a reviewer a 4-command path; errors name fields; reviewState and noWork IDs are explicit',async t=>{
   const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']}]});
-  const app=f.createApplication(runtime=>createInsightCli({runtime,backend:()=>{throw Error('No native tools');}}));
+  const app=f.createApplication(runtime=>createInsightCli({runtime,native:()=>{throw Error('No native tools');}}));
   const input=join(f.root,'input.bin');await writeFile(input,'Offline fixture');
   const target=await f.json(app,['targets','add',input]) as any;
   await f.json(app,['work','create','--project','demo','--target',target.target,'--name','Demo','--request-id','create']);

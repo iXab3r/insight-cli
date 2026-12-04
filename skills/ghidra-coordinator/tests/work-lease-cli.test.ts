@@ -7,7 +7,7 @@ import {createInsightCli} from '../src/cli.js';
 
 test('work commands share CLI/RPC state and restore requires the new project epoch',async t=>{
   const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']},{name:'restored',permissions:['ReadOnly','Update']},{name:'second',permissions:['ReadOnly','Update']},{name:'reader'}]});
-  const app=f.createApplication(runtime=>createInsightCli({runtime,backend:()=>{throw Error('No native tools');}}));
+  const app=f.createApplication(runtime=>createInsightCli({runtime,native:()=>{throw Error('No native tools');}}));
   const input=join(f.root,'input.bin');await writeFile(input,'Offline fixture');
   const target=await f.json(app,['targets','add',input]) as any;
   await f.json(app,['work','create','--project','demo','--target',target.target,'--name','Demo','--request-id','create']);
@@ -63,7 +63,7 @@ test('work commands share CLI/RPC state and restore requires the new project epo
 test('a failed fresh-destination historical restore ID remains inspectable through repeated backups',async t=>{
   const profiles=['default','restored','second','third'].map(name=>({name,permissions:['ReadOnly','Update']}));
   const f=await createCliFixture(t,{applicationId:'insight-cli',profiles});
-  const app=f.createApplication(runtime=>createInsightCli({runtime,backend:()=>{throw Error('No native tools');}}));
+  const app=f.createApplication(runtime=>createInsightCli({runtime,native:()=>{throw Error('No native tools');}}));
   const input=join(f.root,'input.bin');await writeFile(input,'Offline collision fixture');
   const target=await f.json(app,['targets','add',input]) as any;
   await f.json(app,['work','create','--project','demo','--target',target.target,'--name','Demo','--request-id','create']);
@@ -86,7 +86,7 @@ test('a failed fresh-destination historical restore ID remains inspectable throu
 
 test('work next issues a lease token accepted by handoff, heartbeat and release',async t=>{
   const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']}]});
-  const app=f.createApplication(runtime=>createInsightCli({runtime,backend:()=>{throw Error('No native tools');}}));
+  const app=f.createApplication(runtime=>createInsightCli({runtime,native:()=>{throw Error('No native tools');}}));
   const input=join(f.root,'input.bin');await writeFile(input,'Offline fixture');
   const target=await f.json(app,['targets','add',input]) as any;
   await f.json(app,['work','create','--project','demo','--target',target.target,'--name','Next','--request-id','create']);

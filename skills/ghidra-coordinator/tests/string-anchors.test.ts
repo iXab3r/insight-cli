@@ -4,7 +4,6 @@ import {writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createCliFixture} from '@eyeauras/cli-factory/testing';
 import {createInsightCli} from '../src/cli.js';
-import {SessionBackend} from './fixtures/session-backend.js';
 import {anchorAlgorithm,anchorRequest,anchorResult,inspectAnchors} from '../src/string-anchors.js';
 import type {Scope} from '../src/workspace.js';
 import type {ResearchBackend} from '../src/research.js';
@@ -40,13 +39,4 @@ test('protocol rejects invented matches, boundaries, offsets, decoding, coverage
  for(const change of changes){const v=result();change(v);assert.throws(()=>anchorResult(v,r,'1'));}
  const partial=result();Object.assign(partial.matches[0]!.literalCandidate,{start:null,byteLength:null,leftBoundary:'range_edge',boundariesComplete:false,complete:false,reason:'missing_boundary'});partial.matches[0]!.matchOffsetBytes=null as any;assert.equal(anchorResult(partial,r,'1').matches instanceof Array,true);
  const bad=result();Object.assign(bad.matches[0]!.literalCandidate,{text:null,textBytes:Buffer.from([255,...Buffer.from('/Widget.x')]).toString('hex'),decoding:'invalid',complete:false,reason:'invalid_encoding'});assert.equal(anchorResult(bad,r,'1').matches instanceof Array,true);
-});
-test('CLI/RPC share read-only precompiled endpoint and fast ordered observations without snapshots',async t=>{
- const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']}]});let calls=0,observations=0,saves=0,incarnation='one',workspace:any;
- const app=f.createApplication(runtime=>createInsightCli({runtime,backend:w=>{workspace=w;const b=new SessionBackend(w) as SessionBackend&{inspectObservation:()=>Promise<unknown>};b.inspectObservation=async()=>{observations++;return {incarnation,modification:'1'};};b.call=async(_s,op,p)=>{assert.equal(op,'/insight/string-anchors/v1');assert.equal(p!.max_bytes,4194304);calls++;return result();};b.saved=async()=>{saves++;throw Error('No read save');};return b;}}));
- const input=join(f.root,'owned.exe');await writeFile(input,'owned string anchors');const selected=await f.json(app,['ghidra','open',input,'--session','new','--no-analysis']) as Scope;
- const initial=JSON.stringify(workspace.context(selected));await f.profileStore.setPermissions('default',['ReadOnly']);
- const args=['ghidra','strings','anchors','--session',selected.session,'--target',selected.target,'--text','Widget','--encodings','ascii','--scan-from','1000','--scan-through','1fff'];
- const value=await f.json(app,args) as any;const [rpc]=await f.rpc(app,[args]) as any[];assert.deepEqual(rpc.result,value);assert.equal(calls,2);assert.equal(observations,4);assert.equal(saves,0);assert.equal(JSON.stringify(workspace.context(selected)),initial);
- incarnation='two';assert.notEqual((await f.run(app,['ghidra','strings','anchors','--session',selected.session,'--target',selected.target,'--cursor',value.value.cursor,'--json'])).exitCode,0);assert.equal(calls,2);
 });

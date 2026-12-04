@@ -15,7 +15,7 @@ explicitly when automatic instruction loading is unavailable; do not create dupl
 | --- | --- |
 | Ghidra target/context binding, journals, merge/refresh and publication | [coordinator maintainer](docs/roles/coordinator-maintainer.md) |
 | Shared tool runtime or another tool adapter | [tool runtime](docs/TOOL-RUNTIME.md), [adding tools](docs/ADDING-TOOLS.md), plus the affected tool contract |
-| `work` ledger (`src/work/**`, work-tracking reference) | [Work ledger](docs/WORK.md), plus the [work tracking reference](skills/ghidra-coordinator/references/work-tracking.md) |
+| `work` ledger (`src/work/**`) | [Work ledger](docs/WORK.md) |
 | `SKILL.md`, references, packaging | [skill maintainer](docs/roles/skill-maintainer.md) |
 | CI, dependency updates, releases | [repository maintainer](docs/roles/repository-maintainer.md) |
 | `tests/acceptance/**`, Automation runner | [Gherkin acceptance](docs/ACCEPTANCE-AUTOMATION.md), [business gate](docs/BUSINESS-ACCEPTANCE.md) |

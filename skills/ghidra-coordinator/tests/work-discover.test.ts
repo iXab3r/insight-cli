@@ -141,7 +141,7 @@ test('a discovery report is bounded and bound to its task, module, roots and tra
 
 test('discover through the CLI: help, materialized report, export, backup and restore',async t=>{
   const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']},{name:'restored',permissions:['ReadOnly','Update']}]});
-  const app=f.createApplication(runtime=>createInsightCli({runtime,backend:()=>{throw Error('No native tools');}}));
+  const app=f.createApplication(runtime=>createInsightCli({runtime,native:()=>{throw Error('No native tools');}}));
   const help=await f.run(app,['work','next','--help']);assert.match(help.stdout,/--max-depth/);assert.match(help.stdout,/discover/);
   const input=join(f.root,'input.bin');await writeFile(input,'Offline fixture');
   const target=await f.json(app,['targets','add',input]) as any,sha=target.binarySha256,fn=(rva:number)=>functionIdentity(sha,rva);
