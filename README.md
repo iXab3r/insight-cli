@@ -99,6 +99,6 @@ native acceptance suites.
 | `build/teamcity.sh` | CI entrypoint for verification and npm release |
 
 Documentation: [design](docs/DESIGN.md), [CLI scenarios](docs/CLI-SCENARIOS.md),
-[Work ledger](docs/WORK.md), [tool runtime](docs/TOOL-RUNTIME.md),
+[Work ledger](docs/WORK.md), [hub (accepted direction)](docs/HUB.md), [tool runtime](docs/TOOL-RUNTIME.md),
 [adding tools](docs/ADDING-TOOLS.md), [Gherkin acceptance](docs/ACCEPTANCE-AUTOMATION.md),
 [release CI](docs/RELEASE-CI.md).
