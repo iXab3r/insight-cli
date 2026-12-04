@@ -17,7 +17,7 @@ import {autostartName,hubCommandLine,platformAutostart,type Autostart} from './a
 import type {HubRuntime} from './ghidra.js';
 import {hubError,hubUrl,readHubSettings} from './settings.js';
 
-const codes=['hub.unavailable','hub.incompatible','hub.not_found','hub.invalid','hub.runtime_mismatch'];
+const codes=['hub.unavailable','hub.incompatible','hub.not_found','hub.invalid','hub.runtime_mismatch','hub.frozen','hub.moved'];
 
 export class HttpHubClient implements HubClient {
   constructor(readonly url:string,readonly runtime?:HubRuntime,readonly client=clientUserName(),private readonly timeoutMs=30_000){}
@@ -55,6 +55,8 @@ export class HttpHubClient implements HubClient {
   }
   async hasBlob(sha256:string){return (await this.request('HEAD','/blobs/'+sha256,{missing:true})).status===200;}
   async shutdown(){await this.json('POST','/shutdown');}
+  /** Hub administration (admin.ts): export, import, state, purge, remove-target, checkouts, release, gc. */
+  admin<T=Record<string,unknown>>(operation:string,body:Record<string,unknown>){return this.json<T>('POST','/admin/'+operation,body,6*3_600_000);}
   async putBlob(sha256:string,file:string){
     if(await this.hasBlob(sha256))return;
     await (await this.request('PUT','/blobs/'+sha256,{raw:Readable.toWeb(createReadStream(file)) as ReadableStream,timeoutMs:3_600_000})).arrayBuffer();
