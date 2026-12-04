@@ -27,12 +27,15 @@ public final class InsightNativeRead {
     }
     /** One independent read. The server connection is closed after every request, also on failure. */
     static Map<String,Object> handle(Path requestFile){
-        GhidraServerManager server=null;
+        GhidraServerManager server=null;InsightNativeCheckout.freshServerAdapter();
         try {
             JsonObject q=JsonParser.parseString(Files.readString(requestFile)).getAsJsonObject();
             String repo=q.get("repository").getAsString(),path=q.get("path").getAsString(),sha=q.get("sourceSha").getAsString(),op=q.get("operation").getAsString();
             if(!path.startsWith("/")||path.indexOf('/',1)>=0)throw new SecurityException();String name=path.substring(1);
-            server=new GhidraServerManager();server.connect();var repository=server.server().getRepository(repo);repository.connect();
+            server=new GhidraServerManager();server.connect();
+            // The bridge's connect() reports a failure as a response, not an exception: a refused connection retires the JVM.
+            if(server.server()==null||!server.server().isConnected()){poisoned=true;throw new IllegalStateException("Native repository disconnected");}
+            var repository=server.server().getRepository(repo);repository.connect();
             if(!repository.getUser().isReadOnly()||!repository.getUser().getName().equals(System.getenv("GHIDRA_SERVER_USER")))throw new SecurityException();
             var item=repository.getItem("/",name);
             if(item==null&&op.equals("migration-probe")){repository.disconnect();server.disconnect();server=null;return new LinkedHashMap<>(Map.of("state","absent"));}
@@ -73,7 +76,7 @@ public final class InsightNativeRead {
             if(after==null||!after.getFileID().equals(item.getFileID())||after.getVersion()<version)throw new SecurityException("Native item changed while reading its exact version");
             repository.disconnect();server.disconnect();server=null;return result;
         }catch(Throwable failure){failure.printStackTrace(System.err);
-            if(failure instanceof Error)poisoned=true;
+            if(failure instanceof Error||InsightNativeCheckout.connectionLost(failure))poisoned=true;
             try{if(server!=null)server.disconnect();}catch(Throwable cleanup){poisoned=true;}
             return unknown(failure);}
     }

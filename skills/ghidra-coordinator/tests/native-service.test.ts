@@ -86,6 +86,14 @@ test('a service that announces its exit never receives the request queued behind
   assert.equal((await readFile(f.received,'utf8')).split('\n').filter(line=>line==='queued').length,1,'Sent exactly once');
 });
 
+test('services that retire one after another are released once their exit is proved',async t=>{
+  const f=await fixture(t);
+  for(let i=0;i<8;i++)assert.equal((await f.services.call('publisher','k',f.launch(),await f.request({name:'r'+i,closing:true,result:{n:i}}),20000,signal))!.n,i);
+  const retired=()=>(f.services as unknown as {retired:Set<{exitedNow():boolean}>}).retired;
+  for(let i=0;i<100&&[...retired()].some(service=>!service.exitedNow());i++)await delay(50);
+  await f.services.call('publisher','k',f.launch(),await f.request({name:'last',result:{n:9}}),20000,signal);
+  assert.ok(retired().size<=1,`At most the service retired just now remains, not ${retired().size}`);
+});
 test('a timed-out request stops its service and reports the timeout; the next request starts a new one',async t=>{
   const f=await fixture(t);
   const warm=await f.services.call('publisher','k',f.launch(),await f.request({result:{}}),5000,signal);
