@@ -77,7 +77,7 @@ test('work import-legacy refuses missing attachments by name unless --allow-miss
   const dry=await f.json(app,['work','import-legacy','--dry-run']) as any;
   assert.deepEqual(dry.attachments.missing.map((a:any)=>a.sha256),[sha(content)]);
   const refused=await f.run(app,['work','import-legacy','--json']);
-  assert.notEqual(refused.exitCode,0);assert.match(refused.stderr,/work.notFound/);assert.match(refused.stderr,new RegExp(sha(content)));
+  assert.notEqual(refused.exitCode,0);assert.match(refused.stderr,/work\.notFound/);assert.match(refused.stderr,new RegExp(sha(content)));
   assert.deepEqual((await f.json(app,['work','projects']) as any).projects,[],'nothing was imported');
   assert.equal((await f.json(app,['work','import-legacy','--allow-missing']) as any).state,'imported');
   void name;

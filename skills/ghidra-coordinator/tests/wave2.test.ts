@@ -206,6 +206,14 @@ test('the debugger runs in the GUI worker and launches the hub binary staged ins
   assert.equal((await w.failure(['ghidra','debugger','registers',...a.selected])).code,'coordinator.partial');
   assert.equal((await w.failure(['ghidra','debugger','write-memory',...a.selected,'--address','0x401000','--expect-hex','00','--bytes-hex','0000'])).code,'coordinator.invalid');
   assert.equal((await w.failure(['ghidra','debugger','step',...a.selected,'--kind','sideways'])).code,'coordinator.invalid');
+  // Staged copies go away when the debugger stopped (status without a target) and when a new launch replaces them.
+  const runs=dirname(dirname(executable));
+  connected=false;await w.json(['ghidra','debugger','status',...a.selected]);
+  assert.deepEqual(await readdir(runs),[],'a stopped debugger leaves no staged binary');
+  await w.json(['ghidra','debugger','launch',...a.selected,'--offer','dbgeng']);connected=false;
+  await mkdir(join(runs,'r_000000000000'),{recursive:true});
+  await w.json(['ghidra','debugger','launch',...a.selected,'--offer','dbgeng']);
+  assert.equal((await readdir(runs)).length,1,'a new launch removes the previous run directory');
 });
 
 test('native wave 2 arguments: helper replies, loader requests and GUI debugger environment',async()=>{

@@ -8,6 +8,7 @@ import {CliError} from '@eyeauras/cli-factory';
 import type {HubClient,HubProject,HubTarget} from '../hub/contract.js';
 import type {CheckoutStatus,LoaderInputs,NativeGhidra,NativeWorker,RepositoryRef,WorkingCopy} from '../native/contract.js';
 import {localPaths,programPath} from './layout.js';
+import {properties} from '../hub/repository.js';
 
 export interface Scope {session:string;target:string}
 export type ToolMode='headless'|'gui';
@@ -220,9 +221,20 @@ export class Coordinator {
       return {native,ref};
     }catch(error){
       const e=surfaced(error);if(!isUnavailable(e))throw e;
-      if(!record.repository)failure('hub.unavailable','Hub unavailable and this context has no known repository address; open it again once the hub is back.',{...s});
-      try{return {native:(await this.o.native()).native,ref:record.repository};}catch(nativeError){throw surfaced(nativeError);}
+      let native:NativeGhidra,runtimeFingerprint:string;
+      try{({native,runtimeFingerprint}=await this.o.native());}catch(nativeError){throw surfaced(nativeError);}
+      // Older records (and legacy imports) name no address: the working copy's Ghidra project keeps the one it is bound to.
+      const ref=record.repository??await this.boundRepository(s,runtimeFingerprint);
+      if(!ref)failure('hub.unavailable','Hub unavailable and this context has no known repository address; open it again once the hub is back.',{...s});
+      return {native,ref};
     }
+  }
+  /** Repository address stored in the working copy's Ghidra project (`wc.rep/project.prp`: SERVER, PORT_NUMBER, REPOSITORY_NAME). */
+  private async boundRepository(s:Scope,runtimeFingerprint:string):Promise<RepositoryRef|undefined>{
+    let text:string;try{text=await readFile(join(this.copy(s).root,'wc.rep','project.prp'),'utf8');}catch{return;}
+    const p=properties(text),port=Number(p.PORT_NUMBER);
+    if(!p.SERVER||!p.REPOSITORY_NAME||!Number.isSafeInteger(port)||port<1)return;
+    return {host:p.SERVER,port,repository:p.REPOSITORY_NAME,runtimeFingerprint};
   }
   private async startWorker(s:Scope,native:NativeGhidra,ref:RepositoryRef,mode:ToolMode){
     const key=this.key(s),worker=await native.startWorker(ref,this.copy(s),mode),entry:Running={worker,mode};

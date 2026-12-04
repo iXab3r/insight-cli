@@ -3,7 +3,7 @@
 // is Ghidra's; nothing about a launch or trace is stored by insight-cli.
 import {command,Permission,type CommandContext,type CommandDefinition} from '@eyeauras/cli-factory';
 import {randomBytes} from 'node:crypto';
-import {copyFile,mkdir} from 'node:fs/promises';
+import {copyFile,mkdir,readdir,rm} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import type {Coordinator,Scope} from './core/coordinator.js';
@@ -52,8 +52,18 @@ export class Debugger {
     if(raw&&typeof raw==='object'&&!Array.isArray(raw)){const {program:_p,executable_path:_e,target_description:_d,...rest}=object(raw);return rest;}
     return raw;
   }
-  /** Copies the target's original binary (hub blob cache, hash verified) into the working copy for one launch. */
+  /**
+   * Removes staged launch directories. Called only when no target is connected (a new launch, or a status showing the
+   * debugger stopped), so no live process runs from them; a file still in use is left for the next call.
+   */
+  private async clearRuns(s:Scope){
+    const runs=join(this.core.copyRoot(s),'debugger-run');
+    for(const name of (await readdir(runs).catch(()=>[] as string[])).filter(n=>/^r_[a-f0-9]{12}$/.test(n)))
+      await rm(join(runs,name),{recursive:true,force:true}).catch(()=>{});
+  }
+  /** Copies the target's original binary (hub blob cache, hash verified) into the working copy for one launch; earlier launches' copies are removed. */
   private async stage(s:Scope){
+    await this.clearRuns(s);
     const source=await this.core.targetFile(s.target),root=join(this.core.copyRoot(s),'debugger-run','r_'+randomBytes(6).toString('hex'));
     await mkdir(root,{recursive:true});const executable=join(root,process.platform==='win32'?'image.exe':'image');
     await copyFile(source,executable);return {root,executable};
@@ -62,6 +72,7 @@ export class Debugger {
     return this.prepared(s,async worker=>{
       const {limit,offset,...rest}=p;let value:unknown=await this.bridge(s,worker,operation,rest);
       if(operation!=='traces')value=debuggerResult(operation,p,value);
+      if(operation==='status'&&object(value).target_connected!==true)await this.clearRuns(s);
       if(lists.includes(operation)){
         if(!Array.isArray(value))fail('partial','Debugger inventory is absent.');
         const rows=value as unknown[],from=Number(offset??0),size=Number(limit??50);
