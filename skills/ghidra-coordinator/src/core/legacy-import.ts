@@ -31,6 +31,8 @@ export interface LegacyImportOptions {
   hub:()=>Promise<LegacyHub>;
   user?:string;
   osUser?:string;
+  /** Fingerprint of the Ghidra runtime the old server ran (the profile's), so the hub's runtime check applies to the bundle. */
+  runtimeFingerprint?:string;
 }
 interface LegacyCopy {session:string;target:string;source:string;project:string;destination:string;checkout:string;openedAt:string}
 
@@ -125,16 +127,23 @@ export async function importLegacyProfile(o:LegacyImportOptions){
       // Bundle: the repository copy with rewritten checkouts, the target inputs, the targets with their old ids.
       const bundleDir=join(temp,'bundle'),repo=join(bundleDir,'repository');
       await copyTree(p.source,repo);
-      const copied=await scanRepository(repo);
+      const copied=await scanRepository(repo),expected:{path:string;id:string;user:string;project:string}[]=[];
       for(const item of copied)await rewriteCheckouts(repo,item,c=>{
         const copy=p.copies.find(x=>programPath(x.target)===item.path&&x.checkout===c.id);
-        if(!copy&&!p.from.has(c.user))return;
-        return {user:p.from.has(c.user)||copy?p.user:c.user,...(copy?{project:c.host+'::'+resolve(copy.destination).replace(/\\/g,'/')+'/wc'}:{})};
+        const update=!copy&&!p.from.has(c.user)?undefined:{user:p.from.has(c.user)||copy?p.user:c.user,...(copy?{project:c.host+'::'+resolve(copy.destination).replace(/\\/g,'/')+'/wc'}:{})};
+        expected.push({path:item.path,id:c.id,user:update?.user??c.user,project:update?.project??c.project});
+        return update;
       });
+      // Ghidra's checkout files are read again: every owner and working-copy path is what was written.
+      const rewritten=await scanRepository(repo);
+      for(const e of expected){
+        const c=rewritten.find(i=>i.path===e.path)?.checkouts.find(x=>x.id===e.id);
+        if(!c||c.user!==e.user||c.project!==e.project)invalid(`Checkout ${e.id} of ${e.path} reads back as ${c?c.user+' '+c.project:'missing'}, not ${e.user} ${e.project}.`);
+      }
       const programs=(await scanRepository(repo)).map(programOf),problems=comparePrograms(p.items.map(programOf),programs);
       if(problems.length)invalid('The copied legacy repository differs from its source: '+problems.join('; '));
       for(const [sha256,file] of p.inputs){await mkdir(join(bundleDir,'blobs'),{recursive:true});await copyFile(file,join(bundleDir,'blobs',sha256));}
-      const bundle:Bundle={schema:1,format:'insight-hub-project',createdAt:new Date().toISOString(),source:{legacyProfile:o.profile},runtimeFingerprint:null,
+      const bundle:Bundle={schema:1,format:'insight-hub-project',createdAt:new Date().toISOString(),source:{legacyProfile:o.profile},runtimeFingerprint:o.runtimeFingerprint??null,
         project:{id:p.id,name:o.profile,repository:p.repository,createdAt:new Date().toISOString()},targets:p.targets,programs,
         blobs:[...p.inputs.keys()].map(sha256=>({sha256,size:p.targets.find(t=>t.sha256===sha256)!.size})),extensions:[],files:await hashTree(bundleDir)};
       await writeFile(join(bundleDir,BUNDLE_FILE),JSON.stringify(bundle,null,1));
@@ -162,13 +171,18 @@ async function importCopy(c:LegacyCopy,user:string,target:HubTarget|undefined,o:
     const problems=await verifyTree(join(c.source,c.project+'.rep'),rep,skip);
     if(problems.length)invalid(`Working copy ${c.source} changed while it was copied: ${problems.join('; ')}.`);
     await setProperty(join(stage,'wc.rep','project.prp'),'OWNER',user);
+    const owner=properties(await readFile(join(stage,'wc.rep','project.prp'),'utf8')).OWNER;
+    if(owner!==user)invalid(`The copy of ${c.source} reads back owner ${owner}, not ${user}.`);
     const held=await localCheckout(join(stage,'wc.rep'),programPath(c.target));
     if(held!==c.checkout)invalid(`The copy of ${c.source} holds checkout ${held}, expected ${c.checkout}.`);
     await rm(c.destination,{recursive:true,force:true});await rename(stage,c.destination);
   }finally{await rm(stage,{recursive:true,force:true});}
+  // The address the copy is bound to (the old server until the first checkout re-binds it): a worker can start from it offline.
+  const bound=properties(await readFile(join(c.destination,'wc.rep','project.prp'),'utf8')),port=Number(bound.PORT_NUMBER);
+  const repository=bound.SERVER&&bound.REPOSITORY_NAME&&Number.isSafeInteger(port)&&port>0?{host:bound.SERVER,port,repository:bound.REPOSITORY_NAME,runtimeFingerprint:o.runtimeFingerprint??''}:undefined;
   // The coordinator's context record: what was opened (core/coordinator.ts ContextRecord).
   const record=join(localPaths(o.analysis,o.roaming).contexts,c.session,c.target+'.json');
   if(!await exists(record)){await mkdir(join(localPaths(o.analysis,o.roaming).contexts,c.session),{recursive:true});
-    await writeFile(record,JSON.stringify({session:c.session,target:c.target,name:target?.name??c.target,sha256:target?.sha256??'',mode:'headless',openedAt:c.openedAt},null,1));}
+    await writeFile(record,JSON.stringify({session:c.session,target:c.target,name:target?.name??c.target,sha256:target?.sha256??'',mode:'headless',openedAt:c.openedAt,...(repository?{repository}:{})},null,1));}
   return {...result,state:'copied'};
 }

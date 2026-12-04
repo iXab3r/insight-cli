@@ -7,7 +7,7 @@ import {hubPaths,hubSettingsPath,type HubSettings} from '../core/layout.js';
 import {analysisDirectory} from '../analysis-storage.js';
 import {importLegacyProfile} from '../core/legacy-import.js';
 import type {HubProject} from './contract.js';
-import {copyDataRoot} from './storage.js';
+import {copyDataRoot,removeDataRoot} from './storage.js';
 import {packageVersion} from '../package-version.js';
 import {autostartName,platformAutostart,type AutostartAt} from './autostart.js';
 import {HttpHubClient,compareVersions,connect,hubDataRoot,hubLogPath,profileRuntime,runtimeArguments} from './client.js';
@@ -134,14 +134,10 @@ async function adminHub(c:CommandContext,o:{ghidra?:boolean;local?:boolean}={}){
 }
 const required=(o:Record<string,unknown>,name:string,flag:string)=>{const v=o[name];if(typeof v!=='string'||!v)invalid(flag+' is required.');return v as string;};
 
-/** Marks a frozen project as moved after checking that the destination hub has it. */
+/** Marks a frozen project as moved; the hub itself checks that the destination lists the project. */
 async function tombstone(c:CommandContext,o:Record<string,unknown>){
   const project=required(o,'project','--project'),to=remoteAddress(required(o,'movedTo','--moved-to'));
-  const hub=await adminHub(c),local=(await hub.projects()).find(p=>p.name===project||p.id===project);
-  if(!local)invalid('Project '+project+' does not exist on this hub.');
-  const remote=await new HttpHubClient('http://'+to).projects().catch(error=>invalid(`The destination hub ${to} cannot be reached: ${(error as Error).message}`)) as HubProject[];
-  if(!remote.some(p=>p.id===local.id))invalid(`The hub at ${to} has no project ${local.id}; import the bundle there first.`);
-  return hub.admin('state',{project:local.id,action:'tombstone',movedTo:to});
+  return (await adminHub(c)).admin('state',{project,action:'tombstone',movedTo:to});
 }
 
 async function storageMove(c:CommandContext,o:Record<string,unknown>){
@@ -151,8 +147,9 @@ async function storageMove(c:CommandContext,o:Record<string,unknown>){
   if(from===to)return {moved:false,dataRoot:to};
   const wasRunning=!!await probeStatus(localHubUrl(settings));
   if(wasRunning&&!(await stop(c,false)).stopped)invalid('The hub did not stop; nothing was moved.');
-  const copied=await copyDataRoot(from,to);
-  const saved=await writeHubSettings(roaming(c),{...settings,dataRoot:to});
+  // The setting switches while the source lock is held, so no hub starts on the source in between.
+  let saved=settings;
+  const copied=await copyDataRoot(from,to,async()=>{saved=await writeHubSettings(roaming(c),{...settings,dataRoot:to});});
   let restarted=false;
   if(wasRunning){
     const client=await connect({settings:saved,dataRoot:to,runtime:profileRuntime(c),autostart:platformAutostart(autostartName(c.appArguments.AppName))});
@@ -160,8 +157,9 @@ async function storageMove(c:CommandContext,o:Record<string,unknown>){
     if(status.dataRoot!==to)invalid(`The restarted hub uses ${status.dataRoot}, not ${to}; the source ${from} is kept.`);
     restarted=true;
   }
-  if(!o.keepSource)await rm(from,{recursive:true,force:true});
-  return {moved:true,from,to,...copied,restarted,sourceDeleted:!o.keepSource};
+  // Deleted only while nothing runs on it (a hub started there meanwhile keeps it).
+  const removed=o.keepSource?{deleted:false}:await removeDataRoot(from);
+  return {moved:true,from,to,...copied,restarted,sourceDeleted:removed.deleted,...(removed.reason?{sourceKept:removed.reason}:{})};
 }
 
 /** Commands of moving projects, legacy import, storage, GC and checkouts. */
@@ -183,7 +181,7 @@ function transferCommands():CommandDefinition[]{
       async({options},c)=>(await adminHub(c,{ghidra:true})).admin('purge',{project:required(options,'project','--project')}),
       {permission:Permission.Update,options:[project]}),
     command('import-legacy','Import the per-profile Ghidra Server of the previous model (the selected profile) as hub project <profile>',
-      async({options},c)=>importLegacyProfile({profile:c.profile.name,analysis:analysisDirectory(c),roaming:roaming(c),dryRun:Boolean(options.dryRun),
+      async({options},c)=>importLegacyProfile({profile:c.profile.name,analysis:analysisDirectory(c),roaming:roaming(c),dryRun:Boolean(options.dryRun),runtimeFingerprint:profileRuntime(c)?.fingerprint,
         hub:()=>adminHub(c,{ghidra:true,local:true})}),
       {permission:Permission.Update,options:[{flags:'--dry-run',description:'Report what would be imported; change nothing'}]}),
     command('storage','Hub data root',[

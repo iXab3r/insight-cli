@@ -28,7 +28,7 @@ test('legacy import: dry run changes nothing; the import keeps ids, rewrites own
   const before=await hashTree(p.workspace);
 
   let hub:Hub|undefined;
-  const options={profile:'old',analysis,roaming,user:'me.HOST',osUser:'OsUser',hub:async()=>{
+  const options={profile:'old',analysis,roaming,user:'me.HOST',osUser:'OsUser',runtimeFingerprint:'fp-1',hub:async()=>{
     hub??=await Hub.start({dataRoot:join(root,'hub'),listen:'127.0.0.1',port:24121,log:()=>{},autostartRegistered:async()=>false,
       runtime:{java:'/j',ghidraHome:'/g',fingerprint:'fp-1'},ghidraChild:o=>new DiskGhidra(o)});
     return new HttpHubClient('http://127.0.0.1:24121',undefined,'me.HOST');
@@ -43,6 +43,10 @@ test('legacy import: dry run changes nothing; the import keeps ids, rewrites own
     assert.deepEqual(dry.skipped,[{session:'s_other',target,reason:'checkout state dropped'}]);
     assert.deepEqual(await hashTree(analysis),before.map(f=>({...f,path:'workspace/'+f.path})),'nothing written');
 
+    // The bundle names the profile's runtime, so a hub with another runtime refuses it before anything is activated.
+    const other=await failure(importLegacyProfile({...options,runtimeFingerprint:'fp-2',dryRun:false}));
+    assert.equal(other.code,'hub.runtime_mismatch');
+    assert.deepEqual(await new HttpHubClient('http://127.0.0.1:24121').projects(),[]);
     const done=await importLegacyProfile({...options,dryRun:false});
     assert.equal(done.hub,'imported');
     const client=new HttpHubClient('http://127.0.0.1:24121');
@@ -56,6 +60,7 @@ test('legacy import: dry run changes nothing; the import keeps ids, rewrites own
     assert.equal(await readFile(join(copy,'wc.rep','idata','00','~00000000.db','db.2.gbf'),'utf8'),'local database');
     const record=JSON.parse(await readFile(join(localPaths(analysis,roaming).contexts,session,target+'.json'),'utf8')) as Record<string,unknown>;
     assert.deepEqual([record.session,record.target,record.name,record.sha256,record.mode],[session,target,'game.exe',sha256,'headless']);
+    assert.deepEqual(record.repository,{host:'127.0.0.1',port:24120,repository,runtimeFingerprint:'fp-1'},'the bound address of the copy, for an offline worker start');
     assert.deepEqual(await hashTree(p.workspace),before,'the old profile data is unchanged');
 
     const again=await importLegacyProfile({...options,dryRun:false});

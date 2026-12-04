@@ -21,8 +21,15 @@ export interface HubExtension {
   exportProject?(projectId:string,directory:string):Promise<void>;
   /** Reads data written by exportProject into the destination hub; ids are preserved. */
   importProject?(projectId:string,directory:string):Promise<void>;
-  /** Hub blobs (sha256) this extension's data refers to; `hub gc` keeps them. */
-  referencedBlobs?():Iterable<string>|Promise<Iterable<string>>;
+  /**
+   * Hub blobs (sha256) this extension's data refers to, of one project or of all: `hub gc` keeps them and
+   * `hub export` puts a project's into its bundle.
+   */
+  referencedBlobs?(projectId?:string):Iterable<string>|Promise<Iterable<string>>;
+  /** Whether a request changes data (refused for a frozen project). Default: every method other than GET and HEAD. */
+  isWrite?(request:{method:string;parts:string[]}):boolean;
+  /** Deletes this extension's data of a project (`hub purge` of a moved project). */
+  purgeProject?(projectId:string):Promise<void>|void;
   close?():void;
 }
 export interface HubExtensionContext {db:DatabaseSync;dataRoot:string}

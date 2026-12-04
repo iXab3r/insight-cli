@@ -130,7 +130,9 @@ Hub data root:
 ```
 
 `hub storage move --to <dir>` moves the hub data root, e.g. to another disk: stop the hub, copy,
-verify every file hash, switch the setting, start, and then delete the source.
+verify every file hash, switch the setting, start, and then delete the source. The source
+`hub.lock` is held from the copy until the setting is switched, and the source is deleted only
+while its lock is free again: a hub that started there meanwhile keeps it.
 `--keep-source` keeps it. Machine-local storage (working copies, binary cache, runtime) keeps its
 own `storage move`.
 
@@ -225,15 +227,19 @@ listed and released by an explicit command.
 A project can move from one hub to another, e.g. from a local hub to a shared hub on another
 machine:
 
-1. The project is frozen on the source hub: no new checkouts, check-ins or ledger writes.
-2. Export bundles the repository directory, target registry, referenced binaries and ledger.
+1. The project is frozen on the source hub: no new checkouts, check-ins or ledger writes (ledger
+   reads keep working).
+2. Export bundles the repository directory, target registry, referenced binaries (targets and
+   ledger attachments) and ledger.
    Import on the destination verifies every hash and version count before activation.
    Project id, target ids and ledger fencing counters are preserved.
-3. The destination activates the project. The source keeps a tombstone "moved to <address>" so a
+3. The destination activates the project. The source hub accepts the tombstone only after the
+   destination lists the project id, and keeps a tombstone "moved to <address>" so a
    machine still pointing at the old hub gets an explicit error naming the new address.
 4. Machines switch their `hub` setting; checkouts re-bind to the new address on next open.
    Unpublished edits stay in the working copies.
-5. Source data is deleted only by a separate explicit command.
+5. Source data is deleted only by a separate explicit command (`hub purge`: repository, targets
+   and ledger data; `hub gc` then removes the binaries nothing references any more).
 
 Import refuses a project id that already exists on the destination. Binaries are deduplicated by
 hash. Both hubs must run the same Ghidra runtime.

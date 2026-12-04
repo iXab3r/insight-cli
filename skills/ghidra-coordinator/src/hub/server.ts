@@ -163,6 +163,7 @@ export class Hub {
       clearInterval(this.timer);clearTimeout(this.bindTimer);
       try{await this.ghidra.stop();}catch(error){this.log('Stopping Ghidra Server failed: '+(error as Error).message);}
       await Promise.all(this.servers.map(s=>new Promise(r=>{s.close(r);s.closeAllConnections();})));
+      for(const e of this.extensions)try{e.close?.();}catch(error){this.log('Closing extension '+e.prefix+' failed: '+(error as Error).message);}
       this.store.close();this.lock.release();
       this.log('Hub stopped.');
       this.resolveDone();
@@ -199,6 +200,10 @@ export class Hub {
     this.projectQueue=task.catch(()=>{});return task;
   }
 
+  /** Changes that add blob references (target registration, extension writes) and hub gc's blob removal run one at a time. */
+  private blobQueue:Promise<unknown>=Promise.resolve();
+  blobReferences<T>(action:()=>Promise<T>):Promise<T>{const task=this.blobQueue.then(action);this.blobQueue=task.catch(()=>{});return task;}
+
   /** Admin operations run one at a time: they read and change repositories as a whole. */
   private adminQueue:Promise<unknown>=Promise.resolve();
   private admin(operation:string,body:Record<string,unknown>,local:boolean){
@@ -218,10 +223,13 @@ export class Hub {
       const extension=this.extensions.find(e=>e.prefix===parts[0]);
       if(extension){
         // Extension data of a moved project is refused; writes of a frozen one too (project id in the path or as body.projectId).
-        const write=method!=='GET'&&method!=='HEAD',known=new Set(this.store.projects().map(p=>p.id));
+        // The extension tells reads from writes (ledger reads are POSTs too); reads of a frozen project work.
+        const write=extension.isWrite?extension.isWrite({method,parts:parts.slice(1)}):method!=='GET'&&method!=='HEAD',known=new Set(this.store.projects().map(p=>p.id));
         const check=(value:unknown)=>{if(typeof value==='string'&&known.has(value))gate(this,value,write);};
         parts.slice(1).forEach(check);
-        return send(200,await extension.handle({method,parts:parts.slice(1),body:async()=>{const b=await json();check(b.projectId);return b;},client:String(q.headers['x-insight-client']??'unknown-client')}));
+        const handle=()=>extension.handle({method,parts:parts.slice(1),body:async()=>{const b=await json();check(b.projectId);return b;},client:String(q.headers['x-insight-client']??'unknown-client')});
+        // A write may reference blobs, so it does not interleave with the blob removal of hub gc.
+        return send(200,await (write?this.blobReferences(handle):handle()));
       }
       switch(route){
         case 'GET /status':return send(200,this.status());
@@ -242,11 +250,16 @@ export class Hub {
           if(typeof name!=='string'||!name||name.length>260||/[\0-\x1f]/.test(name))invalid('Target name must be 1-260 printable characters.');
           if(typeof size!=='number'||!Number.isSafeInteger(size)||size<0)invalid('size must be a non-negative integer.');
           gate(this,parts[1]!,true);
-          const stored=await this.blobs.size(sha256 as string);
-          if(stored===undefined){s.writeHead(409,{'content-type':'application/json'});return s.end(JSON.stringify({error:{code:'hub.invalid',message:`Binary ${sha256} is not on the hub; upload it first.`}}));}
-          if(stored!==size)invalid(`size ${size} differs from the stored binary size ${stored}.`);
           const createdBy=typeof b.createdBy==='string'&&b.createdBy?b.createdBy:String(q.headers['x-insight-client']??'unknown-client');
-          return send(200,this.store.registerTarget(parts[1]!,{sha256:sha256 as string,name:name as string,size:size as number,createdBy}));
+          // The blob check and the registration do not interleave with hub gc removing unreferenced blobs.
+          const registered=await this.blobReferences(async()=>{
+            const stored=await this.blobs.size(sha256 as string);
+            if(stored===undefined)return undefined;
+            if(stored!==size)invalid(`size ${size} differs from the stored binary size ${stored}.`);
+            return this.store.registerTarget(parts[1]!,{sha256:sha256 as string,name:name as string,size:size as number,createdBy});
+          });
+          if(!registered){s.writeHead(409,{'content-type':'application/json'});return s.end(JSON.stringify({error:{code:'hub.invalid',message:`Binary ${sha256} is not on the hub; upload it first.`}}));}
+          return send(200,registered);
         }
         case 'HEAD /blobs/:':case 'GET /blobs/:':case 'PUT /blobs/:':{
           const sha256=parts[1];if(!isSha256(sha256))invalid('sha256 must be 64 lowercase hex characters.');

@@ -9,7 +9,7 @@ import type {HubProject} from './contract.js';
 import {BUNDLE_FILE,comparePrograms,programOf,readBundle,verifyBundle,type Bundle} from './bundle.js';
 import {copyFileVerified,copyTree,exists,hashTree,listFiles,repositoryDirectory,scanRepository} from './repository.js';
 import type {Hub} from './server.js';
-import {hubError,invalid} from './settings.js';
+import {hubError,invalid,remoteAddress} from './settings.js';
 import type {ProjectState} from './store.js';
 
 /** A blob younger than this may belong to an upload whose target is not registered yet. */
@@ -34,6 +34,14 @@ function projectRef(hub:Hub,ref:unknown):HubProject&ProjectState{
 }
 const repositoryOf=(hub:Hub,p:HubProject)=>repositoryDirectory(hub.o.dataRoot,p.repository);
 async function live(hub:Hub,p:HubProject){return (await hub.ghidra.inspect(p.repository)).map(programOf);}
+/** Blobs the extensions' data refers to (e.g. Work ledger attachments), of one project or of all. */
+async function extensionBlobs(hub:Hub,projectId?:string){
+  const found=new Set<string>();
+  for(const e of hub.extensions)if(e.referencedBlobs)for(const sha256 of await e.referencedBlobs(projectId))found.add(sha256);
+  return found;
+}
+/** Every blob something references: targets and extension data. */
+async function referencedBlobs(hub:Hub){const found=hub.store.referencedBlobs();for(const sha256 of await extensionBlobs(hub))found.add(sha256);return found;}
 
 export async function exportProject(hub:Hub,body:Record<string,unknown>){
   const p=projectRef(hub,body.project),output=resolve(text(body.output,'output'));
@@ -56,12 +64,18 @@ export async function exportProject(hub:Hub,body:Record<string,unknown>){
   const programs=items.map(programOf),copied=(await scanRepository(join(stage,'repository'))).map(programOf),changed=comparePrograms(programs,copied);
   if(changed.length)throw hubError('hub.unavailable','The repository changed while it was copied: '+changed.join('; '));
   const targets=hub.store.targets(p.id),blobs=new Map<string,number>();
+  const copyBlob=async(sha256:string)=>{
+    const copy=await copyFileVerified(hub.blobs.path(sha256),join(stage,'blobs',sha256));
+    if(copy.sha256!==sha256)invalid(`Binary ${sha256} on the hub hashes to ${copy.sha256}.`);
+    blobs.set(sha256,copy.size);
+  };
   for(const t of targets)if(!blobs.has(t.sha256)){
     if(await hub.blobs.size(t.sha256)===undefined)invalid(`Binary ${t.sha256} of target ${t.id} is missing from the hub.`);
-    const copy=await copyFileVerified(hub.blobs.path(t.sha256),join(stage,'blobs',t.sha256));
-    if(copy.sha256!==t.sha256)invalid(`Binary ${t.sha256} on the hub hashes to ${copy.sha256}.`);
-    blobs.set(t.sha256,copy.size);
+    await copyBlob(t.sha256);
   }
+  // Blobs of the project's extension data (Work ledger attachments). A referenced value that is no blob here was never
+  // uploaded (or is another kind of hash) and is not part of the project's data.
+  for(const sha256 of [...await extensionBlobs(hub,p.id)].sort())if(!blobs.has(sha256)&&await hub.blobs.size(sha256)!==undefined)await copyBlob(sha256);
   const extensions:string[]=[];
   for(const e of hub.extensions)if(e.exportProject){const directory=join(stage,'extensions',e.prefix);await mkdir(directory,{recursive:true});await e.exportProject(p.id,directory);extensions.push(e.prefix);}
   const bundle:Bundle={schema:1,format:'insight-hub-project',createdAt:new Date().toISOString(),source:{hubId:hub.store.hubId,address:`${hub.o.listen}:${hub.o.port}`},
@@ -98,6 +112,8 @@ export async function importProject(hub:Hub,body:Record<string,unknown>){
     invalid('The copied repository does not match the bundle manifest.');
   await mkdir(hubPaths(hub.o.dataRoot).ghidra,{recursive:true});await rename(stage,directory);
   for(const b of bundle.blobs)await hub.blobs.put(b.sha256,createReadStream(join(input,'blobs',b.sha256)));
+  // Every binary of the bundle (targets and extension attachments) is present here with its size before activation.
+  for(const b of bundle.blobs)if(await hub.blobs.size(b.sha256)!==b.size)invalid(`Binary ${b.sha256} of the bundle is not on this hub after the import.`);
   try{
     await hub.ghidra.call('adopt',{repository:p.repository});
     const problems=comparePrograms(bundle.programs,await live(hub,p));
@@ -113,8 +129,9 @@ export async function importProject(hub:Hub,body:Record<string,unknown>){
 export async function setState(hub:Hub,body:Record<string,unknown>){
   const p=projectRef(hub,body.project),action=text(body.action,'action');
   if(action==='tombstone'){
-    const to=text(body.movedTo,'movedTo');
+    const to=remoteAddress(text(body.movedTo,'movedTo'));
     if(p.state==='active')invalid(`Project ${p.name} is not frozen; export it before marking it moved.`);
+    if(p.state!=='moved'||p.movedTo!==to)await verifyDestination(p,to);
     hub.store.setProjectState(p.id,'moved',to);
   }else if(action==='thaw'){
     if(p.state==='moved')throw movedError(p,p.movedTo!);
@@ -123,13 +140,23 @@ export async function setState(hub:Hub,body:Record<string,unknown>){
   return {project:p.name,projectId:p.id,...hub.store.projectState(p.id)};
 }
 
-/** Deletes the repository and target registrations of a moved project; its tombstone stays. */
+/** The hub at `to` must list the project id before the source names it as the new home. */
+async function verifyDestination(p:HubProject,to:string){
+  let projects:unknown;
+  try{const response=await fetch('http://'+to+'/projects',{signal:AbortSignal.timeout(15_000)});if(!response.ok)throw new Error('HTTP '+response.status);projects=await response.json();}
+  catch(error){invalid(`The destination hub ${to} cannot be reached: ${(error as Error).message}`);}
+  if(!Array.isArray(projects)||!projects.some(x=>(x as {id?:unknown})?.id===p.id))invalid(`The hub at ${to} has no project ${p.id}; import the bundle there first.`);
+}
+
+/** Deletes the repository, target registrations and extension data of a moved project; its tombstone stays. */
 export async function purgeProject(hub:Hub,body:Record<string,unknown>){
   const p=projectRef(hub,body.project);
   if(p.state!=='moved')invalid(`Project ${p.name} has not moved; only the source data of a moved project is deleted.`);
   const directory=repositoryOf(hub,p),present=await exists(directory);
   if(present){await hub.ghidra.call('drop',{repository:p.repository,delete:true});await rm(directory,{recursive:true,force:true});}
   const targets=hub.store.targets(p.id).length;hub.store.removeTargets(p.id);
+  // Extension data (ledger rows) goes too, so hub gc can remove the blobs only it referenced.
+  for(const e of hub.extensions)if(e.purgeProject)await e.purgeProject(p.id);
   return {project:p.name,projectId:p.id,repositoryDeleted:present,targetsRemoved:targets,movedTo:p.movedTo};
 }
 
@@ -186,12 +213,12 @@ export async function collectGarbage(hub:Hub,body:Record<string,unknown>,now=Dat
     }
   }
   // Targets and extension data (e.g. Work ledger attachments) reference blobs.
-  const referenced=hub.store.referencedBlobs();
-  for(const e of hub.extensions)if(e.referencedBlobs)for(const sha256 of await e.referencedBlobs())referenced.add(sha256);
-  const blobs=(await hub.blobs.list()).filter(b=>!referenced.has(b.sha256)&&now-b.modified>=BLOB_GRACE_MS);
+  const unreferenced=async()=>{const referenced=await referencedBlobs(hub);return (await hub.blobs.list()).filter(b=>!referenced.has(b.sha256)&&now-b.modified>=BLOB_GRACE_MS);};
+  let blobs=await unreferenced();
   if(!dryRun){
     for(const c of calls)await hub.ghidra.call(c.op,{repository:c.repository,path:c.path,...(c.version===undefined?{}:{version:c.version})});
-    for(const b of blobs)await hub.blobs.remove(b.sha256);
+    // References are read again right before the removal, which no target registration or extension write interleaves.
+    blobs=await hub.blobReferences(async()=>{const gone=await unreferenced();for(const b of gone)await hub.blobs.remove(b.sha256);return gone;});
   }
   return {dryRun,items,versions,blobs:blobs.map(b=>({sha256:b.sha256,size:b.size})),skipped};
 }

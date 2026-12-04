@@ -1,7 +1,7 @@
 // Offline checks of moving projects between hubs, tombstones, checkouts and GC (#161, docs/HUB.md).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {cp,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
+import {cp,mkdtemp,readFile,readdir,rm,stat,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {hubPaths} from '../src/core/layout.js';
@@ -11,7 +11,7 @@ import {HttpHubClient} from '../src/hub/client.js';
 import {collectGarbage} from '../src/hub/admin.js';
 import {readBundle} from '../src/hub/bundle.js';
 import {hashTree,mangle,repositoryDirectory,scanRepository} from '../src/hub/repository.js';
-import {copyDataRoot} from '../src/hub/storage.js';
+import {copyDataRoot,removeDataRoot} from '../src/hub/storage.js';
 import {acquireHubLock} from '../src/hub/lock.js';
 import {DiskGhidra,writeItem} from './hub-fake-ghidra.js';
 import {fakeFile} from './hub-fakes.js';
@@ -159,7 +159,8 @@ test('storage copy verifies every file and refuses a running hub',async()=>{
 
 test('extensions export and import their project data; their writes follow the freeze and the tombstone',async()=>{
   const root=await mkdtemp(join(tmpdir(),'insight-hub-ext-')),imported:string[]=[];
-  const factory=():HubExtension=>({prefix:'probe',handle:async r=>({method:r.method,parts:r.parts,...(r.method==='POST'?await r.body():{})}),
+  let closed=0;
+  const factory=():HubExtension=>({prefix:'probe',close:()=>{closed++;},handle:async r=>({method:r.method,parts:r.parts,...(r.method==='POST'?await r.body():{})}),
     exportProject:async(id,directory)=>writeFile(join(directory,'data.json'),JSON.stringify({id,fencing:7})),
     importProject:async(id,directory)=>{imported.push(id+' '+await readFile(join(directory,'data.json'),'utf8'));}});
   hubExtensionFactories.push(factory);
@@ -177,6 +178,68 @@ test('extensions export and import their project data; their writes follow the f
     assert.deepEqual(imported,[project.id+' '+JSON.stringify({id:project.id,fencing:7})]);
     await a.client.admin('state',{project:'ext',action:'tombstone',movedTo:'127.0.0.1:24108'});
     assert.equal((await fetch(url)).status,410);
+    await a.hub.shutdown();assert.equal(closed,1,'shutdown closes the extensions');
   }finally{hubExtensionFactories.splice(hubExtensionFactories.indexOf(factory),1);for(const h of [a,b])await h.hub.shutdown();await rm(root,{recursive:true,force:true});}
 });
 
+
+test('a move carries Work ledger attachments; frozen ledger reads work; the tombstone needs the destination; purge and GC clean the source',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'insight-hub-ledger-move-'));
+  const a=await startHub(root,'a',24111),b=await startHub(root,'b',24112),c=await startHub(root,'c',24113);
+  try{
+    const project=await a.client.project('work');
+    const file=await fakeFile(join(root,'in'),'game.exe','MZ ledger game'),note=await fakeFile(join(root,'in'),'note.md','reviewed by a person');
+    await a.client.putBlob(file.sha256,file.path);await a.client.registerTarget(project.id,{sha256:file.sha256,name:'game.exe',size:file.size});
+    await a.client.putBlob(note.sha256,note.path);
+    // A ledger row whose attachment is a hub blob referenced only by the ledger.
+    a.hub.store.db.prepare('INSERT INTO ledger_projects(scope,id,data) VALUES(?,?,?)').run(project.id,'p1',JSON.stringify({review:{note:{id:'input:'+note.sha256,sha256:note.sha256,size:note.size,name:'note.md'}}}));
+    const ledger=(hub:number,operation:string,body:object={})=>fetch(`http://127.0.0.1:${hub}/ledger/${project.id}/${operation}`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+
+    const output=join(root,'bundle');await a.client.admin('export',{project:'work',output});
+    assert.ok((await readBundle(output)).blobs.some(x=>x.sha256===note.sha256),'the attachment is in the bundle');
+    assert.equal(await readFile(join(output,'blobs',note.sha256),'utf8'),'reviewed by a person');
+    // Frozen: ledger reads (POST) still answer, ledger writes are refused.
+    const read=await ledger(24111,'ledger-digest');assert.equal(read.status,200);assert.equal(((await read.json()) as {value:{empty:boolean}}).value.empty,false);
+    const write=await ledger(24111,'create',{project:'p2',target:'t_x',name:'x'});
+    assert.equal(write.status,409);assert.equal(((await write.json()) as {error:{code:string}}).error.code,'hub.frozen');
+
+    // The hub checks the destination itself: one without the project is refused, and nothing changes.
+    const refused=await failure(a.client.admin('state',{project:'work',action:'tombstone',movedTo:'127.0.0.1:24113'}));
+    assert.equal(refused.code,'hub.invalid');assert.match(refused.message,/has no project/);
+    assert.match((await failure(a.client.admin('state',{project:'work',action:'tombstone',movedTo:'127.0.0.1:24199'}))).message,/cannot be reached/);
+    assert.equal((await a.client.project('work')).id,project.id,'still frozen, not moved');
+    void c;
+
+    await b.client.admin('import',{input:output});
+    const copy=join(root,'note-copy.md');await b.client.getBlob(note.sha256,copy);
+    assert.equal(await readFile(copy,'utf8'),'reviewed by a person','the attachment reads on the destination');
+    assert.equal(b.hub.store.db.prepare('SELECT COUNT(*) AS n FROM ledger_projects WHERE scope=?').get(project.id)!.n,1);
+    assert.equal((await ledger(24112,'ledger-digest')).status,200);
+
+    await a.client.admin('state',{project:'work',action:'tombstone',movedTo:'127.0.0.1:24112'});
+    await a.client.admin('purge',{project:'work'});
+    assert.equal(a.hub.store.db.prepare('SELECT COUNT(*) AS n FROM ledger_projects WHERE scope=?').get(project.id)!.n,0,'purge removes the ledger rows');
+    const gc=await collectGarbage(a.hub,{},Date.now()+HOURS);
+    assert.deepEqual(gc.blobs.map(x=>x.sha256).sort(),[file.sha256,note.sha256].sort());
+    assert.equal(await a.client.hasBlob(note.sha256),false);assert.equal(await b.client.hasBlob(note.sha256),true);
+  }finally{for(const h of [a,b,c])await h.hub.shutdown();await rm(root,{recursive:true,force:true});}
+});
+
+test('storage move: no hub starts on the source while it is copied and switched; a hub started there later keeps it',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'insight-hub-storage-lock-'));
+  try{
+    const h=await startHub(root,'old',24114);await h.client.project('kept');await h.hub.shutdown();
+    const tryStart=()=>Hub.start({dataRoot:h.dataRoot,listen:'127.0.0.1',port:24115,log:()=>{},autostartRegistered:async()=>false});
+    let during:{code?:string;message:string}|undefined;
+    await copyDataRoot(h.dataRoot,join(root,'new'),async()=>{during=await failure(tryStart());});
+    assert.match(during!.message,/Another hub/,'the source lock is held until the switch is done');
+    // A hub that started on the old root after the switch keeps it from being deleted.
+    const late=await tryStart();
+    try{
+      assert.deepEqual(await removeDataRoot(h.dataRoot),{deleted:false,reason:`A hub runs on ${h.dataRoot}; it was not deleted.`});
+      assert.ok((await readdir(h.dataRoot)).includes('hub.db'));
+    }finally{await late.shutdown();}
+    assert.deepEqual(await removeDataRoot(h.dataRoot),{deleted:true});
+    await assert.rejects(stat(h.dataRoot));
+  }finally{await rm(root,{recursive:true,force:true});}
+});
