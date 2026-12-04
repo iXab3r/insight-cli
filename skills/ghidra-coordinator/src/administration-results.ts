@@ -8,6 +8,9 @@ export function administrationResult(operation:string,p:Record<string,unknown>,r
   if(['status','connect','disconnect','stop'].includes(operation)) {
     if(typeof value.connected!=='boolean'||!['local','external'].includes(String(value.mode)))fail('partial','Server status is incomplete.');
     if(value.connected&&typeof value.repository!=='string')fail('partial','Connected server omitted its repository.');
+  }else if(operation==='recover_credentials'){
+    if(!['plan','recovered'].includes(String(value.state))||typeof value.instance!=='string'||typeof value.repository!=='string')fail('partial','Credential recovery result is incomplete.');
+    if(p.instance!==undefined&&value.instance!==p.instance)fail('binding','Credential recovery selected another server instance.');
   }else if(operation==='repositories'){const values=names(value.repositories);integer(value.count);if(value.count!==values.length)fail('partial','Repository count is inconsistent.');}
   else if(operation==='create_repository'){if(value.state!=='created'||value.repository!==p.repository)fail('partial','Created repository identity changed.');}
   else if(operation==='users'){const users=array(value.users);integer(value.count);if(users.length!==value.count||users.some(user=>typeof user.name!=='string'))fail('partial','Server user count is inconsistent.');}

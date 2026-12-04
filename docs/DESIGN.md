@@ -227,6 +227,11 @@ The complete workspace/materials/temp/runtime trees move, including native/conte
 server repositories, snapshots, unknown-operation journals, temporary verification/execution
 state and runtime installations/caches. Factory control metadata, application logs and platform
 secrets stay outside analysis storage. Missing configured storage fails without fallback.
+Migration records which owned-server secret names (never values) resolve at reservation; after
+the profile switch each must still resolve through the moved `server/local.json`, otherwise the
+transaction rolls back before commit. Cleanup of the retained source is refused while one of them
+is unresolved. `ghidra status`, `ghidra doctor` and `server status` report unresolved owned-server
+secrets before first use.
 [Storage](../skills/ghidra-coordinator/references/storage.md) defines scope and filesystem limits.
 
 A quiescent profile freezes ordinary commands before copying. Hash verification, source-stability
@@ -523,6 +528,14 @@ waits too long or is cancelled was never sent: it runs as a one-shot helper or e
 A request that leaves the JVM in doubt (an `Error`, a failed cleanup) ends that service. Idle
 services stop before exclusive maintenance, storage migration and profile changes; a busy one
 refuses them. Three consecutive start failures leave one-shot helpers in charge for five minutes.
+
+Lost owned-server credentials (`coordinator.credentials`) are restored only by the Destructive
+`server recover-credentials` command on a stopped owned server with confirmed instance: under the
+server lock it resets the existing reader/publisher password hashes (the `svrAdmin -reset`
+equivalent), re-issues the owned certificate/keystore, rotates the identity token and stores four
+new secrets. It creates or removes no user, repository or permission and touches no repository data,
+checkout or research. The Ghidra user file and previous certificate are retained beside a
+secret-free journal; any failure restores them and the previous secret-store contents.
 
 ### Parking workers for native Update and check-in
 

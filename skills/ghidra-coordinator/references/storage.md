@@ -126,6 +126,10 @@ insight-cli permissions grant Destructive
 insight-cli storage cleanup --json
 ```
 
+Migration also records which owned-server secrets resolve before copying (`migrate --dry-run`
+shows `serverCredentials`). After the profile switch each recorded secret must still resolve, or
+the migration rolls back with `storage.credentials`. Cleanup refuses while one is unresolved.
+
 Cleanup verifies retained bytes, records irreversible intent, then deletes only that owned
 backup. Interrupted cleanup continues through `storage resume`; rollback is already disabled.
 Compatibility links, receipts and manifests remain. Clean or roll back the current migration

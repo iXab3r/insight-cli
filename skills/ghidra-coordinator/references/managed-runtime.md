@@ -79,6 +79,32 @@ operations until `connect`/`start`. `server connect/disconnect` retain their con
 An external server remains configured through profile server/repository/account fields and Factory
 secrets; `server stop` cannot stop that external service.
 
+### Lost owned server credentials
+
+`server/local.json` names four profile secrets: reader and publisher passwords, keystore password and
+identity token. `ghidra status`, `ghidra doctor` and `server status` report
+`credentials.state`: `resolved`, `missing` (with the receipt fields that do not resolve), `seeded`,
+`not_started`, `unreadable` or `unavailable`. `missing` means the server cannot start or be verified
+(`coordinator.credentials`); `doctor` then fails even when the runtime itself passes.
+
+First try to restore the original secret store. If the values are gone, recover access without
+touching the repository:
+
+```sh
+insight-cli --profile P ghidra server recover-credentials --dry-run --json
+insight-cli --profile P permissions grant Destructive
+insight-cli --profile P ghidra server recover-credentials --instance server_<id> --json
+insight-cli --profile P ghidra server start --json
+```
+
+Recovery requires a stopped server and no live contexts. Under the server lock it resets the
+existing `reader`/`publisher` password hashes (the `svrAdmin -reset` equivalent with new random
+passwords), re-issues `owned-cert.p12`, rotates the identity token and stores the four new secrets.
+Users, permissions, repository data, checkouts, research and audit stay as they are. The previous
+`data/users` file and certificate are kept in `server/recoveries/<id>/` with a journal that holds no
+secret values; a failure restores them and the previous secret-store contents. External server
+credentials are never reset here; store them with `auth login`.
+
 Code/cache/installation receipts live under configured [analysis storage](storage.md) `runtime/`; research remains under
 `workspace/`, and saved files under `materials/`. One selected immutable installation serves many
 isolated JVM contexts; each has its own projects, home, settings, cache/temp and authenticated

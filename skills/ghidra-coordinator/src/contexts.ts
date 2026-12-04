@@ -137,6 +137,12 @@ export class GhidraContexts {
       if(this.c.profile.values.server)fail('authorization','External server lifecycle is owned by its operator. Use server disconnect.');
       const processes=await runtimeProcesses(dirname(this.workspace.directory),this.c.appArguments?.AppDataDirectory);if(processes.some(p=>p.kind!=='server'))fail('busy','Close active Ghidra contexts before stopping their server.');
     }
+    if(operation==='recover_credentials'&&parameters.dry_run!==true){
+      const processes=await runtimeProcesses(dirname(this.workspace.directory),this.c.appArguments?.AppDataDirectory);
+      if(processes.length)fail('busy','Close Ghidra contexts and stop the owned server before recovering its credentials.');
+      // Warm role services would keep authenticating with the previous passwords.
+      if(!await this.server().stopIdleServices())fail('busy','A native service is still running a request; retry once it finishes.');
+    }
     return this.server().administration(operation,parameters);
   }
   async sdkFile(operation:string,parameters:Record<string,unknown>){return this.server().sdkFile(operation,parameters);}

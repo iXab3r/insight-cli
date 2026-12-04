@@ -6,7 +6,7 @@ import {runTool} from './tool-runtime/run.js';
 import type { CommandContext } from '@eyeauras/cli-factory';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import {type ChildProcess } from 'node:child_process';
-import { readFile, mkdir, open, rename, readdir, stat, chmod, realpath, rm } from 'node:fs/promises';
+import { readFile, mkdir, open, rename, readdir, stat, chmod, realpath, rm, copyFile, constants as fsConstants } from 'node:fs/promises';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -15,6 +15,7 @@ import { nativeHelpers,nativeJvmDirectories,nativeExtensionArguments, type Nativ
 import {parseDomainJson} from './json.js';
 import {timed} from './internal-timing.js';
 import {NativeServices,type ServiceRole} from './native-service.js';
+import {ownedServerCredentials,credentialSummary,ownedServerSecretFields,type OwnedServerSecretField} from './server-credentials.js';
 
 export interface ServerBinding {
   mode: 'local' | 'external'; origin: string; repository: string;
@@ -236,6 +237,7 @@ export class GhidraServer {
         return {connected:false,mode:this.c.profile.values.server?'external':'local',state:'disconnected'};}
       catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
     }
+    if(operation==='recover_credentials')return this.recoverCredentials(parameters);
     if(operation==='connect'){await mkdir(this.root(),{recursive:true,mode:0o700});await durable(connection,{enabled:true});}
     if(operation==='stop'){await this.stop();return {connected:false,mode:this.c.profile.values.server?'external':'local',state:'stopped'};}
     if(operation==='disconnect') {
@@ -245,7 +247,7 @@ export class GhidraServer {
     if(operation==='status'&&!this.c.profile.values.server) {
       let local:LocalServer;try{local=JSON.parse(await readFile(join(this.root(),'local.json'),'utf8'));}
       catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return {connected:false,mode:'local',state:'not_started'};throw error;}
-      if(!local.pid||!live(local.pid))return {connected:false,mode:'local',repository:local.repository};
+      if(!local.pid||!live(local.pid))return {connected:false,mode:'local',repository:local.repository,credentials:credentialSummary(await ownedServerCredentials(this.directory,this.c.secrets))};
       await this.identity(local);await this.authority(local);return {connected:true,mode:'local',repository:local.repository};
     }
     const binding=await this.ensure();
@@ -358,7 +360,8 @@ export class GhidraServer {
     for (const key of [local.readerSecret,local.publisherSecret,local.keySecret,local.tokenSecret]) {
       if (!key.startsWith(local.instance + '-')) fail('binding','Owned local server secret reference is inconsistent.');
       if (!await this.c.secrets.get(key)) {
-        if (local.phase !== 'seeded') fail('credentials','Owned local server credentials are missing; retain its storage and restore its credential store.');
+        if (local.phase !== 'seeded') throw new CliError('Owned local server credentials are missing; retain its storage and restore its credential store, or reset them with ghidra server recover-credentials.',
+          {code:'coordinator.credentials',next:[['ghidra','server','recover-credentials','--dry-run']]});
         await this.c.secrets.set(key,randomBytes(32).toString('hex'));
       }
     }
@@ -408,6 +411,87 @@ export class GhidraServer {
       for(let i=0;i<100 && child.exitCode===null && child.signalCode===null;i++) await delay(50);
       throw error;
     }
+  }
+  /**
+   * Restore access to a stopped owned server whose referenced secrets are lost: reset the reader/publisher passwords
+   * (svrAdmin -reset equivalent under the server lock), re-issue the owned certificate/keystore, rotate the identity
+   * token and store all four new secrets. The repository, its users and permissions, checkouts and research data stay
+   * untouched. The Ghidra user file and the previous certificate are retained beside a secret-free journal, and any
+   * failure restores them and the previous secret-store contents.
+   */
+  async recoverCredentials(parameters:Record<string,unknown>):Promise<Record<string,unknown>>{
+    if(this.c.profile.values.server)fail('authorization','External server credentials belong to its operator; store them with auth login.');
+    const root=this.root(),saved=join(root,'local.json'),data=join(root,'data'),keystore=join(root,'owned-cert.p12');
+    let local:LocalServer;
+    try{local=JSON.parse(await readFile(saved,'utf8')) as LocalServer;}
+    catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')fail('missing','This profile has no owned local server to recover.');throw error;}
+    if(local.mode!=='local'||!/^server_[a-f0-9-]{36}$/.test(local.instance)||local.origin!==`ghidra://127.0.0.1:${local.port}`||local.identityPort!==local.port+3||
+      !local.repository.startsWith('insight_')||local.readerUser!=='reader'||local.publisherUser!=='publisher'||
+      ownedServerSecretFields.some(field=>typeof local[field]!=='string'||!local[field].startsWith(local.instance+'-')))
+      fail('binding','Owned local server receipt is inconsistent; recovery was refused.');
+    if(local.phase==='seeded')fail('state','The owned server was never initialized; its next start creates fresh credentials.');
+    const report=await ownedServerCredentials(this.directory,this.c.secrets);
+    if(report.state==='unavailable')fail('secrets','The profile credential store cannot be read; nothing was changed.');
+    // A dry run only observes; a recovery first retires a receipt whose PID provably belongs to another process.
+    const running=Boolean(local.pid&&live(local.pid)&&(parameters.dry_run===true||!await retireReusedServer(this.directory,this.c.appArguments.AppDataDirectory,local)));
+    const plan={instance:local.instance,repository:local.repository,missing:report.missing??[],resolved:report.resolved??[],serverRunning:running,
+      actions:['reset reader and publisher passwords','re-issue owned certificate and keystore','rotate identity token','store four new secrets'],
+      untouched:['repository data','users and permissions','checkouts','research workspace and audit']};
+    if(parameters.dry_run===true)return {state:'plan',...plan,...(plan.missing.length?{next:['ghidra','server','recover-credentials','--instance',local.instance]}:{})};
+    if(parameters.instance!==local.instance)fail('confirmation','Confirm the exact server instance with --instance; inspect it with --dry-run first.');
+    if(!plan.missing.length)fail('state','Every owned server credential resolves; nothing needs recovery.');
+    if(running)fail('busy','The owned server process is still alive. Stop it before recovering credentials.');
+    const users=join(data,'users');
+    try{if(!(await stat(users)).isFile())fail('binding','Owned server user file is not a regular file; recovery was refused.');}
+    catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')fail('binding','Owned server has no user file; recovery was refused.');throw error;}
+    const id=randomUUID(),journalRoot=join(root,'recoveries',id);await mkdir(journalRoot,{recursive:true,mode:0o700});
+    const journal=join(journalRoot,'recovery.json'),started=new Date().toISOString();
+    const record=(state:string,extra:Record<string,unknown>={})=>durable(journal,{schema:1,id,instance:local.instance,repository:local.repository,state,startedAt:started,at:new Date().toISOString(),missing:plan.missing,...extra});
+    await record('started');
+    // Retained before any change; the restore path copies it back over a partially reset user file.
+    const usersBefore=join(journalRoot,'users.before');await copyFile(users,usersBefore,fsConstants.COPYFILE_EXCL);
+    const names:Record<OwnedServerSecretField,string>={readerSecret:local.readerSecret,publisherSecret:local.publisherSecret,keySecret:local.keySecret,tokenSecret:local.tokenSecret};
+    const previous=new Map<string,string|undefined>();for(const name of Object.values(names))previous.set(name,await this.c.secrets.get(name));
+    const fresh:Record<OwnedServerSecretField,string>={readerSecret:randomBytes(32).toString('hex'),publisherSecret:randomBytes(32).toString('hex'),
+      keySecret:randomBytes(32).toString('hex'),tokenSecret:randomBytes(32).toString('hex')};
+    const staged=join(root,'owned-cert.p12.recover-'+id),certificateBefore=join(journalRoot,'owned-cert.p12.before');
+    let usersReset=false,secretsWritten=false,certificateMoved=false;
+    try{
+      await this.run('certificate','InsightKeytool',[staged],{INSIGHT_KEYSTORE_PASSWORD:fresh.keySecret});await chmod(staged,0o600);
+      // A running server holds the lock: the helper refuses before reading or changing the user file.
+      usersReset=true;
+      const reset=await this.run('recover-credentials','ghidra.server.InsightServerRecover',[data,local.repository,local.publisherUser,local.readerUser],
+        {INSIGHT_PUBLISHER_PASSWORD:fresh.publisherSecret,INSIGHT_READER_PASSWORD:fresh.readerSecret},undefined,[0,3]);
+      if(reset.state==='busy'){usersReset=false;fail('busy','The owned server is running; it holds its lock. Stop it before recovering credentials.');}
+      if(reset.state!=='reset'||reset.repository!==local.repository)fail('authorization','Owned server password reset did not establish its permission boundary.');
+      await record('users_reset');
+      secretsWritten=true;
+      for(const field of ownedServerSecretFields){
+        await this.c.secrets.set(names[field],fresh[field]);
+        if(await this.c.secrets.get(names[field])!==fresh[field])fail('secrets','A recovered credential did not read back from the profile store.');
+      }
+      await record('secrets_written');
+      try{await rename(keystore,certificateBefore);certificateMoved=true;}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
+      await rename(staged,keystore);
+      delete local.pid;delete local.toolProcessId;local.phase='stopped';await durable(saved,local);await forgetAuthority(this.directory);
+      const verified=await ownedServerCredentials(this.directory,this.c.secrets);
+      if(verified.state!=='resolved')fail('secrets','Recovered credentials do not resolve from the profile store.');
+      await record('completed',{retained:{users:'users.before',...(certificateMoved?{certificate:'owned-cert.p12.before'}:{})}});
+    }catch(error){
+      const restore:string[]=[];
+      if(certificateMoved){try{await rm(keystore,{force:true});await rename(certificateBefore,keystore);}catch{restore.push('certificate');}}
+      await rm(staged,{force:true}).catch(()=>{restore.push('staged certificate');});
+      if(usersReset){try{await copyFile(usersBefore,users);}catch{restore.push('users');}}
+      if(secretsWritten)for(const [name,value] of previous){
+        try{if(value===undefined)await this.c.secrets.delete(name);else await this.c.secrets.set(name,value);}catch{restore.push('secret');}
+      }
+      await record(restore.length?'restore_incomplete':'rolled_back',{failure:error instanceof CliError?error.code:'error',...(restore.length?{unrestored:restore}:{})}).catch(()=>{});
+      if(restore.length)throw new CliError('Credential recovery failed and could not restore everything; the retained user file and certificate are kept beside its journal.',
+        {code:'coordinator.recovery',cause:error,result:{journal:journalRoot,unrestored:restore}});
+      throw error;
+    }
+    return {state:'recovered',instance:local.instance,repository:local.repository,reset:[local.readerUser,local.publisherUser],certificate:'reissued',identityToken:'rotated',
+      secrets:ownedServerSecretFields.length,missingBefore:plan.missing,journal:journalRoot,untouched:plan.untouched,next:['ghidra','server','start']};
   }
   private identity(local:LocalServer){return serverIdentity(local,this.c);}
   async stop(){await stopLocalServer(this.directory,this.c);this.state.child=undefined;this.state.initializing=undefined;await forgetAuthority(this.directory);}

@@ -20,7 +20,9 @@ its reader/publisher passwords, keystore password and identity token; logging in
 role cannot replace them. Retained worker bindings likewise need their original referenced secrets
 until normal verified cleanup completes. Do not delete server data, regenerate credentials for an
 initialized repository, or discard journals to bypass a missing-secret error. This upgrade does
-not provide a Credential Manager import command.
+not provide a Credential Manager import command. When the original values cannot be found, reset
+them with `ghidra server recover-credentials` (see [managed runtime](managed-runtime.md#lost-owned-server-credentials)),
+which keeps the repository and research.
 
 ## Runtime setup
 

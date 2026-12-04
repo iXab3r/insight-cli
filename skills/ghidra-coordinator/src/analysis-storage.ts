@@ -7,6 +7,7 @@ import {atomicWrite,readJson,toolProfileBusy} from './tool-runtime/store.js';
 import {listProcesses} from './tool-runtime/supervisor.js';
 import {runtimeProcesses} from './runtime-manager.js';
 import {digest} from './model.js';
+import {ownedServerCredentials,credentialSummary} from './server-credentials.js';
 import {analysisTrees,inheritedStorage,legacyAnalysis,storageDefault,validateStorageDefault,checkStorageDefaultBase,writeStorageDefault,type StorageDefault} from './analysis-default.js';
 export {analysisTrees} from './analysis-default.js';
 
@@ -39,6 +40,8 @@ interface Journal {
   rollbackUnactivated?:boolean;
   automatic?:boolean;defaultBinding?:StorageDefault;defaultBaseIdentity?:string;makeDefault?:boolean;defaultPreviousRevision?:string|null;defaultApplied?:boolean;defaultSuperseded?:boolean;
   targetIdentity?:string;backupIdentity?:string;backupParentIdentity?:string;
+  /** Owned-server secret names (never values) that resolved at reservation; each must still resolve before commit and cleanup. */
+  secretNames?:string[];
 }
 function stamp(st:import('node:fs').BigIntStats){return [st.dev,st.ino,st.mode,st.size,st.mtimeNs,st.ctimeNs].join(':');}
 async function hash(path:string,signal?:AbortSignal){
@@ -97,6 +100,7 @@ export class AnalysisStorage {
       j.automatic&&(!j.defaultBinding||j.makeDefault||j.files!==0||j.bytes!==0||loadEntries&&j.entries.length!==0)||
       !Array.isArray(j.trees)||j.trees.some(t=>!analysisTrees.includes(t))||!Array.isArray(j.entries)||
       j.entries.some(e=>!j.trees.some(t=>e.path===t||e.path.startsWith(t+'/'))||e.path.split('/').some(p=>p==='..'||p==='.'||p===''))||
+      j.secretNames!==undefined&&(!Array.isArray(j.secretNames)||j.secretNames.some(n=>typeof n!=='string'||!/^server_[a-f0-9-]{36}-[A-Za-z]+$/.test(n)))||
       !/^[a-f0-9]{64}$/.test(j.manifest)||loadEntries&&j.manifest!==digest(content(j.entries)))fail('journal','Migration journal failed its profile/path/integrity binding; preserve it.');
     return j;
   }
@@ -197,13 +201,16 @@ export class AnalysisStorage {
     await this.validate(c,true);if(automatic)validateStorageDefault(c,automatic);const plan=await this.preflight(c,directory);
     if(automatic){validateStorageDefault(c,automatic);if(plan.destination!==join(automatic.base,c.appArguments.AppName,c.profile.name))fail('binding','Automatic initialization changed its destination.');}
     if(!profileOnly)await this.defaultBase(c,directory);
-    if(dryRun)return {state:'preflight',setsInstallationDefault:!profileOnly,...plan};
+    const credentials=await ownedServerCredentials(join(plan.source,'workspace'),c.secrets,Boolean(c.profile.values.server));
+    if(credentials.state==='unavailable')fail('credentials','The profile credential store cannot be read, so the owned server secrets cannot be verified after the move; no migration was started.');
+    if(dryRun)return {state:'preflight',setsInstallationDefault:!profileOnly,...plan,serverCredentials:credentialSummary(credentials)};
     if(emptyOnly&&plan.entries)fail('data','This profile already has analysis data. Use storage migrate --directory to preserve it.');
     const entries=await inventory(plan.source,analysisTrees,true,c.signal),id=randomUUID();
     if(emptyOnly&&entries.length)fail('data','Analysis appeared during empty-profile initialization; no migration was started.');
     const binding=await this.binding(c);
     const j:Journal={schema:1,id,profile:c.profile.name,binding,source:plan.source,destination:plan.destination,
       sourceIdentity:await directoryIdentity(plan.source),destinationAnchor:plan.destinationAnchor,destinationIdentity:plan.destinationIdentity,
+      ...(credentials.resolvedNames?.length?{secretNames:credentials.resolvedNames}:{}),
       previous:typeof c.profile.values.analysisDirectory==='string'?c.profile.values.analysisDirectory:null,automatic:Boolean(automatic),defaultBinding:automatic,makeDefault:!profileOnly,defaultPreviousRevision:storageDefault(c)?.revision??null,state:'copying',entries,trees:[...analysisTrees],manifest:digest(content(entries)),createdAt:new Date().toISOString(),bytes:entries.reduce((n,e)=>n+e.size,0),files:entries.filter(e=>e.kind==='file').length};
     // Reserve durably before any destination or source changes. All ordinary commands now freeze.
     await this.save(c,j);await this.checkpoint?.('reserved');return this.continue(c,j);
@@ -322,6 +329,13 @@ export class AnalysisStorage {
       await this.store(c).set(c.profile.name,{analysisDirectory:j.destination});
       await sync(join(c.appArguments.RoamingAppDataDirectory,'profiles.json'));await sync(c.appArguments.RoamingAppDataDirectory,true);
       await this.checkpoint?.('profile-switched');
+      // Every secret the moved server receipt references must still resolve through the switched profile.
+      const lost=await this.lostSecrets(c,j);
+      if(lost.length){
+        j.state='rolling_back';await this.save(c,j);await this.restore(c,j);
+        throw new CliError('Owned server credentials did not resolve after the move; the migration was rolled back and the source restored.',
+          {code:'storage.credentials',result:{id:j.id,state:'rolled_back',unresolved:lost.length},next:[['storage','show']]});
+      }
       j.state='committed';await this.save(c,j);
       await atomicWrite(join(this.control(c),'progress.json'),{completed:j.entries.length,total:j.entries.length,phase:'committed'});
     }
@@ -330,6 +344,13 @@ export class AnalysisStorage {
       j.state='cleaning';await this.save(c,j);return this.finishCleanup(c,j);
     }
     return {state:j.state,id:j.id,directory:j.destination,manifest:j.manifest,sourceRetained:true,defaultBaseDirectory:storageDefault(c)?.base??null,installationDefault:j.makeDefault?(j.defaultSuperseded?'superseded':'configured'):'unchanged',rollback:'storage rollback',cleanup:'storage cleanup'};
+  }
+  /** Secret names recorded at reservation that no longer resolve for the receipt now visible at the destination. */
+  private async lostSecrets(c:CommandContext,j:Journal){
+    if(!j.secretNames?.length)return [];
+    const after=await ownedServerCredentials(join(j.destination,'workspace'),c.secrets,Boolean(c.profile.values.server));
+    if(after.state==='unavailable')fail('credentials','The profile credential store cannot be read; owned server secrets are unverified.');
+    const resolved=new Set(after.resolvedNames??[]);return j.secretNames.filter(name=>!resolved.has(name));
   }
   private async repairBinding(c:CommandContext,j:Journal){
     if(!['committed','cleaned'].includes(j.state))fail('repair','Profile repair requires a completed migration. Resume the pending transaction without --repair-profile.');
@@ -399,6 +420,8 @@ export class AnalysisStorage {
   async cleanup(c:CommandContext){return this.exclusive(c,async()=>{
     const j=await this.journal(c,true);if(!j||!['committed','cleaned'].includes(j.state))fail('retention','Cleanup requires a committed migration.');
     if(j.state==='cleaned')return {state:j.state,id:j.id};await this.validate(c);
+    if((await this.lostSecrets(c,j)).length)throw new CliError('Owned server credentials referenced before the move no longer resolve; the retained source is kept.',
+      {code:'storage.credentials',next:[['ghidra','status']]});
     const root=join(j.source,'.storage-retained',j.id),retained=await inventory(root,j.trees,true,c.signal,false);
     if(digest(content(retained))!==j.manifest)fail('changed','Retained source changed; cleanup refused. Preserve it for inspection.');
     j.state='cleaning';await this.save(c,j);await this.checkpoint?.('cleanup-reserved');return this.finishCleanup(c,j);

@@ -1,7 +1,7 @@
 import {ownedDirectory} from './directory-identity.js';
 import {runTool} from './tool-runtime/run.js';
 import {analysisDirectory} from './analysis-storage.js';
-import {type CommandContext,type CommandDefinition} from '@eyeauras/cli-factory';
+import {CliError,type CommandContext,type CommandDefinition} from '@eyeauras/cli-factory';
 import {readFile,mkdir,rename,rm,realpath,readdir,stat,cp} from 'node:fs/promises';
 import {existsSync,realpathSync} from 'node:fs';
 import {join,dirname,resolve,delimiter,basename} from 'node:path';
@@ -11,6 +11,7 @@ import {runtimeCatalog,type RuntimeArtifact} from './runtime-catalog.js';
 import {cacheArtifact,extractArchive,consumeArchive} from './tool-runtime/archives.js';
 import {nativeInputs,nativeHelpers,nativeJvmDirectories,pinnedMcpJar,type NativeInputs} from './native-inputs.js';
 import {GhidraServer,stopLocalServer} from './server.js';
+import {ownedServerCredentials,credentialSummary} from './server-credentials.js';
 import {fail,text,digest,object} from './model.js';
 import {atomicWrite,installationStage,removeInstallation,withToolLock,assertUnused} from './tool-runtime/store.js';
 import {lifecycleCommands as sharedLifecycle} from './tool-runtime/definition.js';
@@ -88,9 +89,11 @@ export class RuntimeManager {
   return {state:missing.length?'not_ready':'installed',mode:selected?.mode??(home||java?'external':'unconfigured'),recommended:'managed',ghidraVersion:version,java,ghidraHome:home,
    ...(selected?{installation:selected.id,fingerprint:selected.fingerprint}:{}),missing,capabilities:{headless:!missing.length,decompiler:!missing.length,gui:!missing.length,
    debugger:managedGhidraDebugger()?{backend:'managed-lldb',runtime:await ghidraDebuggerInstaller(this.c).status(),requires:'OS debugger authorization',checkedBy:'ghidra doctor'}:process.platform==='darwin'?{backend:'system-lldb',requires:'Apple developer tools and OS debugger authorization',checkedBy:'ghidra doctor'}:{backend:'host-debugger',checkedBy:'ghidra doctor'}},
-   server:{mode:this.c.profile.values.server?'external':'local',state:this.c.profile.values.server?'configured':server?'running':'stopped',...(server?{pid:server.pid}:{})},processes,installations,retainedStages:stages,lastCheck:lastCheck?{...lastCheck,appliesToSelection:lastCheck.fingerprint===selected?.fingerprint&&!selected?.uninstalledAt}:undefined,
+   server:{mode:this.c.profile.values.server?'external':'local',state:this.c.profile.values.server?'configured':server?'running':'stopped',...(server?{pid:server.pid}:{}),credentials:credentialSummary(await this.serverCredentials())},processes,installations,retainedStages:stages,lastCheck:lastCheck?{...lastCheck,appliesToSelection:lastCheck.fingerprint===selected?.fingerprint&&!selected?.uninstalledAt}:undefined,
    storage:{runtime:this.root,research:join(this.directory,'workspace'),materials:join(this.directory,'materials')}};
  }
+ /** The profile's own server secrets, checked without starting or contacting the server. */
+ private serverCredentials(){return ownedServerCredentials(join(analysisDirectory(this.c),'workspace'),this.c.secrets,Boolean(this.c.profile.values.server));}
  async download(offline=false){
   const catalog=runtimeCatalog(),cache=join(this.root,'cache'),items=[];
   for(const artifact of [catalog.ghidra,catalog.java]){const path=await cacheArtifact(artifact,cache,this.c.fetch,this.c.signal,offline);items.push({name:artifact.name,path,sha256:artifact.sha256,license:artifact.license});}
@@ -196,8 +199,13 @@ export class RuntimeManager {
   else if(process.platform==='darwin')try{const checked=await runTool(this.c,{tool:'ghidra',role:'debugger-doctor',executable:'/usr/bin/lldb',arguments:['--no-lldbinit','--batch','-o','script import lldb,sys; print("INSIGHT_LLDB_PYTHON_OK")'],environment:{PATH:'/usr/bin:/bin',HOME:root,TMPDIR:root},timeoutMs:30000,maxOutputBytes:65536});
    debuggerCheck={state:checked.stdout.includes('INSIGHT_LLDB_PYTHON_OK')?'ready':'missing',backend:'system-lldb'};
   }catch{debuggerCheck={state:'missing',backend:'system-lldb',reason:'Apple developer tools or debugger authorization is unavailable'};}
-  const result={state:'verified',fingerprint:inputs.fingerprint,ghidraVersion:inputs.ghidraVersion,checkedAt:new Date().toISOString(),headless:native.headless,decompiler:native.decompiler,server:true,debugger:debuggerCheck,diagnostics:root};
-  await runtimeWrite(join(this.root,'last-check.json'),result);if(debuggerCheck.state==='missing')fail('partial','Static analysis and local server passed; the host debugger is unavailable.',{...result,state:'partial'});return result;
+  const credentials=credentialSummary(await this.serverCredentials());
+  const result={state:'verified',fingerprint:inputs.fingerprint,ghidraVersion:inputs.ghidraVersion,checkedAt:new Date().toISOString(),headless:native.headless,decompiler:native.decompiler,server:true,serverCredentials:credentials,debugger:debuggerCheck,diagnostics:root};
+  await runtimeWrite(join(this.root,'last-check.json'),result);
+  // The runtime probe uses its own disposable server; the profile's owned server must also be startable.
+  if(['missing','unreadable','unavailable'].includes(credentials.state))throw new CliError(`The runtime passed, but this profile's owned server credentials are ${credentials.state}; the server cannot start or be verified.`,
+   {code:'coordinator.credentials',result:{...result,state:'partial'},next:[['ghidra','server','recover-credentials','--dry-run']]});
+  if(debuggerCheck.state==='missing')fail('partial','Static analysis and local server passed; the host debugger is unavailable.',{...result,state:'partial'});return result;
  }
 }
 function runtimeValuesForStatus(selection:RuntimeSelection,values:Record<string,unknown>){return {...values,java:selection.java,ghidraHome:selection.ghidraHome};}

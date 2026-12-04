@@ -77,5 +77,14 @@ export function administrationCommands(service:(context:CommandContext)=>Adminis
     if(leaf.names.length===1)children.push(definition);
     else {const group=children.find(item=>item.name===leaf.names[0]);if(group)(group.children as CommandDefinition[]).push(definition);else children.push(command(leaf.names[0]!,`${leaf.names[0]} administration`,[definition]));}
   }
+  children.push(command('recover-credentials','Reset lost credentials of the stopped owned local server; repository and research data stay untouched',async({options:o},c)=>{
+    if(c.profile.values.server)fail('authorization','External server credentials belong to its operator; store them with auth login.');
+    const dryRun=o.dryRun===true,parameters:Record<string,unknown>={dry_run:dryRun};
+    if(o.instance!==undefined){const instance=text(o.instance,64);if(!/^server_[a-f0-9-]{36}$/.test(instance))fail('invalid','--instance must be the exact owned server instance shown by --dry-run.');parameters.instance=instance;}
+    else if(!dryRun)fail('confirmation','Confirm the exact server instance with --instance; inspect it with --dry-run first.');
+    return dryRun?service(c).read('recover_credentials',parameters):service(c).change('recover_credentials',parameters,o.requestId===undefined?undefined:id(o.requestId,'--request-id'));
+  },{permission:'Destructive',options:[{flags:'--dry-run',description:'Show which credentials are missing and what recovery would change; change nothing'},
+    {flags:'--instance <id>',description:'Exact owned server instance to recover (confirmation)'},
+    {flags:'--request-id <id>',description:'Retrieve this administration outcome after a lost response'}]}));
   return [command('server','Configured server management',children)];
 }

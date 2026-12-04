@@ -28,6 +28,9 @@ external connection. Reconnect preserves repositories. Repository/file/history/c
 require the explicit repository and relevant path. Admin actions require actual server authority
 alongside Factory permissions. Changing ACLs preserves other users and anonymous access.
 Facade reader/publisher authority and canonical publication checkouts remain protected.
+`status` of a stopped owned server also reports whether its referenced secrets resolve.
+`recover-credentials` (Destructive) resets lost credentials of a stopped owned server; see
+[managed runtime](managed-runtime.md#lost-owned-server-credentials).
 
 Unknown server administration outcomes are retained without blind replay. Server/file effects
 are independent of program merge. Use generated help for flags and Factory profile/secret commands
