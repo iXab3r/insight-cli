@@ -1,39 +1,10 @@
 import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,rm,writeFile,readFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join,resolve} from 'node:path';
-import {fork} from 'node:child_process';
-import {once} from 'node:events';
-import {Workspace} from '../src/workspace.js';
-import {WorkStore} from '../src/work/store.js';
 import {dashboardHtml} from '../src/work/dashboard.js';
-import {functionIdentity,integer,type Attachment} from '../src/work/model.js';
+import {integer} from '../src/work/model.js';
+import {passport,storeFixture} from './ledger-fixture.js';
 
-async function fixture(t:TestContext,count=20,shared=false) {
-  const root=await mkdtemp(join(tmpdir(),'insight-work-'));
-  const input=join(root,'fixture.bin');await writeFile(input,'Synthetic offline fixture, not a native reconstruction.');
-  const workspace=new Workspace(join(root,'workspace'),'default');let now=1_700_000_000_000;
-  const store=new WorkStore(workspace,()=>now),target=await workspace.importTarget(input);
-  const attachment:Attachment={...target.input,name:'fixture.bin'};
-  const layoutPath=join(root,'layout.json');await writeFile(layoutPath,JSON.stringify({schema:1,kind:'observation-layout',description:'Synthetic fixture outcome bytes'}));
-  const layout:Attachment={...await workspace.artifacts.capture(layoutPath,'input'),name:'layout.json'};
-  let serial=0;
-  const mutate=<T>(action:()=>T)=>store.mutate('fixture',{serial:++serial},'fixture-'+serial,action);
-  mutate(()=>store.create('demo',target.id,'Synthetic </script><img src=x onerror=alert(1)>'));
-  const manifest={schema:1,kind:'function-definitions',binarySha256:target.binarySha256,reportedTotal:count,
-    functions:Array.from({length:count},(_,i)=>({rva:0x1000+i*16,name:'fixture_'+i,resources:shared?['global:'+target.binarySha256+':2000']:[]}))};
-  mutate(()=>store.importInventory('demo',manifest,attachment));
-  let closed=false;const close=()=>{if(!closed){closed=true;store.close();workspace.close();}};
-  t.after(async()=>{close();const path=resolve(root);
-    assert.ok(path.startsWith(resolve(tmpdir())+requireSeparator())&&path.includes('insight-work-'));await rm(path,{recursive:true,force:true});});
-  return {root,workspace,store,target,attachment,layout,close,mutate,manifest,tick:(ms:number)=>now+=ms,
-    id:(i:number)=>functionIdentity(target.binarySha256,0x1000+i*16)};
-}
-function requireSeparator(){return process.platform==='win32'?'\\':'/';}
-const passport=(unknowns:string[]=[])=>({signature:'fixture(u64) -> u64',abi:'Synthetic ABI',inputs:'64-bit bytes',outputs:'64-bit bytes',
-  memoryEffects:'None in fixture',errors:'None in fixture',threading:'Single fixture thread',nondeterminism:'None in fixture',
-  recheck:'Rerun this offline test; it is not native evidence',unknowns,dependencies:[],observations:['Synthetic fixture'],inferences:[],rejectedIdeas:[]});
+const fixture=(t:TestContext,count=20,shared=false)=>storeFixture(t,{count,shared});
 
 test('bounded plans reserve disjoint functions and explicit resource keys; revision, scope and cancellation gates',async t=>{
   const f=await fixture(t),{store:s,mutate:m}=f;
@@ -116,25 +87,29 @@ test('partial contract remains partial after matching corpora; foreign hash and 
   assert.throws(()=>m(()=>s.compare('demo',f.id(0),f.attachment.sha256,{...a,cases:[{input:'00',outcome:{value:-0}}]},b,[],f.layout)),/lossless/);
 });
 
-test('durable local receipt recovers a lost acknowledgment and rejects changed request intent',async t=>{
-  const f=await fixture(t,1),{store:s}=f;
-  const original=f.workspace.administrationState.bind(f.workspace);let injected=true;
-  f.workspace.administrationState=((...args:Parameters<Workspace['administrationState']>)=>{
-    if(args[1]==='applied'&&injected){injected=false;throw Error('Fixture acknowledgment loss after COMMIT');}return original(...args);
-  });
-  const intent={revision:2};let executions=0;
-  assert.throws(()=>s.mutate('plan',intent,'lost-ack',()=>{executions++;return s.plan('demo',2,1,'reconstruct');}),/acknowledgment/);
-  f.workspace.administrationState=original;
-  const reopened=new WorkStore(f.workspace);try{
-    const recovered=reopened.mutate('plan',intent,'lost-ack',()=>{executions++;throw Error('Must not run');});
-    assert.equal(executions,1);assert.equal((recovered as {task:{functions:string[]}}).task.functions.length,1);
-    assert.throws(()=>reopened.mutate('plan',{revision:999},'lost-ack',()=>null),/different effective input/);
-  }finally{reopened.close();}
-  const directory=f.workspace.directory;f.close();
-  const child=fork(new URL('./fixtures/work-recover.js',import.meta.url),[directory],{stdio:['ignore','ignore','ignore','ipc']});
-  t.after(()=>{if(child.exitCode===null)child.kill();});
-  const [value]=await once(child,'message');assert.equal(value.ok,true,value.message);assert.equal(value.result.task.functions.length,1);
-  if(child.exitCode===null)await once(child,'exit');
+test('repeated changing calls converge on the stored outcome instead of replaying request ids',async t=>{
+  const f=await fixture(t,2),{store:s,mutate:m}=f;
+  const planned=m(()=>s.plan('demo',2,1,'reconstruct')).task;
+  const first=m(()=>s.claim(planned.id,'author',60));
+  assert.deepEqual(m(()=>s.claim(planned.id,'author',60)),first,'claiming the lease you hold returns it');
+  assert.throws(()=>m(()=>s.claim(planned.id,'other',60)),(e:any)=>e.code==='work.alreadyClaimed'&&/held by worker author/.test(e.message));
+  const entries=[{id:f.id(0),source:f.attachment,contract:f.attachment,passport:passport()}];
+  const submitted=m(()=>s.submit(planned.id,'author',first.task.fence,entries));
+  const revision=s.snapshot('demo').project.revision;
+  assert.deepEqual(m(()=>s.submit(planned.id,'author',first.task.fence,entries)),submitted,'an identical package returns the existing one');
+  assert.equal(s.snapshot('demo').project.revision,revision);assert.equal(s.snapshot('demo').functions[0]!.version,2);
+  const other={...f.attachment,sha256:'c'.repeat(64),id:'input:'+'c'.repeat(64)};
+  assert.throws(()=>m(()=>s.submit(planned.id,'author',first.task.fence,[{...entries[0]!,source:other}])),(e:any)=>e.code==='work.staleLease');
+  const next=m(()=>s.next('demo','author',1,'reconstruct',60,undefined,[f.id(1)]));
+  assert.deepEqual(m(()=>s.next('demo','author',1,'reconstruct',60,undefined,[f.id(1)])),next,'the same explicit next returns the held lease');
+  m(()=>s.release(next.task.id,'author',next.task.fence));
+  assert.equal(m(()=>s.release(next.task.id,'author',next.task.fence)).task.status,'queued','a repeated release returns the queued task');
+  const observed=s.snapshot('demo').project.revision,cancelled=m(()=>s.cancel(next.task.id,observed,'fixture'));
+  assert.deepEqual(m(()=>s.cancel(next.task.id,1,'fixture')),{...cancelled,revision:s.snapshot('demo').project.revision});
+  assert.deepEqual(m(()=>s.create('demo',f.target.id,'Synthetic </script><img src=x onerror=alert(1)>')).project.id,'demo');
+  assert.throws(()=>m(()=>s.create('demo',f.target.id,'Renamed')),/already exists/);
+  const before=s.snapshot('demo').project.revision;
+  assert.equal(m(()=>s.importInventory('demo',f.manifest,f.attachment)).added,0);assert.equal(s.snapshot('demo').project.revision,before);
 });
 
 test('comparisons cannot invalidate queued, leased or reclaimed reservations',async t=>{
@@ -183,28 +158,14 @@ test('shared global resource prevents assigning disjoint functions to concurrent
   assert.throws(()=>m(()=>s.plan('demo',3,1,'reconstruct',[f.id(1)])),/reserved/);
 });
 
-test('streamed checkpoint retains history and request inputs without copying binary payloads',async t=>{
-  const f=await fixture(t,2),path=join(f.root,'checkpoint.jsonl');
+test('a project checkpoint lists functions, tasks and events in one consistent read',async t=>{
+  const f=await fixture(t,2);
   f.mutate(()=>f.store.plan('demo',2,1,'reconstruct'));
-  const exported=f.store.export('demo',path),rows=(await readFile(path,'utf8')).trim().split('\n').map(line=>JSON.parse(line));
+  const exported=f.store.export('demo'),rows=exported.records as any[];
   assert.equal(exported.revision,3);assert.equal(rows.at(-1).record,'end');assert.equal(rows.at(-1).complete,true);
+  assert.equal(rows[0].target.sha256,f.target.binarySha256);
   assert.equal(rows.filter(row=>row.record==='function').length,2);
-  assert.equal(rows.filter(row=>row.record==='request').length,3);
-  assert.equal(f.store.request('fixture-3').receipt.task.functions.length,1);
+  assert.equal(rows.filter(row=>row.record==='event').length,3);
+  assert.ok(rows.filter(row=>row.record==='event').every(row=>row.data.client==='tester.HOST'&&!('request' in row.data)));
   assert.equal(f.store.events('demo',0,1).items.length,1);assert.ok(f.store.events('demo',0,1).nextAfter);
-  assert.throws(()=>f.store.export('demo',path),/exist/i);
-});
-
-test('two independent processes race one claim: exactly one current lease survives',{timeout:15000},async t=>{
-  const f=await fixture(t,1),task=f.mutate(()=>f.store.plan('demo',2,1,'reconstruct')).task;
-  const racers=['worker-one','worker-two'].map(worker=>fork(new URL('./fixtures/work-racer.js',import.meta.url),[f.workspace.directory,task.id,worker],{stdio:['ignore','ignore','pipe','ipc']}));
-  const errors:string[]=[];for(const child of racers){child.stderr?.on('data',chunk=>errors.push(String(chunk)));t.after(()=>{if(child.exitCode===null)child.kill();});}
-  await Promise.all(racers.map(child=>once(child,'message')));
-  const results=racers.map(child=>once(child,'message'));
-  racers.forEach(child=>child.send('go'));
-  const values=(await Promise.all(results)).map(([value])=>value as {ok:boolean;code?:string});
-  assert.equal(values.filter(value=>value.ok).length,1,errors.join(''));
-  assert.equal(values.find(value=>!value.ok)?.code,'work.alreadyClaimed');
-  await Promise.all(racers.map(child=>child.exitCode!==null?Promise.resolve():once(child,'exit')));
-  assert.equal(f.store.handoff(task.id).task.fence,1);
 });

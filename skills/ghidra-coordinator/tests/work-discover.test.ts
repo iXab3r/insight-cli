@@ -1,29 +1,11 @@
 import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,rm,writeFile,readFile,readdir} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
+import {readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {createCliFixture} from '@eyeauras/cli-factory/testing';
-import {Workspace} from '../src/workspace.js';
-import {WorkStore} from '../src/work/store.js';
-import {createInsightCli} from '../src/cli.js';
-import {discoverScope,functionIdentity,type Attachment} from '../src/work/model.js';
+import {discoverScope,functionIdentity} from '../src/work/model.js';
+import {cliFixture,storeFixture} from './ledger-fixture.js';
 
-async function fixture(t:TestContext) {
-  const root=await mkdtemp(join(tmpdir(),'insight-discover-'));
-  const input=join(root,'fixture.bin');await writeFile(input,'Synthetic offline discovery fixture.');
-  const workspace=new Workspace(join(root,'workspace'),'default');let now=1_700_000_000_000,serial=0;
-  const store=new WorkStore(workspace,()=>now),target=await workspace.importTarget(input);
-  const mutate=<T>(action:()=>T)=>store.mutate('fixture',{serial:++serial},'fixture-'+serial,action);
-  mutate(()=>store.create('demo',target.id,'Discovery fixture'));
-  mutate(()=>store.importInventory('demo',{schema:1,kind:'function-definitions',binarySha256:target.binarySha256,
-    functions:Array.from({length:6},(_,i)=>({rva:0x1000+i*16,name:'fn_'+i}))},{...target.input,name:'fixture.bin'}));
-  t.after(async()=>{store.close();workspace.close();await rm(root,{recursive:true,force:true});});
-  const id=(i:number)=>functionIdentity(target.binarySha256,0x1000+i*16);
-  const attach=async(value:unknown):Promise<Attachment>=>{const path=join(root,'report-'+(++serial)+'.json');await writeFile(path,JSON.stringify(value));
-    return {...await workspace.artifacts.capture(path,'input'),name:'discovery-report.json'};};
-  return {root,store,target,mutate,id,attach,tick:(ms:number)=>now+=ms};
-}
+const fixture=(t:TestContext)=>storeFixture(t,{name:'Discovery fixture',functions:()=>Array.from({length:6},(_,i)=>({rva:0x1000+i*16,name:'fn_'+i}))});
 type F=Awaited<ReturnType<typeof fixture>>;
 const visit=(function_:string,depth:number,complete=true)=>({function:function_,depth,xrefs:{source:'ghidra references-from',complete}});
 function report(f:F,task:string,patch:Record<string,unknown>={}) {
@@ -63,7 +45,7 @@ test('a cancelled discovery keeps its traversal in the retry, and only a root de
   const author=f.mutate(()=>f.store.next('demo','author',1,'reconstruct',600,undefined,[f.id(0)])).task;
   f.mutate(()=>f.store.importGraph('demo',{schema:1,kind:'dependency-graph',binarySha256:f.target.binarySha256,
     nodes:[{id:'global:'+f.target.binarySha256+':5000',kind:'global',label:'state',confidence:'reported',evidence:'fixture'}],
-    edges:[{id:'root-writes-state',source:f.id(0),target:'global:'+f.target.binarySha256+':5000',kind:'writes',confidence:'observed',evidence:'fixture store'}]},{...f.target.input,name:'graph.json'}));
+    edges:[{id:'root-writes-state',source:f.id(0),target:'global:'+f.target.binarySha256+':5000',kind:'writes',confidence:'observed',evidence:'fixture store'}]},f.attachment));
   assert.equal(f.store.handoff(author.id).task.status,'cancelled');assert.equal(f.store.handoff(task.id).task.status,'leased');
   const revision=f.store.snapshot('demo').project.revision;f.mutate(()=>f.store.cancel(task.id,revision,'Owner changed the scope'));
   assert.throws(()=>f.mutate(()=>f.store.heartbeat(task.id,'scout',task.fence,600)),(error:any)=>{
@@ -76,7 +58,7 @@ test('discover leases are fenced: an expired lease is reclaimed with a higher fe
   f.tick(601_000);
   const second=f.mutate(()=>f.store.claim(first.id,'other',600)).task;assert.equal(second.fence,first.fence+1);
   const artifact=await f.attach(report(f,first.id));
-  assert.throws(()=>f.mutate(()=>f.store.submitDiscovery(first.id,'scout',first.fence,report(f,first.id),artifact)),/Lease is expired, reclaimed/);
+  assert.throws(()=>f.mutate(()=>f.store.submitDiscovery(first.id,'scout',first.fence,report(f,first.id),artifact)),/Lease fence \d+ is stale/);
   f.mutate(()=>f.store.release(first.id,'other',second.fence));
   const third=f.mutate(()=>f.store.claim(first.id,'other',600)).task;
   assert.equal(f.mutate(()=>f.store.submitDiscovery(first.id,'other',third.fence,report(f,first.id),artifact)).task.status,'submitted');
@@ -139,21 +121,20 @@ test('a discovery report is bounded and bound to its task, module, roots and tra
   assert.throws(()=>f.mutate(()=>f.store.next('demo','x',10,'reconstruct',600,undefined,undefined,discoverScope({}))),/only to --kind discover/);
 });
 
-test('discover through the CLI: help, materialized report, export, backup and restore',async t=>{
-  const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']},{name:'restored',permissions:['ReadOnly','Update']}]});
-  const app=f.createApplication(runtime=>createInsightCli({runtime,native:()=>{throw Error('No native tools');}}));
+test('discover through the CLI: help, materialized report on the hub, idempotent submit, evidence and export',async t=>{
+  const {f,app,target}=await cliFixture(t,24460);
   const help=await f.run(app,['work','next','--help']);assert.match(help.stdout,/--max-depth/);assert.match(help.stdout,/discover/);
-  const input=join(f.root,'input.bin');await writeFile(input,'Offline fixture');
-  const target=await f.json(app,['targets','add',input]) as any,sha=target.binarySha256,fn=(rva:number)=>functionIdentity(sha,rva);
-  await f.json(app,['work','create','--project','demo','--target',target.target,'--name','Demo','--request-id','create']);
+  const fn=(rva:number)=>functionIdentity(target.binarySha256,rva);
+  await f.json(app,['work','create','--project','demo','--target',target.target,'--name','Demo']);
   const inventory=join(f.root,'inventory.json');
-  await writeFile(inventory,JSON.stringify({schema:1,kind:'function-definitions',binarySha256:sha,functions:[{rva:'0x1000',name:'root'},{rva:'0x1010',name:'callee'}]}));
-  await f.json(app,['work','import','--project','demo','--file',inventory,'--request-id','import']);
-  const mixed=await f.run(app,['work','next','--project','demo','--worker','w','--max-depth','3','--request-id','mixed','--json']);
+  await writeFile(inventory,JSON.stringify({schema:1,kind:'function-definitions',binarySha256:target.binarySha256,functions:[{rva:'0x1000',name:'root'},{rva:'0x1010',name:'callee'}]}));
+  await f.json(app,['work','import','--project','demo','--file',inventory]);
+  const mixed=await f.run(app,['work','next','--project','demo','--worker','w','--max-depth','3','--json']);
   assert.notEqual(mixed.exitCode,0);assert.match(mixed.stderr,/only to --kind discover/);
-  const next=await f.json(app,['work','next','--project','demo','--worker','scout','--kind','discover','--functions',fn(0x1000),
-    '--strategy','depth','--direction','both','--max-depth','1','--max-functions','10','--request-id','next']) as any;
+  const args=['work','next','--project','demo','--worker','scout','--kind','discover','--functions',fn(0x1000),'--strategy','depth','--direction','both','--max-depth','1','--max-functions','10'];
+  const next=await f.json(app,args) as any;
   assert.deepEqual(next.result.task.discover,{strategy:'depth',direction:'both',maxDepth:1,maxFunctions:10});
+  assert.deepEqual((await f.json(app,args) as any).result,next.result,'the same explicit next returns the held lease');
   const directory=join(f.root,'discover');
   const handoff=await f.json(app,['work','handoff','--lease',next.result.lease,'--materialize',directory]) as any;
   const skeleton=JSON.parse(await readFile(handoff.materialized.manifest,'utf8'));
@@ -161,20 +142,13 @@ test('discover through the CLI: help, materialized report, export, backup and re
   await writeFile(handoff.materialized.manifest,JSON.stringify({...skeleton,model:{source:'pinned graph inventory',revision:'R2'},
     visited:[{function:fn(0x1000),depth:0,xrefs:{source:'inventory',complete:true}},{function:fn(0x1010),depth:1,xrefs:{source:'inventory',complete:true}}],
     edges:[{source:fn(0x1000),target:fn(0x1010),kind:'direct',evidence:'inventory edge'}],frontier:[],summary:'One callee.'}));
-  const submit=['work','submit','--lease',next.result.lease,'--file',handoff.materialized.manifest,'--request-id','submit'];
+  const submit=['work','submit','--lease',next.result.lease,'--file',handoff.materialized.manifest];
   const submitted=await f.json(app,submit) as any;assert.equal(submitted.result.task.status,'submitted');
-  assert.deepEqual(await f.json(app,submit),submitted,'A lost reply is retrieved by its request ID');
+  assert.deepEqual(await f.json(app,submit),submitted,'an identical report after a lost reply returns the stored outcome');
   const report=submitted.result.task.result.report;
-  assert.ok((await f.json(app,['work','evidence','--sha256',report.sha256,'--size',String(report.size)]) as any).path);
+  const evidence=await f.json(app,['work','evidence','--sha256',report.sha256,'--size',String(report.size)]) as any;
+  assert.equal(JSON.parse(await readFile(evidence.path,'utf8')).summary,'One callee.');
   const exported=join(f.root,'export.jsonl');await f.json(app,['work','export','--project','demo','--output',exported]);
   const lines=(await readFile(exported,'utf8')).trim().split('\n').map(line=>JSON.parse(line));
   assert.ok(lines.some(l=>l.record==='task'&&l.value.kind==='discover'&&l.value.result.report.sha256===report.sha256));
-  const backup=join(f.root,'backup');await f.json(app,['work','backup','--output',backup]);
-  const manifest=JSON.parse(await readFile(join(backup,'manifest.json'),'utf8'));
-  assert.ok(manifest.artifacts.some((a:any)=>a.sha256===report.sha256),'The report payload travels with the backup');
-  assert.ok((await readdir(backup)).includes('manifest.json'));
-  const restored=await f.json(app,['work','restore','--profile','restored','--directory',backup,'--request-id','restore']) as any;
-  assert.equal(restored.cleanup.state,'confirmed');
-  const brief=await f.json(app,['work','brief','--project','demo','--profile','restored']) as any;
-  assert.ok(brief.tasks.some((task:any)=>task.kind==='discover'&&task.result.report.sha256===report.sha256));
 });
