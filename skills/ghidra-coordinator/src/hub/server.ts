@@ -10,6 +10,7 @@ import {acquireHubLock,type HubLock} from './lock.js';
 import {BlobStore,HubStore,isSha256,projectName} from './store.js';
 import {GhidraChild,type GhidraChildOptions,type HubRuntime} from './ghidra.js';
 import {hubError,invalid} from './settings.js';
+import {hubExtensionFactories,type HubExtension} from './extensions.js';
 
 export interface HubOptions {
   dataRoot:string;
@@ -32,6 +33,7 @@ const wildcard=(address:string)=>address==='0.0.0.0'||address==='::';
 
 export class Hub {
   readonly store:HubStore;
+  readonly extensions:HubExtension[];
   readonly blobs:BlobStore;
   readonly ghidra:GhidraChild;
   waitingForAddress=false;
@@ -49,6 +51,7 @@ export class Hub {
   private constructor(readonly o:HubOptions,private readonly lock:HubLock){
     this.log=o.log??(m=>process.stderr.write(new Date().toISOString()+' '+m+'\n'));
     this.store=new HubStore(o.dataRoot);this.blobs=new BlobStore(o.dataRoot);
+    this.extensions=hubExtensionFactories.map(f=>f({db:this.store.db,dataRoot:o.dataRoot})).filter((e):e is HubExtension=>!!e);
     const child:GhidraChildOptions={dataRoot:o.dataRoot,host:o.listen,port:ghidraBasePort(o.port),log:this.log};
     this.ghidra=o.ghidraChild?.(child)??new GhidraChild(child);
     this.ghidra.runtime=o.runtime;
@@ -164,6 +167,8 @@ export class Hub {
       const json=async()=>{const chunks:Buffer[]=[];let size=0;for await(const c of q){size+=c.length;if(size>1<<20)invalid('Request body is too large.');chunks.push(c);}
         if(!size)return {};try{const v=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(v&&typeof v==='object'&&!Array.isArray(v))return v as Record<string,unknown>;}catch{}return invalid('Request body must be a JSON object.');};
       const route=method+' /'+parts.map((p,i)=>i%2?':':p).join('/');
+      const extension=this.extensions.find(e=>e.prefix===parts[0]);
+      if(extension)return send(200,await extension.handle({method,parts:parts.slice(1),body:json,client:String(q.headers['x-insight-client']??'unknown-client')}));
       switch(route){
         case 'GET /status':return send(200,this.status());
         case 'POST /shutdown':send(200,{stopping:true});setImmediate(()=>void this.shutdown());return;
