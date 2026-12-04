@@ -1,0 +1,274 @@
+import com.google.gson.*;
+import ghidra.GhidraApplicationLayout;
+import ghidra.app.plugin.core.analysis.AutoAnalysisManager;
+import ghidra.app.util.importer.AutoImporter;
+import ghidra.app.util.importer.MessageLog;
+import ghidra.framework.*;
+import ghidra.framework.client.*;
+import ghidra.framework.data.*;
+import ghidra.framework.model.*;
+import ghidra.framework.project.DefaultProjectManager;
+import ghidra.framework.store.ItemCheckoutStatus;
+import ghidra.framework.store.LockException;
+import ghidra.program.database.ProgramDB;
+import ghidra.program.model.listing.Program;
+import ghidra.util.task.*;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Working-copy operations (#161). One request on stdin, one `INSIGHT_WC <json>` line on stdout.
+ * Every answer is read from Ghidra (repository versions, checkout, modified flag); nothing else is stored.
+ * A working copy is the Ghidra project `wc` in its root directory, holding one checkout of one program.
+ */
+public final class InsightWcOps {
+    static final TaskMonitor MONITOR=TaskMonitor.DUMMY;
+    static final String PROJECT="wc";
+    static final Gson GSON=new GsonBuilder().serializeNulls().create();
+    /** A refusal with a stable code; the working copy is left as it was. */
+    static final class Refusal extends RuntimeException {final String code;Refusal(String code,String message){super(message);this.code=code;}}
+    static final class Manager extends DefaultProjectManager {Manager(){super();}}
+    static final class Factory extends ghidra.program.database.GhidraProgramMultiUserMergeManagerFactory {
+        @Override protected DomainObjectMergeManager doGetMergeManager(DomainObject result,DomainObject mine,DomainObject original,DomainObject latest){
+            return new InsightWcMerge((Program)result,(Program)mine,(Program)original,(Program)latest,((ProgramDB)latest).getChanges(),((ProgramDB)mine).getChanges());
+        }
+    }
+    static String text(JsonObject q,String name){if(!q.has(name)||q.get(name).isJsonNull())throw new Refusal("invalid","Missing "+name);return q.get(name).getAsString();}
+    static String parent(String path){int at=path.lastIndexOf('/');return at<=0?"/":path.substring(0,at);}
+    static String leaf(String path){return path.substring(path.lastIndexOf('/')+1);}
+    static void require(boolean value,String reason){if(!value)throw new IllegalStateException(reason);}
+
+    private static boolean registered;
+    static synchronized void initialize()throws Exception {
+        if(!Application.isInitialized())Application.initializeApplication(new GhidraApplicationLayout(),new HeadlessGhidraApplicationConfiguration());
+        if(!registered){
+            Class.forName("ghidra.program.database.ProgramMultiUserMergeManagerFactory");
+            PluggableServiceRegistry.registerPluggableService(ghidra.program.database.ProgramMultiUserMergeManagerFactory.class,new Factory());registered=true;
+        }
+    }
+    static RepositoryAdapter repository(JsonObject q)throws Exception {
+        String host=text(q,"host");int port=q.get("port").getAsInt();
+        RepositoryServerAdapter server=ClientUtil.getRepositoryServer(host,port,true);
+        if(server==null||!server.isConnected())throw new Refusal("unavailable","Ghidra Server "+host+":"+port+" is not reachable");
+        RepositoryAdapter repository=server.getRepository(text(q,"repository"));
+        try{if(repository==null)throw new RepositoryNotFoundException(text(q,"repository"));repository.connect();}
+        catch(RepositoryNotFoundException absent){throw new Refusal("not_found","Repository "+text(q,"repository")+" does not exist on "+host+":"+port);}
+        if(!repository.isConnected())throw new Refusal("unavailable","Repository "+text(q,"repository")+" is not reachable");
+        return repository;
+    }
+    static ProjectLocator locator(JsonObject q){return new ProjectLocator(Path.of(text(q,"root")).toAbsolutePath().toString(),PROJECT);}
+    /** Opens the copy for writing; a running worker holds Ghidra's project lock. */
+    static Project open(ProjectLocator locator)throws Exception {
+        try{return new Manager().openProject(locator,false,false);}
+        catch(LockException busy){throw new Refusal("busy","The working copy is open in a running worker; stop the worker first");}
+    }
+    /** The repository identity is the name; its address is whatever the hub reports now. Returns the project bound to the repository at its current address; Ghidra applies a new address on reopen. */
+    static Project bind(Project project,RepositoryAdapter repository)throws Exception {return bind(project,repository,true);}
+    static Project bind(Project project,RepositoryAdapter repository,boolean update)throws Exception {
+        ProjectData data=project.getProjectData();RepositoryAdapter bound=data.getRepository();
+        if(bound==null)throw new Refusal("invalid","The working copy is not a shared project");
+        if(!bound.getName().equals(repository.getName()))throw new Refusal("invalid","The working copy belongs to repository "+bound.getName());
+        ServerInfo was=bound.getServerInfo(),now=repository.getServerInfo();
+        if(was.getServerName().equalsIgnoreCase(now.getServerName())&&was.getPortNumber()==now.getPortNumber()){
+            if(!bound.isConnected())bound.connect();
+            return project;
+        }
+        if(!update)throw new IllegalStateException("Ghidra did not apply the new repository address");
+        if(data.hasInvalidCheckouts(data.findCheckedOutFiles(MONITOR),repository,MONITOR))
+            throw new Refusal("invalid","The repository at "+now+" does not know the checkouts of this working copy");
+        data.updateRepositoryInfo(repository,false,MONITOR);
+        ProjectLocator locator=project.getProjectLocator();project.close();
+        if(!repository.isConnected())repository.connect();
+        return bind(open(locator),repository,false);
+    }
+    static DomainFile file(Project project,String path){
+        DomainFile file=project.getProjectData().getFile(path);
+        if(file==null){project.getProjectData().refresh(false);file=project.getProjectData().getFile(path);}
+        return file;
+    }
+    /** Ghidra recovery data of an interrupted session is applied and saved into the working copy. */
+    static void recover(DomainFile file)throws Exception {
+        if(!file.canRecover())return;
+        Object consumer=new Object();DomainObject program=file.getDomainObject(consumer,false,true,MONITOR);
+        try{
+            if(program.isChanged())try{program.save("Recovered unsaved changes",MONITOR);}
+            catch(Throwable failure){
+                // Releasing an unsaved recovered program deletes Ghidra's recovery data; keep it for the next attempt.
+                failure.printStackTrace(System.err);System.err.flush();Runtime.getRuntime().halt(70);
+            }
+        }finally{program.release(consumer);}
+    }
+    /** Server checkouts made from this project directory that the copy does not hold (an interrupted checkout). */
+    static void endStrayCheckouts(RepositoryAdapter repository,ProjectLocator locator,String path,long keep)throws Exception {
+        String mine=ItemCheckoutStatus.getProjectPath(locator.toString(),false),user=repository.getUser().getName();
+        for(var checkout:repository.getCheckouts(parent(path),leaf(path)))
+            if(checkout.getCheckoutId()!=keep&&user.equals(checkout.getUser())&&mine.equals(checkout.getProjectPath()))
+                repository.terminateCheckout(parent(path),leaf(path),checkout.getCheckoutId(),false);
+    }
+    static Map<String,Object> status(RepositoryAdapter repository,DomainFile file,String path)throws Exception {
+        var item=repository.getItem(parent(path),leaf(path));
+        if(item==null)throw new Refusal("not_found","Program "+path+" does not exist in repository "+repository.getName());
+        boolean out=file!=null&&file.isCheckedOut();ItemCheckoutStatus checkout=out?file.getCheckoutStatus():null;
+        Map<String,Object> result=new LinkedHashMap<>();
+        result.put("checkedOut",out);result.put("version",out?checkout.getCheckoutVersion():0);result.put("latestVersion",item.getVersion());
+        result.put("modified",out&&(file.modifiedSinceCheckout()||file.canRecover()));result.put("checkoutId",out?String.valueOf(checkout.getCheckoutId()):null);
+        return result;
+    }
+    static InsightWcMerge.Unresolved conflict(Throwable failure){
+        for(Throwable at=failure;at!=null;at=at.getCause()==at?null:at.getCause())if(at instanceof InsightWcMerge.Unresolved unresolved)return unresolved;
+        return null;
+    }
+    static Map<String,Object> conflictResult(InsightWcMerge.Unresolved conflict){
+        return new LinkedHashMap<>(Map.of("state","conflict","conflicts",1,"summary","Ghidra needs a decision: "+conflict.getMessage()));
+    }
+    /** The checkout is unchanged after a refused merge: same checkout, same base, local work kept. */
+    static void unchanged(DomainFile file,long id,int base)throws Exception {
+        require(file.isCheckedOut()&&file.getCheckoutStatus().getCheckoutId()==id&&file.getCheckoutStatus().getCheckoutVersion()==base,"A refused native merge changed the checkout");
+    }
+
+    static Map<String,Object> exists(JsonObject q)throws Exception {
+        String path=text(q,"programPath");RepositoryAdapter repository=repository(q);
+        try{return Map.of("exists",repository.getItem(parent(path),leaf(path))!=null);}finally{repository.disconnect();}
+    }
+    /** Import into memory, publish under a per-client stage name, then move it into place: the server move refuses an existing item. */
+    static Map<String,Object> importPublish(JsonObject q)throws Exception {
+        String path=text(q,"programPath"),folderPath=parent(path),name=leaf(path);
+        RepositoryAdapter repository=repository(q);Project project=null;
+        try{
+            var present=repository.getItem(folderPath,name);
+            if(present!=null)return Map.of("state","exists","version",present.getVersion());
+            String stage="__insight_stage_"+repository.getUser().getName()+"_"+name;
+            // A stage of this client is only ever an interrupted earlier attempt of the same import.
+            if(repository.getItem(folderPath,stage)!=null){
+                for(var held:repository.getCheckouts(folderPath,stage))repository.terminateCheckout(folderPath,stage,held.getCheckoutId(),false);
+                repository.deleteItem(folderPath,stage,-1);
+            }
+            Path temp=Path.of(text(q,"temp")),input=temp.resolve("input").resolve(text(q,"name").replaceAll("[\\\\/:*?\"<>|\\x00-\\x1f]","_"));
+            Files.createDirectories(input.getParent());Files.copy(Path.of(text(q,"file")),input,StandardCopyOption.REPLACE_EXISTING);
+            Object consumer=new Object();DomainFile created;
+            var loaded=AutoImporter.importByUsingBestGuess(input.toFile(),null,"/",consumer,new MessageLog(),MONITOR);
+            try{
+                if(loaded==null||loaded.size()<1)throw new Refusal("invalid","Ghidra could not import "+text(q,"name"));
+                Program program=loaded.getPrimaryDomainObject();
+                if(q.get("analysis").getAsBoolean()){
+                    // Like Ghidra's headless analyzer: a timeout stops analysis and keeps what was analysed.
+                    TaskMonitor monitor=q.has("timeoutSeconds")?TimeoutTaskMonitor.timeoutIn(q.get("timeoutSeconds").getAsLong(),TimeUnit.SECONDS):MONITOR;
+                    ghidra.app.script.GhidraScriptUtil.acquireBundleHostReference();int tx=program.startTransaction("Initial analysis");
+                    try{AutoAnalysisManager analysis=AutoAnalysisManager.getAnalysisManager(program);analysis.initializeOptions();analysis.reAnalyzeAll(null);
+                        analysis.startAnalysis(monitor);if(monitor.isCancelled())analysis.cancelQueuedTasks();}
+                    finally{program.endTransaction(tx,true);ghidra.app.script.GhidraScriptUtil.releaseBundleHostReference();}
+                }
+                // The project owns its repository connection and ends it on close: it stays open until the move.
+                project=new Manager().createProject(new ProjectLocator(temp.toAbsolutePath().toString(),"import"),repository,false);
+                DomainFolder folder=project.getProjectData().getRootFolder();
+                for(String part:folderPath.split("/"))if(!part.isEmpty())folder=folder.getFolder(part)!=null?folder.getFolder(part):folder.createFolder(part);
+                created=folder.createFile(stage,program,MONITOR);
+            }finally{if(loaded!=null)loaded.release(consumer);}
+            // Released first: Ghidra keeps an open file checked out.
+            created.addToVersionControl("insight import "+text(q,"name"),false,MONITOR);
+            try{repository.moveItem(folderPath,folderPath,stage,name);}
+            catch(Exception lost){
+                var winner=repository.getItem(folderPath,name);if(winner==null)throw lost;
+                repository.deleteItem(folderPath,stage,-1);
+                return Map.of("state","exists","version",winner.getVersion());
+            }
+            return Map.of("state","published","version",repository.getItem(folderPath,name).getVersion());
+        }finally{if(project!=null)project.close();repository.disconnect();}
+    }
+    static Map<String,Object> copy(JsonObject q,String operation)throws Exception {
+        String path=text(q,"programPath");ProjectLocator locator=locator(q);boolean present=locator.getMarkerFile().exists();
+        if(operation.equals("status")&&!present){
+            RepositoryAdapter repository=repository(q);try{return status(repository,null,path);}finally{repository.disconnect();}
+        }
+        if(operation.equals("release")&&!present){
+            // Nothing local is left; end what an interrupted checkout or release may have left on the server.
+            RepositoryAdapter repository=repository(q);
+            try{if(repository.getItem(parent(path),leaf(path))!=null)endStrayCheckouts(repository,locator,path,-1);return Map.of("state","released");}
+            finally{repository.disconnect();}
+        }
+        if(!present&&!operation.equals("checkout")&&!operation.equals("discard"))throw new Refusal("not_found","The working copy has no checkout yet");
+        RepositoryAdapter repository=repository(q);Project project=null;
+        try{
+            if(!present){Files.createDirectories(Path.of(text(q,"root")));project=new Manager().createProject(locator,repository,false);}
+            else{
+                try{project=open(locator);}
+                catch(Refusal busy){
+                    // A running worker holds the project; its checkout state is still readable without the lock.
+                    if(!busy.code.equals("busy")||!operation.equals("status"))throw busy;
+                    var data=new DefaultProjectData(locator,false,false);
+                    try{return status(repository,data.getFile(path),path);}finally{data.close();}
+                }
+                project=bind(project,repository);
+            }
+            DomainFile file=file(project,path);
+            if(file==null)throw new Refusal("not_found","Program "+path+" does not exist in repository "+repository.getName());
+            if(operation.equals("status"))return status(repository,file,path);
+            if(operation.equals("release")){
+                if(file.isCheckedOut()){
+                    if(!q.get("force").getAsBoolean()&&(file.modifiedSinceCheckout()||file.canRecover()))
+                        throw new Refusal("modified","The working copy has unpublished changes; publish or discard them, or release with force");
+                    long id=file.getCheckoutStatus().getCheckoutId();
+                    file.undoCheckout(false,true);
+                    endStrayCheckouts(repository,locator,path,-1);
+                    require(Arrays.stream(repository.getCheckouts(parent(path),leaf(path))).noneMatch(c->c.getCheckoutId()==id),"The server checkout remains");
+                }else endStrayCheckouts(repository,locator,path,-1);
+                return Map.of("state","released");
+            }
+            if(operation.equals("discard")&&file.isCheckedOut()){file.undoCheckout(false,true);file=file(project,path);}
+            if(!file.isCheckedOut()){
+                if(file.isHijacked())throw new Refusal("invalid","The working copy holds a private file at "+path+"; it is kept");
+                endStrayCheckouts(repository,locator,path,-1);
+                require(file.checkout(false,MONITOR),"Ghidra refused the checkout");file=file(project,path);
+            }
+            recover(file);
+            long id=file.getCheckoutStatus().getCheckoutId();int base=file.getCheckoutStatus().getCheckoutVersion(),latest=file.getLatestVersion();
+            endStrayCheckouts(repository,locator,path,id);
+            if(operation.equals("checkin")){
+                if(!file.modifiedSinceCheckout())return Map.of("state","unchanged","version",latest);
+                try{file.checkin(new DefaultCheckinHandler(text(q,"comment"),true,false),MONITOR);}
+                catch(Throwable failure){
+                    var unresolved=conflict(failure);if(unresolved==null)throw failure;
+                    unchanged(file,id,base);return conflictResult(unresolved);
+                }
+                require(file.isCheckedOut()&&!file.modifiedSinceCheckout(),"Native check-in did not keep a clean checkout");
+                return Map.of("state","published","version",file.getCheckoutStatus().getCheckoutVersion());
+            }
+            if(operation.equals("update")){
+                if(base>=latest)return Map.of("state","current","version",base);
+                try{file.merge(false,MONITOR);}
+                catch(Throwable failure){
+                    var unresolved=conflict(failure);if(unresolved==null)throw failure;
+                    unchanged(file,id,base);return conflictResult(unresolved);
+                }
+                int now=file.getCheckoutStatus().getCheckoutVersion();require(now>=latest,"Native Update did not reach the latest version");
+                return Map.of("state","updated","version",now);
+            }
+            require(operation.equals("checkout")||operation.equals("discard"),"Unknown operation "+operation);
+            return status(repository,file,path);
+        }finally{
+            if(project!=null)try{project.close();}catch(RuntimeException closed){/* closed while re-binding */}
+            repository.disconnect();
+        }
+    }
+    static Map<String,Object> handle(JsonObject q)throws Exception {
+        String operation=text(q,"operation");
+        if(operation.equals("exists"))return exists(q);
+        if(operation.equals("import"))return importPublish(q);
+        return copy(q,operation);
+    }
+    public static void main(String[] args){
+        PrintStream out=new PrintStream(new java.io.FileOutputStream(java.io.FileDescriptor.out),true,StandardCharsets.UTF_8);System.setOut(System.err);
+        Object result;int code=0;
+        try{
+            JsonObject q=JsonParser.parseString(new String(System.in.readAllBytes(),StandardCharsets.UTF_8)).getAsJsonObject();
+            initialize();result=handle(q);
+        }catch(Refusal refusal){result=Map.of("error",refusal.code,"message",refusal.getMessage());}
+        catch(Throwable failure){failure.printStackTrace(System.err);code=1;
+            result=Map.of("error","failed","message",failure.getClass().getSimpleName()+": "+Objects.toString(failure.getMessage(),""));}
+        out.println("INSIGHT_WC "+GSON.toJson(result));out.flush();
+        System.exit(code);
+    }
+}

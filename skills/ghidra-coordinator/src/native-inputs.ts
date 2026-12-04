@@ -14,6 +14,8 @@ import {nativeMergeSources} from './native-merge-patches.js';
 export interface NativeInputs {
   java: string; ghidraHome: string; mcpJar: string; jars: string[]; classpath: string;
   ghidraVersion: string; fingerprint: string;
+  /** Ghidra, JDK and bridge only, without client-side extensions: what clients and the hub's Ghidra Server share. */
+  baseFingerprint?:string;
   debuggerWheels:string[];
   extensionRoots?:string[];serverClasspath?:string;
 }
@@ -103,12 +105,14 @@ export async function nativeInputs(values: Record<string, unknown>,directory?:st
   // Logical names bind locations without embedding the author's installation path.
   files.push({name:'bridge/GhidraMCP-7.0.0.jar',path:mcpJar});
   const fingerprint=modules.length?await nativeRuntimeFingerprint(ghidraVersion,files):baseFingerprint;
-  return {java, ghidraHome, mcpJar, jars, classpath: jars.join(delimiter), ghidraVersion, fingerprint,debuggerWheels,extensionRoots:modules.map(m=>m.root),serverClasspath:baseJars.join(delimiter)};
+  return {java, ghidraHome, mcpJar, jars, classpath: jars.join(delimiter), ghidraVersion, fingerprint,baseFingerprint,debuggerWheels,extensionRoots:modules.map(m=>m.root),serverClasspath:baseJars.join(delimiter)};
 }
 
 async function helperSources(){
   const sources = fileURLToPath(new URL('../../references/native/', import.meta.url));
-  const names = [...(await readdir(sources)).filter(name => name.endsWith('.java')), '../InsightRepositoryProbe.java'].sort();
+  // The repository probe beside the helpers is compiled while it exists (#161 removes the old server code).
+  const probe=await stat(join(sources,'../InsightRepositoryProbe.java')).then(()=>['../InsightRepositoryProbe.java'],()=>[]);
+  const names = [...(await readdir(sources)).filter(name => name.endsWith('.java')), ...probe].sort();
   if (!names.length) fail('configuration', 'Installed package omitted its native helper sources.');
   // Each source is read once: the bytes that are hashed are the bytes that are compiled.
   const hashes:string[] = [],contents:Buffer[]=[];
