@@ -51,13 +51,17 @@ export class FakeNative implements NativeGhidra {
   private item(r:RepositoryRef,copy:WorkingCopy){const item=this.items.get(this.key(r,copy.programPath));if(!item)throw Object.assign(new Error('program absent'),{code:'native.not_found'});return item;}
   private view(r:RepositoryRef,copy:WorkingCopy):CheckoutStatus{const c=this.copies.get(copy.root),item=this.item(r,copy);
     return c?{checkedOut:true,version:c.base,latestVersion:item.versions.length,modified:c.modified,checkoutId:'1'}:{checkedOut:false,version:0,latestVersion:item.versions.length,modified:false,checkoutId:null};}
-  async checkout(r:RepositoryRef,copy:WorkingCopy){const item=this.item(r,copy);
+  /** Like the real layer: a running worker holds the copy's project lock. */
+  async checkout(r:RepositoryRef,copy:WorkingCopy){this.idle(copy);const item=this.item(r,copy);
     if(!this.copies.has(copy.root)){await mkdir(copy.root,{recursive:true});this.copies.set(copy.root,{base:item.versions.length,fields:{...item.versions.at(-1)!},modified:false});}
     return this.view(r,copy);}
   async status(r:RepositoryRef,copy:WorkingCopy){return this.view(r,copy);}
-  async startWorker(_r:RepositoryRef,copy:WorkingCopy){if(this.workers.has(copy.root))throw new Error('worker already running');
-    const c=this.copies.get(copy.root);if(!c)throw new Error('no checkout');const w=new FakeWorker(c,()=>this.workers.delete(copy.root));this.workers.set(copy.root,w);return w;}
-  private idle(copy:WorkingCopy){if(this.workers.has(copy.root))throw new Error('worker still running');}
+  /** Repository addresses workers were started with (a worker opens its copy locally even when that address is unreachable). */
+  readonly workerRefs:RepositoryRef[]=[];
+  async startWorker(r:RepositoryRef,copy:WorkingCopy){this.idle(copy);
+    const c=this.copies.get(copy.root);if(!c)throw new Error('no checkout');this.workerRefs.push(r);
+    const w=new FakeWorker(c,()=>{if(this.workers.get(copy.root)===w)this.workers.delete(copy.root);});this.workers.set(copy.root,w);return w;}
+  private idle(copy:WorkingCopy){if(this.workers.has(copy.root))throw Object.assign(new Error('A worker is running on this working copy; stop it first.'),{code:'native.busy'});}
   async checkin(r:RepositoryRef,copy:WorkingCopy,_comment:string):Promise<{state:'published'|'unchanged';version:number}|NativeConflict>{
     this.idle(copy);const c=this.copies.get(copy.root)!,item=this.item(r,copy);if(!c.modified)return {state:'unchanged',version:item.versions.length};
     const merged=this.merge(c,item);if('state' in merged)return merged;item.versions.push(merged.fields);c.base=item.versions.length;c.fields={...merged.fields};c.modified=false;
@@ -77,14 +81,21 @@ export class FakeNative implements NativeGhidra {
 
 export class FakeWorker implements NativeWorker {
   pid=4242;
+  private alive=true;
+  private exit!:()=>void;
+  readonly exited=new Promise<void>(resolve=>{this.exit=resolve;});
   constructor(private readonly copy:Copy,private readonly stopped:()=>void){}
+  /** The worker process dies on its own: requests fail, the layer forgets it and `exited` resolves. */
+  crash(){this.alive=false;this.stopped();this.exit();}
+  private check(){if(!this.alive)throw Object.assign(new Error('The worker has stopped.'),{code:'native.failed'});}
   /** POST /set {field,value} edits; GET /get {field} reads. */
   async request(method:'GET'|'POST',path:string,p:Record<string,unknown>){
+    this.check();
     if(method==='POST'&&path==='/set'){this.copy.fields[String(p.field)]=String(p.value);this.copy.modified=true;return {ok:true};}
     if(path==='/get')return {value:this.copy.fields[String(p.field)]??null};
     return {path,parameters:p};}
-  async save(){}
-  async stop(){this.stopped();}
+  async save(){this.check();}
+  async stop(){this.alive=false;this.stopped();this.exit();}
 }
 
 export const fakeFile=async(dir:string,name:string,content:string)=>{const path=join(dir,name);await mkdir(dir,{recursive:true});await writeFile(path,content);return {path,sha256:sha(content),size:Buffer.byteLength(content)};};

@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,readdir,rm,stat} from 'node:fs/promises';
+import {mkdtemp,readdir,rm,stat,utimes} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {CliError} from '@eyeauras/cli-factory';
 import {createCliFixture} from '@eyeauras/cli-factory/testing';
-import {Coordinator,type Scope} from '../src/core/coordinator.js';
+import {BLOB_CACHE_GRACE_MS,Coordinator,type Scope} from '../src/core/coordinator.js';
 import {createInsightCli} from '../src/cli.js';
 import {localPaths} from '../src/core/layout.js';
 import {FakeHub,FakeNative,fakeFile} from './hub-fakes.js';
@@ -36,9 +36,30 @@ test('opening a new file uploads it once, registers the target and publishes ver
   assert.deepEqual(w.calls,{putBlob:1,importPublish:1,getBlob:0});
   assert.equal(w.hub.blobs.size,1);assert.equal((await a.targets()).length,1);
   assert.equal((await a.contexts())[0]?.worker,'running');
-  // Reopening the same context keeps the copy and its worker.
+  // Reopening the same context keeps the copy and its worker (the native layer refuses a checkout while a worker runs).
+  const worker=[...w.native.workers.values()][0];
   const again=await a.open({target:opened.target,session:opened.session});
-  assert.equal(again.session,opened.session);assert.equal(w.native.workers.size,1);assert.deepEqual(w.calls,{putBlob:1,importPublish:1,getBlob:0});
+  assert.equal(again.session,opened.session);assert.equal(again.version,1);assert.equal(w.native.workers.size,1);
+  assert.equal([...w.native.workers.values()][0],worker,'the running worker is reused');
+  assert.deepEqual(w.calls,{putBlob:1,importPublish:1,getBlob:0});
+  // Reopening in another mode restarts the worker in that mode.
+  assert.equal((await a.open({target:opened.target,session:opened.session,mode:'gui'})).mode,'gui');
+  assert.notEqual([...w.native.workers.values()][0],worker);assert.equal(w.native.workers.size,1);
+});
+
+test('a worker that exits on its own is forgotten: the next call starts a new one and merge proceeds without saving through it',async t=>{
+  const w=await world(t),a=w.machine('a');
+  const opened=await a.open({file:w.file.path,session:'new'}),s={session:opened.session,target:opened.target};
+  await set(a,s,'x','saved before the crash');
+  [...w.native.workers.values()][0]!.crash();await new Promise(r=>setImmediate(r));
+  assert.equal((await a.contexts())[0]?.worker,'stopped');
+  assert.equal(await get(a,s,'x'),'saved before the crash','a new worker serves the copy');
+  assert.equal(w.native.workers.size,1);
+  [...w.native.workers.values()][0]!.crash();await new Promise(r=>setImmediate(r));
+  assert.deepEqual(await a.merge(s),{...s,state:'published',version:2});
+  [...w.native.workers.values()].forEach(x=>x.crash());
+  await set(a,s,'y','1');[...w.native.workers.values()][0]!.crash();await new Promise(r=>setImmediate(r));
+  assert.deepEqual(await a.close(s),{...s,state:'closed',released:false});
 });
 
 test('a second machine opening the same sha256 or the target id neither uploads nor imports',async t=>{
@@ -106,18 +127,37 @@ test('close keeps the copy, release refuses unpublished work unless forced, and 
   assert.deepEqual(await a.close(sa,{release:true,force:true}),{...sa,state:'closed',released:true,discardedChanges:true});
   await assert.rejects(stat(copy));assert.deepEqual(await a.contexts(),[]);
   await assert.rejects(a.close(sa),code('coordinator.notFound'));
-  // A closed, unmodified copy and a cached binary no open context uses are collected.
+  // A closed, unmodified copy and a cached binary no open context uses are collected once it was not used for the grace period.
   const other=await b.open({target:opened.target,session:'new'}),sb={session:other.session,target:other.target};
-  await b.targetFile(opened.target);await b.close(sb);
+  const cached=await b.targetFile(opened.target);await b.close(sb);
+  const download=cached+'.download-1234';await (await import('node:fs/promises')).writeFile(download,'partial');
+  assert.deepEqual((await b.gc({dryRun:true})).removedBlobs,[],'a recently used binary may serve another profile');
+  const old=new Date(Date.now()-BLOB_CACHE_GRACE_MS-60_000);await utimes(cached,old,old);
   const preview=await b.gc({dryRun:true});assert.deepEqual([preview.state,preview.released,preview.removedBlobs],['preview',[sb],[w.file.sha256]]);
   assert.equal((await b.contexts()).length,1);
   const collected=await b.gc();assert.deepEqual([collected.released,collected.removedBlobs],[[sb],[w.file.sha256]]);
   assert.deepEqual(await b.contexts(),[]);
-  const cache=join(w.root,'b','roaming','.cache','blobs',w.file.sha256.slice(0,2));assert.deepEqual(await readdir(cache),[]);
+  const cache=join(w.root,'b','roaming','.cache','blobs',w.file.sha256.slice(0,2));assert.deepEqual(await readdir(cache),[w.file.sha256+'.download-1234'],'temporaries are skipped');
   // Merge --close publishes and releases in one step.
   const third=await b.open({target:opened.target,session:'new'}),sc={session:third.session,target:third.target};
   await set(b,sc,'y','2');assert.deepEqual(await b.merge(sc,{close:true}),{...sc,state:'published',version:2,closed:true,released:true});
   assert.deepEqual(await b.contexts(),[]);
+});
+
+test('targets list and status are read-only: no project is created and Ghidra Server is not started',async t=>{
+  const w=await world(t),a=w.machine('a');let ensured=0,created=0;
+  const ensure=w.hub.ensureGhidra.bind(w.hub),project=w.hub.project.bind(w.hub);
+  w.hub.ensureGhidra=async(...x)=>{ensured++;return ensure(...x);};w.hub.project=async(...x)=>{created++;return project(...x);};
+  assert.deepEqual(await a.targets(),[]);assert.deepEqual([ensured,created,w.hub.projectsByName.size],[0,0,0]);
+  const opened=await a.open({file:w.file.path,session:'new'}),s={session:opened.session,target:opened.target};
+  ensured=0;created=0;
+  assert.equal((await a.targets()).length,1);
+  const running=await a.status(s) as {server?:string;version?:number};assert.deepEqual([running.server,running.version],['running',1]);
+  const status=w.hub.status.bind(w.hub);
+  w.hub.status=async()=>{const x=await status();return {...x,ghidra:{...x.ghidra,running:false}};};
+  const stopped=await a.status(s) as {server?:string;version?:number;hub?:string};
+  assert.deepEqual([stopped.hub,stopped.server,stopped.version],['available','stopped',undefined]);
+  assert.deepEqual([ensured,created],[0,0]);
 });
 
 test('hub unavailable: running workers keep reading; anything that needs the hub fails clearly',async t=>{
@@ -132,9 +172,12 @@ test('hub unavailable: running workers keep reading; anything that needs the hub
   await assert.rejects(a.open({file:w.file.path,session:'new'}),code('hub.unavailable'));
   await assert.rejects(a.targets(),code('hub.unavailable'));
   assert.equal((await a.status(s)).hub,'unavailable');
-  // The same storage after an owner restart has no running worker: reading needs the hub to start one.
+  // The same storage after an owner restart (or an idle stop) has no running worker: it starts from the copy at its last known address.
   await a.dispose();const restarted=w.machine('a');
-  await assert.rejects(restarted.request(s,'GET','/get',{field:'x'}),(error:unknown)=>{code('hub.unavailable')(error);assert.match((error as Error).message,/no running worker/);return true;});
+  assert.equal(await get(restarted,s,'y'),'still local');
+  assert.deepEqual(w.native.workerRefs.at(-1),{host:'127.0.0.1',port:13101,runtimeFingerprint:'fp-1',repository:(await w.hub.projectsByName.get('demo'))!.repository});
+  await restarted.setMode(s,'gui');assert.equal(await get(restarted,s,'y'),'still local');
+  await assert.rejects(restarted.merge(s),code('hub.unavailable'));
   w.hub.available=true;
   assert.equal(await get(restarted,s,'y'),'still local');
   assert.deepEqual(await restarted.merge(s),{...s,state:'published',version:2});

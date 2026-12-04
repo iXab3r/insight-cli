@@ -27,7 +27,7 @@ export function bridgeRequest(endpoint:string,method:'GET'|'POST',path:string,pa
 
 export class JvmWorker implements NativeWorker {
   private schema?:Map<string,Descriptor>;
-  private exited:Promise<void>;
+  readonly exited:Promise<void>;
   constructor(private readonly child:ChildProcess,readonly pid:number,readonly endpoint:string,readonly program:string,
     private readonly temp:string,private readonly stopped:()=>void){
     this.exited=new Promise(resolve=>{if(child.exitCode!==null||child.signalCode!==null)resolve();else child.once('close',()=>resolve());});

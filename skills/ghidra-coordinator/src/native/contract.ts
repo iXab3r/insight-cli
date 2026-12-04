@@ -32,6 +32,8 @@ export interface NativeWorker {
   /** Saves the program into the working copy (not to the server). */
   save():Promise<void>;
   stop():Promise<void>;
+  /** Resolves when the worker process has exited, whether stopped or crashed. */
+  readonly exited?:Promise<void>;
 }
 
 /** Explicit loader choices for the first import of a program (all optional). */

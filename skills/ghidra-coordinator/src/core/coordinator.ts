@@ -2,7 +2,7 @@
 // receipts, request ids or tokens. Every command reads that truth and acts on it, so repeating one converges.
 import {createHash,randomBytes} from 'node:crypto';
 import {createReadStream} from 'node:fs';
-import {copyFile,mkdir,mkdtemp,readdir,readFile,rename,rm,stat,writeFile} from 'node:fs/promises';
+import {copyFile,mkdir,mkdtemp,readdir,readFile,rename,rm,stat,utimes,writeFile} from 'node:fs/promises';
 import {basename,dirname,join} from 'node:path';
 import {CliError} from '@eyeauras/cli-factory';
 import type {HubClient,HubProject,HubTarget} from '../hub/contract.js';
@@ -22,8 +22,11 @@ export interface CoordinatorOptions {
   /** Idle minutes after the last call before a context worker stops (default 15). */
   idleMinutes?:number;
 }
-/** Minimal local context list: what was opened, nothing about operations. */
-interface ContextRecord {session:string;target:string;name:string;sha256:string;mode:ToolMode;openedAt:string;closedAt?:string}
+/**
+ * Minimal local context list: what was opened, nothing about operations. `repository` is the last repository address
+ * the copy was bound to; a worker starts from it while the hub is unavailable.
+ */
+interface ContextRecord {session:string;target:string;name:string;sha256:string;mode:ToolMode;openedAt:string;closedAt?:string;repository?:RepositoryRef}
 interface Running {worker:NativeWorker;mode:ToolMode;timer?:NodeJS.Timeout}
 
 function failure(code:string,message:string,result?:unknown):never {throw new CliError(message,{code,...(result===undefined?{}:{result})});}
@@ -41,6 +44,9 @@ export async function fileSha256(path:string):Promise<string> {
   const hash=createHash('sha256');for await(const chunk of createReadStream(path))hash.update(chunk as Buffer);return hash.digest('hex');
 }
 const newSession=()=>'s_'+randomBytes(6).toString('hex');
+/** A cached binary unused for this long and not used by an open context of this profile may be collected (other profiles share the cache). */
+export const BLOB_CACHE_GRACE_MS=24*3_600_000;
+const isUnavailable=(error:unknown)=>error instanceof CliError&&error.code==='hub.unavailable';
 
 export class Coordinator {
   private readonly running=new Map<string,Running>();
@@ -80,7 +86,11 @@ export class Coordinator {
     return record;
   }
 
-  async targets():Promise<HubTarget[]>{try{const hub=await this.hub();return await hub.targets((await this.project(hub)).id);}catch(error){throw surfaced(error);}}
+  /** The project on the hub without creating it (read-only commands never create projects or start Ghidra Server). */
+  private async existingProject(hub:HubClient):Promise<HubProject|undefined>{return (await hub.projects()).find(p=>p.name===this.o.project);}
+  async targets():Promise<HubTarget[]>{
+    try{const hub=await this.hub(),project=await this.existingProject(hub);return project?await hub.targets(project.id):[];}catch(error){throw surfaced(error);}
+  }
 
   /**
    * Opens a file or a registered target in a session. A new file is uploaded once and registered by its sha256;
@@ -104,12 +114,12 @@ export class Coordinator {
       }
       const session=input.session==='new'?newSession():input.session,s={session,target:target.id};
       return await this.ordered(s,async()=>{
-        const previous=await this.record(s),status=await native.checkout(ref,this.copy(s));
-        const mode=input.mode??previous?.mode??'headless';
-        await this.save({session,target:target.id,name:target.name,sha256:target.sha256,mode,openedAt:previous&&!previous.closedAt?previous.openedAt:new Date().toISOString()});
-        const current=this.running.get(this.key(s));
+        const previous=await this.record(s),mode=input.mode??previous?.mode??'headless',key=this.key(s),current=this.running.get(key);
         if(current&&current.mode!==mode)await this.stopWorker(s);
-        if(!this.running.has(this.key(s)))await this.startWorker(s,native,ref,mode);
+        // A running worker holds the copy, which is checked out already: reopening only reads its status and keeps the worker.
+        const reuse=this.running.has(key),status=reuse?await native.status(ref,this.copy(s)):await native.checkout(ref,this.copy(s));
+        await this.save({session,target:target.id,name:target.name,sha256:target.sha256,mode,openedAt:previous&&!previous.closedAt?previous.openedAt:new Date().toISOString(),repository:ref});
+        if(reuse)this.touch(s);else await this.startWorker(s,native,ref,mode);
         return {session,target:target.id,name:target.name,sha256:target.sha256,uploaded,registered,published,mode,...this.view(status)};
       });
     }catch(error){throw surfaced(error);}
@@ -137,7 +147,7 @@ export class Coordinator {
     return this.ordered(s,async()=>{
       const record=await this.context(s);if(record.mode===mode&&this.running.has(this.key(s)))return;
       await this.save({...record,mode});await this.stopWorker(s);
-      const {native,ref}=await this.repository();await this.startWorker(s,native,ref,mode);
+      const {native,ref}=await this.workerRepository(s,record);await this.startWorker(s,native,ref,mode);
     });
   }
   /** Saves the worker's program and writes it as a packed GZF at `output` (the working copy, not the server). */
@@ -188,13 +198,8 @@ export class Coordinator {
       const record=await this.context(s);
       let current=this.running.get(this.key(s));
       if(!current){
-        let repository;
-        try{repository=await this.repository();}
-        catch(error){const surfacedError=surfaced(error);
-          if(surfacedError instanceof CliError&&surfacedError.code==='hub.unavailable')
-            failure('hub.unavailable','Hub unavailable and this context has no running worker; its working copy can be read again once the hub is back.',{...s});
-          throw surfacedError;}
-        await this.startWorker(s,repository.native,repository.ref,record.mode);current=this.running.get(this.key(s))!;
+        const {native,ref}=await this.workerRepository(s,record);
+        await this.startWorker(s,native,ref,record.mode);current=this.running.get(this.key(s))!;
       }
       this.touch(s);
       return action(current.worker);
@@ -204,8 +209,26 @@ export class Coordinator {
   /** Saves the worker's program into the working copy (not to the server). */
   saveWorkingCopy(s:Scope){return this.withWorker(s,async worker=>{await worker.save();return {...s,state:'saved'};});}
 
+  /**
+   * Where a new worker binds: the hub's current address, or, while the hub is unavailable, the copy's last known address.
+   * The worker opens the working copy locally and tolerates an unreachable server, so research continues offline.
+   */
+  private async workerRepository(s:Scope,record:ContextRecord):Promise<{native:NativeGhidra;ref:RepositoryRef}> {
+    try{
+      const {native,ref}=await this.repository();
+      if(record.repository?.host!==ref.host||record.repository.port!==ref.port||record.repository.repository!==ref.repository)await this.save({...record,repository:ref});
+      return {native,ref};
+    }catch(error){
+      const e=surfaced(error);if(!isUnavailable(e))throw e;
+      if(!record.repository)failure('hub.unavailable','Hub unavailable and this context has no known repository address; open it again once the hub is back.',{...s});
+      try{return {native:(await this.o.native()).native,ref:record.repository};}catch(nativeError){throw surfaced(nativeError);}
+    }
+  }
   private async startWorker(s:Scope,native:NativeGhidra,ref:RepositoryRef,mode:ToolMode){
-    const worker=await native.startWorker(ref,this.copy(s),mode);this.running.set(this.key(s),{worker,mode});this.touch(s);
+    const key=this.key(s),worker=await native.startWorker(ref,this.copy(s),mode),entry:Running={worker,mode};
+    this.running.set(key,entry);this.touch(s);
+    // A worker that exits on its own (crash, killed) is forgotten: the next call starts a new one, and merge or close do not save through it.
+    void worker.exited?.then(()=>{if(this.running.get(key)===entry){if(entry.timer)clearTimeout(entry.timer);this.running.delete(key);}});
   }
   private touch(s:Scope){
     const current=this.running.get(this.key(s));if(!current)return;
@@ -273,8 +296,13 @@ export class Coordinator {
     return this.ordered(s,async()=>{
       const record=await this.record(s);if(!record)failure('coordinator.notFound','No context for this session and target.',{...s});
       const base={...s,name:record.name,sha256:record.sha256,mode:record.mode,state:record.closedAt?'closed':'open',worker:this.running.has(this.key(s))?'running':'stopped'};
-      try{const {native,ref}=await this.repository();return {...base,hub:'available',...this.view(await native.status(ref,this.copy(s)))};}
-      catch(error){const e=surfaced(error);if(e instanceof CliError&&e.code==='hub.unavailable')return {...base,hub:'unavailable'};throw e;}
+      // Read-only: the checkout is compared with a Ghidra Server that already runs; nothing is created or started.
+      try{
+        const hub=await this.hub(),running=(await hub.status()).ghidra,{native,runtimeFingerprint}=await this.o.native(),project=await this.existingProject(hub);
+        if(!running.running||running.runtimeFingerprint!==runtimeFingerprint||!project)return {...base,hub:'available',server:'stopped'};
+        const ref:RepositoryRef={host:running.host,port:running.port,runtimeFingerprint,repository:project.repository};
+        return {...base,hub:'available',server:'running',...this.view(await native.status(ref,this.copy(s)))};
+      }catch(error){const e=surfaced(error);if(isUnavailable(e))return {...base,hub:'unavailable'};throw e;}
     });
   }
   /** Contexts on this machine, from the working copy records. */
@@ -297,14 +325,19 @@ export class Coordinator {
   }
   private async download(hub:HubClient,target:HubTarget):Promise<string> {
     const path=this.paths.blobCache(target.sha256);
-    try{if(await fileSha256(path)===target.sha256)return path;}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
+    try{if(await fileSha256(path)===target.sha256){const now=new Date();await utimes(path,now,now).catch(()=>{});return path;}}
+    catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
     await mkdir(dirname(path),{recursive:true});await hub.getBlob(target.sha256,path);
     if(await fileSha256(path)!==target.sha256){await rm(path,{force:true});failure('hub.invalid','Downloaded binary does not match its sha256.');}
     return path;
   }
-  /** Releases unmodified copies of closed contexts and cached binaries no open context uses. */
-  async gc(options:{dryRun?:boolean}={}) {
-    const records=await this.contexts(),released:Scope[]=[],retained:(Scope&{reason:string})[]=[],removedBlobs:string[]=[];
+  /**
+   * Releases unmodified copies of closed contexts, and cached binaries that no open context of this profile uses and that
+   * were not used for BLOB_CACHE_GRACE_MS (the cache is shared by every profile of the installation; a removed binary is
+   * downloaded again when needed). Files in use are skipped and reported.
+   */
+  async gc(options:{dryRun?:boolean;now?:number}={}) {
+    const records=await this.contexts(),released:Scope[]=[],retained:(Scope&{reason:string})[]=[],removedBlobs:string[]=[],skippedBlobs:{sha256:string;reason:string}[]=[];
     const closed=records.filter(r=>r.closedAt);
     if(closed.length){
       const {native,ref}=await this.repository().catch(error=>{throw surfaced(error);});
@@ -317,11 +350,18 @@ export class Coordinator {
         });
       }
     }
-    const used=new Set(records.filter(r=>!r.closedAt).map(r=>r.sha256)),cache=dirname(dirname(this.paths.blobCache('00')));
-    for(const prefix of await readdir(cache).catch(()=>[] as string[]))
-      for(const blob of await readdir(join(cache,prefix)).catch(()=>[] as string[]))
-        if(!used.has(blob)){if(!options.dryRun)await rm(join(cache,prefix,blob),{force:true});removedBlobs.push(blob);}
-    return {state:options.dryRun?'preview':'collected',released,retained,removedBlobs};
+    const used=new Set(records.filter(r=>!r.closedAt).map(r=>r.sha256)),cache=dirname(dirname(this.paths.blobCache('00'))),now=options.now??Date.now();
+    for(const prefix of (await readdir(cache).catch(()=>[] as string[])).filter(p=>/^[a-f0-9]{2}$/.test(p)))
+      // Only finished entries: `.download-*` temporaries belong to a download in progress.
+      for(const blob of (await readdir(join(cache,prefix)).catch(()=>[] as string[])).filter(b=>/^[a-f0-9]{64}$/.test(b)&&b.startsWith(prefix))){
+        if(used.has(blob))continue;
+        const path=join(cache,prefix,blob),modified=await stat(path).then(st=>st.isFile()?st.mtimeMs:undefined,()=>undefined);
+        if(modified===undefined||now-modified<BLOB_CACHE_GRACE_MS)continue;
+        if(!options.dryRun)try{await rm(path,{force:true});}
+          catch(error){skippedBlobs.push({sha256:blob,reason:(error as NodeJS.ErrnoException).code==='EBUSY'||(error as NodeJS.ErrnoException).code==='EPERM'?'in use':(error as Error).message});continue;}
+        removedBlobs.push(blob);
+      }
+    return {state:options.dryRun?'preview':'collected',released,retained,removedBlobs,skippedBlobs};
   }
   /** Stops every worker of this owner (IPC owner shutdown or profile change). Working copies stay. */
   async dispose(){
