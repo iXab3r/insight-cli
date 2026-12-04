@@ -186,6 +186,8 @@ export class NativeServices {
   }
   private async pick(role:ServiceRole,key:string,launch:()=>Promise<ServiceLaunch>):Promise<Service|undefined>{
     const name=role+':'+key;let pool=this.pools.get(name);if(!pool){pool=[];this.pools.set(name,pool);}
+    // A retired service whose exit is proved holds nothing more: release it rather than keep it until maintenance.
+    for(const service of [...this.retired])if(service.busy===0&&service.exitedNow())this.retired.delete(service);
     for(let index=pool.length-1;index>=0;index--)if(pool[index]!.dead||pool[index]!.draining){this.retired.add(pool[index]!);pool.splice(index,1);}
     const idle=pool.find(service=>service.busy===0);if(idle)return idle;
     const starting=this.starting.get(name)??[];this.starting.set(name,starting);

@@ -295,7 +295,8 @@ public final class InsightNativeCheckout {
             String operation=text(q,"operation"),path=text(owner,"path"),name=path.substring(1);
             if(!abandoning&&(operation.equals("update")||operation.equals("checkin"))&&q.has("request")&&text(q,"request").matches("q_[a-f0-9-]{36}"))
                 preCall=Files.notExists(root.resolve("operations").resolve(text(q,"request")+"-"+operation+".json"),LinkOption.NOFOLLOW_LINKS);
-            server=new GhidraServerManager();server.connect();require(server.isConnected(),"Native repository disconnected");
+            // The bridge's connect() reports a failure as a response, not an exception: a refused connection retires the JVM too.
+            server=new GhidraServerManager();server.connect();if(!server.isConnected())poisoned=true;require(server.isConnected(),"Native repository disconnected");
             RepositoryAdapter repository=server.server().getRepository(text(owner,"repository"));repository.connect();
             require(repository.getUser().hasWritePermission()&&repository.getUser().getName().equals(System.getenv("GHIDRA_SERVER_USER")),"Publisher authority required");
             if(abandoning){
@@ -316,6 +317,7 @@ public final class InsightNativeCheckout {
             require(bound!=null&&bound.getName().equals(repository.getName())&&bound.getServerInfo().equals(repository.getServerInfo()),"Saved native repository binding changed");
             // A saved project's connection can be inactive under load; it reconnects once to its own, verified repository.
             if(!bound.isConnected())try{bound.connect();}catch(Exception reconnect){reconnect.printStackTrace(System.err);}
+            if(!bound.isConnected())poisoned=true;
             require(bound.isConnected(),"Saved native repository is not connected");
             DomainFile file=project.getProjectData().getFile(path);require(file!=null,"Native file missing");
             if(operation.equals("create")&&!file.isCheckedOut()){
