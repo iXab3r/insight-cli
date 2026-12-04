@@ -139,7 +139,7 @@ listen address and port. Profile setting: project name on the hub.
 
 ## Machine-local state
 
-Sessions, contexts and working copies (checkouts), operation journals, process receipts, the
+Sessions, contexts and working copies (checkouts), the
 Ghidra/JDK runtime, and a cache of downloaded binaries. Saved artifacts stay local until moved to
 the hub.
 
