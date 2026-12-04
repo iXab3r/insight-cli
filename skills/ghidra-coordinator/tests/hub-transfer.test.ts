@@ -56,7 +56,7 @@ test('export freezes a project, import verifies and preserves ids, the source ke
     assert.ok(a.ghidra.frozen.has(project.repository),'Ghidra makes every user read-only');
     const bundle=await readBundle(output);
     assert.deepEqual([bundle.project,bundle.targets,bundle.runtimeFingerprint],[project,[target],'fp-1']);
-    assert.deepEqual(bundle.files.map(f=>f.path).sort(),['blobs/'+file.sha256,'repository/00/00000000.prp','repository/00/~00000000.db/checkout.dat',
+    assert.deepEqual(bundle.files.map(f=>f.path).sort(),['blobs/'+file.sha256,'extensions/ledger/ledger.json','repository/00/00000000.prp','repository/00/~00000000.db/checkout.dat',
       'repository/00/~00000000.db/db.3.gbf','repository/00/~00000000.db/history.dat','repository/userAccess.acl']);
     assert.equal((await a.client.admin('export',{project:'demo',output})).state,'present','repeating an export verifies the existing bundle');
 
@@ -89,8 +89,8 @@ test('export freezes a project, import verifies and preserves ids, the source ke
 
     // Tombstone: the source names the new address; it checks nothing locally beyond the frozen state.
     await a.client.admin('state',{project:'demo',action:'tombstone',movedTo:'127.0.0.1:24102'});
-    for(const request of [a.client.project('demo'),a.client.targets(project.id)]){
-      const moved=await failure(request);assert.equal(moved.code,'hub.moved');assert.match(moved.message,/127\.0\.0\.1:24102/);
+    for(const request of [()=>a.client.project('demo'),()=>a.client.targets(project.id)]){
+      const moved=await failure(request());assert.equal(moved.code,'hub.moved');assert.match(moved.message,/127\.0\.0\.1:24102/);
     }
     assert.equal((await failure(a.client.admin('state',{project:'demo',action:'thaw'}))).code,'hub.moved');
     // Source data goes only with an explicit purge; then GC removes the unreferenced binary.

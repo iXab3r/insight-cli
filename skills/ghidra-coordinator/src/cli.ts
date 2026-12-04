@@ -318,7 +318,7 @@ export function createDefinition(options: Options = {}): CliDefinition {
       ...(['maxContexts','initialImportSeconds','saveSeconds','contextIdleMinutes'].includes(name!)?{normalize:(value:unknown)=>number(value,name==='maxContexts'?16:name==='saveSeconds'?3600:name==='contextIdleMinutes'?1440:86400,1)}:{})}))},
     builtins:[skillCommand()],
     commands:[
-      ...workCommands((c,action)=>action(workspace(c))),
+      ...workCommands((c,action)=>action(workspace(c)),c=>(options.hub??connectHub)(c)),
       ...artifactsCommands(),
       ...diagnosticsCommands(workspace),
       ...llvmCommands(workspace),
