@@ -35,6 +35,21 @@ public final class InsightNativeCheckout {
         }
     }
     static void require(boolean value,String reason){if(!value)throw new IllegalStateException(reason);}
+    /**
+     * Ghidra keeps one server adapter per host and port for the whole JVM, and every project opened through it adds a
+     * listener that reconnects with it. In a long-lived service those listeners accumulate across requests until a
+     * reconnect storm leaves the adapter disconnected for good. Each request therefore starts from a fresh adapter.
+     */
+    static void freshServerAdapter(){
+        String host=System.getenv("GHIDRA_SERVER_HOST"),port=System.getenv("GHIDRA_SERVER_PORT");
+        if(host!=null&&port!=null)try{ghidra.framework.client.ClientUtil.clearRepositoryAdapter(host,Integer.parseInt(port));}catch(RuntimeException ignored){/* The connect below reports it. */}
+    }
+    /** A lost server connection or a stale remote object: this JVM's server state is doubtful, so it serves no further request. */
+    static boolean connectionLost(Throwable failure){
+        for(Throwable t=failure;t!=null;t=t.getCause())
+            if(t instanceof ghidra.framework.client.NotConnectedException||t instanceof java.rmi.RemoteException)return true;
+        return false;
+    }
     static String text(JsonObject q,String name){return q.get(name).getAsString();}
     static final Gson GSON=new GsonBuilder().serializeNulls().create();
     static void write(Path path,Object value)throws Exception {
@@ -264,7 +279,7 @@ public final class InsightNativeCheckout {
     }
     /** One native checkout operation. Per-request state is reset, so a long-lived service handles requests independently. */
     static Map<String,Object> handle(Path requestFile){
-        Project project=null;GhidraServerManager server=null;
+        Project project=null;GhidraServerManager server=null;freshServerAdapter();
         // The journal of an Update or check-in is written right before Ghidra is called. A refusal before this call began
         // writing it, while the journal was positively absent when the request started, called nothing: "not sent".
         boolean preCall=false;intentStarted=false;
@@ -474,7 +489,7 @@ public final class InsightNativeCheckout {
             if(project!=null){project.close();project=null;}repository.disconnect();server.disconnect();server=null;
             return out;
         }catch(Throwable failure){failure.printStackTrace(System.err);
-            if(failure instanceof Error)poisoned=true;
+            if(failure instanceof Error||connectionLost(failure))poisoned=true;
             try{if(project!=null)project.close();}catch(Throwable cleanup){poisoned=true;}
             try{if(server!=null)server.disconnect();}catch(Throwable cleanup){poisoned=true;}
             if(java.awt.Window.getWindows().length>0)poisoned=true;

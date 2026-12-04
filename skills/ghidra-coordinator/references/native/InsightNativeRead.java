@@ -27,7 +27,7 @@ public final class InsightNativeRead {
     }
     /** One independent read. The server connection is closed after every request, also on failure. */
     static Map<String,Object> handle(Path requestFile){
-        GhidraServerManager server=null;
+        GhidraServerManager server=null;InsightNativeCheckout.freshServerAdapter();
         try {
             JsonObject q=JsonParser.parseString(Files.readString(requestFile)).getAsJsonObject();
             String repo=q.get("repository").getAsString(),path=q.get("path").getAsString(),sha=q.get("sourceSha").getAsString(),op=q.get("operation").getAsString();
@@ -73,7 +73,7 @@ public final class InsightNativeRead {
             if(after==null||!after.getFileID().equals(item.getFileID())||after.getVersion()<version)throw new SecurityException("Native item changed while reading its exact version");
             repository.disconnect();server.disconnect();server=null;return result;
         }catch(Throwable failure){failure.printStackTrace(System.err);
-            if(failure instanceof Error)poisoned=true;
+            if(failure instanceof Error||InsightNativeCheckout.connectionLost(failure))poisoned=true;
             try{if(server!=null)server.disconnect();}catch(Throwable cleanup){poisoned=true;}
             return unknown(failure);}
     }
