@@ -25,21 +25,45 @@ async function platformPackages(lock){
  });
 }
 
-async function platformArchives(lock,directory,offline){
+async function lockedArchives(records,directory,offline){
  const archives=[];
- for(const record of await platformPackages(lock)){
+ for(const record of records){
   const result=await runNpm(['pack',record.resolved,'--ignore-scripts','--json','--pack-destination',directory,...(offline?['--offline']:[])],{cwd:directory,maxBuffer:1024*1024});
   const packed=JSON.parse(result.stdout)[0],archive=join(directory,packed.filename);
-  assert.equal('sha512-'+createHash('sha512').update(await readFile(archive)).digest('base64'),record.integrity,'Platform archive integrity: '+record.path);
+  assert.equal('sha512-'+createHash('sha512').update(await readFile(archive)).digest('base64'),record.integrity,'Locked archive integrity: '+record.path);
   archives.push({path:record.path,archive});
  }
  return archives;
 }
 
+const platformArchives=async(lock,directory,offline)=>lockedArchives(await platformPackages(lock),directory,offline);
+
+/** Factory Core and IPC come from npm at exact versions; IPC pins exactly the same Core. */
+export function factoryPackages(lock,manifest){
+ const records=factoryNames.map(name=>{
+  const path='node_modules/'+name,entry=lock.packages[path];
+  assert.ok(entry,'Missing locked Factory package: '+name);
+  assert.match(manifest.dependencies[name],/^\d+\.\d+\.\d+$/,'Factory dependency must be an exact registry version: '+name);
+  assert.equal(entry.version,manifest.dependencies[name],'Locked Factory version: '+name);
+  assert.equal(entry.resolved,`https://registry.npmjs.org/${name}/-/${name.split('/')[1]}-${entry.version}.tgz`,'Factory must resolve from the public npm registry: '+name);
+  assert.match(entry.integrity,/^sha512-/,'Locked Factory integrity: '+name);
+  return {path,name,...entry};
+ });
+ assert.equal(records[1].dependencies['@eyeauras/cli-factory'],records[0].version,'IPC must pin the locked Core version');
+ return records;
+}
+
+/** Fetch (or, offline, reuse from the npm cache) the locked Factory archives and verify their npm integrity. */
+export const factoryArchives=async(lock,manifest,directory,offline)=>lockedArchives(factoryPackages(lock,manifest),directory,offline);
+
 /** Explicit acquisition step; subsequent packaging uses only the npm cache. */
 export async function cacheFactoryPlatforms(){
  const work=await mkdtemp(join(tmpdir(),'insight-factory-cache-'));
- try{await platformArchives(await json(join(root,'package-lock.json')),work,false);}
+ try{
+  const lock=await json(join(root,'package-lock.json'));
+  await factoryArchives(lock,await json(join(root,'skills/ghidra-coordinator/package.json')),work,false);
+  await platformArchives(lock,work,false);
+ }
  finally{await rm(work,{recursive:true,force:true});}
 }
 
@@ -55,15 +79,8 @@ export async function packCli(destination){
   // Bundle the whole locked runtime graph. Otherwise a fresh global install still
   // needs registry metadata for unbundled ranges, which npm ci does not cache.
   pkg.bundleDependencies=Object.keys(pkg.dependencies);
-  for(const [index,name] of factoryNames.entries()){
-   const proof=await json(join(root,'vendor',index===0?'factory-core-fcb793f.json':'provenance.json'));
-   assert.equal(proof.package,name);assert.equal(pkg.dependencies[name],proof.url);
-   assert.equal(lock.packages['node_modules/'+name].resolved,proof.url);
-   const bytes=await readFile(join(root,'vendor',proof.file));
-   assert.equal(createHash('sha256').update(bytes).digest('hex'),proof.sha256);
-   assert.equal('sha512-'+createHash('sha512').update(bytes).digest('base64'),lock.packages['node_modules/'+name].integrity);
-   pkg.dependencies[name]=proof.version;
-  }
+  // npm ci verifies the installed Factory bytes against these locked registry integrities.
+  await factoryArchives(lock,pkg,downloads,true);
   await writeFile(join(stage,'package.json'),JSON.stringify(pkg,null,2)+'\n');
   lock.name=pkg.name;lock.version=pkg.version;lock.packages['']=pkg;
   for(const [name,item] of Object.entries(lock.packages))if(item.link||name.startsWith('skills/'))delete lock.packages[name];

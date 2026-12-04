@@ -37,8 +37,11 @@ await store.set('default',values);await store.setPermissions('default',['ReadOnl
 ownerBin=join(root,'fixture-bin.mjs');
 const artifactDirectory=join(root,'artifacts');await mkdir(artifactDirectory);
 const packed=JSON.parse((await exec('npm',['pack','--ignore-scripts','--json','--workspace','@eyeauras/insight-cli','--pack-destination',artifactDirectory],{cwd:source})).stdout)[0];
+// The owner imports IPC directly; install the exact locked npm Factory archives (registry-independent URLs).
+const sourceLock=JSON.parse(await readFile(join(source,'package-lock.json'),'utf8'));
+const factoryArchives=['@eyeauras/cli-factory','@eyeauras/cli-factory-ipc'].map(name=>sourceLock.packages['node_modules/'+name].resolved);
 await writeFile(join(root,'package.json'),JSON.stringify({name:'disposable-insight-owner',version:'0.1.0',type:'module',files:['fixture-bin.mjs','fixture-config.json','.cli-package-build.json']}));
-await exec('npm',['install','--ignore-scripts','--no-audit','--no-fund',join(artifactDirectory,packed.filename),join(source,'vendor/factory-ipc-a2094fb.tgz')],{cwd:root,timeout:120000,maxBuffer:262144});
+await exec('npm',['install','--ignore-scripts','--no-audit','--no-fund',join(artifactDirectory,packed.filename),...factoryArchives],{cwd:root,timeout:120000,maxBuffer:262144});
 await cp(join(source,'scripts/fixtures/native-owner.mjs'),ownerBin);
 await writeFile(join(root,'fixture-config.json'),JSON.stringify({applicationId,appArguments:{AppName:applicationId,Profile:'default',Environment:{AppDomainDirectory:scratch,ApplicationExecutablePath:ownerBin,EnvironmentAppData:scratch,EnvironmentLocalAppData:scratch,ProcessId:1}}}),{mode:0o600});
 // The actual packaged CLI/Factory dependencies participate in wrapper runtime identity.

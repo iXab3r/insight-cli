@@ -32,7 +32,7 @@
   },
   "license": "MIT",
   "dependencies": {
-    "@eyeauras/cli-factory-ipc": "https://raw.githubusercontent.com/iXab3r/insight-cli/2d2a6006d1f83a54a4c645307f187bfd1fae4a74/vendor/factory-ipc-fcb793f.tgz",
-    "@eyeauras/cli-factory": "https://raw.githubusercontent.com/iXab3r/insight-cli/2d2a6006d1f83a54a4c645307f187bfd1fae4a74/vendor/factory-core-fcb793f.tgz"
+    "@eyeauras/cli-factory-ipc": "0.7.2",
+    "@eyeauras/cli-factory": "0.7.2"
   }
 }

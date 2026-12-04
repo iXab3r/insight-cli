@@ -1,6 +1,6 @@
 import {runNpm} from './npm-command.mjs';
 import {packageReadme} from './sync-package-readme.mjs';
-import {packCli} from './factory-bundle.mjs';
+import {factoryArchives,factoryPackages,packCli} from './factory-bundle.mjs';
 import {x as extractTar} from 'tar';
 import {readdir} from 'node:fs/promises';
 // Locked offline pack/install proof. npm ci setup populates the ordinary artifact cache.
@@ -9,9 +9,9 @@ const root=fileURLToPath(new URL('../',import.meta.url)),exec=promisify(execFile
 const keep=process.argv.includes('--keep-installed');
 const proof=await realpath(await mkdtemp(join(tmpdir(),'ip-'))),install=join(proof,'installed spaces-Ω');await mkdir(install);
 const endpointData=await realpath(await mkdtemp(join(process.platform==='win32'?tmpdir():'/tmp','ip-control-')));
-const provenance=JSON.parse(await readFile(join(root,'vendor/provenance.json'),'utf8'));
-const coreProvenance=JSON.parse(await readFile(join(root,'vendor/factory-core-fcb793f.json'),'utf8'));
-for(const record of [provenance,coreProvenance])assert.equal(createHash('sha256').update(await readFile(join(root,'vendor',record.file))).digest('hex'),record.sha256);
+const sourceCli=JSON.parse(await readFile(join(root,'skills/ghidra-coordinator/package.json'),'utf8'));
+const sourceLock=JSON.parse(await readFile(join(root,'package-lock.json'),'utf8'));
+const factory=factoryPackages(sourceLock,sourceCli);
 try{
  const artifacts=join(install,'artifacts');await mkdir(artifacts);
  const {packed:pack,manifest:cli}=await packCli(artifacts);
@@ -29,11 +29,9 @@ try{
  const manifest={name:'isolated-insight-proof',version:'1.0.0',private:true,type:'module',dependencies:{'@eyeauras/insight-cli':packageFile},devDependencies:sourcePackage.devDependencies};
  lock.name=manifest.name;lock.version=manifest.version;lock.packages['']=manifest;
  for(const [name,item]of Object.entries(lock.packages)){if(item.link||name.startsWith('skills/'))delete lock.packages[name];}
- const sourceCli=JSON.parse(await readFile(join(root,'skills/ghidra-coordinator/package.json'),'utf8'));
- for(const record of [provenance,coreProvenance]){
-  assert.equal(sourceCli.dependencies[record.package],record.url,'Build dependency must match the recorded immutable artifact');
-  assert.equal(cli.dependencies[record.package],record.version);
-  assert.ok(cli.bundleDependencies.includes(record.package));
+ for(const record of factory){
+  assert.equal(cli.dependencies[record.name],record.version,'Packed Factory dependency must match the locked registry version');
+  assert.ok(cli.bundleDependencies.includes(record.name));
  }
  lock.packages['node_modules/@eyeauras/insight-cli']={version:cli.version,resolved:packageFile,integrity:'sha512-'+createHash('sha512').update(await readFile(join(artifacts,pack.filename))).digest('base64'),dependencies:cli.dependencies,engines:cli.engines,bin:cli.bin,license:cli.license};
  await writeFile(join(install,'package.json'),JSON.stringify(manifest));await writeFile(join(install,'package-lock.json'),JSON.stringify(lock));
@@ -54,13 +52,14 @@ try{
   for(const entry of await readdir(expected,{withFileTypes:true})){
    const from=join(expected,entry.name),to=join(actual,entry.name);
    if(entry.isDirectory())await sameFiles(from,to);
-   else assert.deepEqual(await readFile(to),await readFile(from),'Global Factory bytes differ from prepared archive: '+entry.name);
+   else assert.deepEqual(await readFile(to),await readFile(from),'Global Factory bytes differ from the locked npm archive: '+entry.name);
   }
  }
- for(const record of [provenance,coreProvenance]){
-  const expected=join(proof,record.file+'.unpacked');await mkdir(expected);
-  await extractTar({file:join(root,'vendor',record.file),cwd:expected});
-  await sameFiles(join(expected,'package'),join(globalCli,'node_modules',record.package));
+ const registryArchives=join(proof,'factory-archives');await mkdir(registryArchives);
+ for(const [index,{archive}] of (await factoryArchives(sourceLock,sourceCli,registryArchives,true)).entries()){
+  const expected=archive+'.unpacked';await mkdir(expected);
+  await extractTar({file:archive,cwd:expected});
+  await sameFiles(join(expected,'package'),join(globalCli,'node_modules',factory[index].name));
  }
  const globalEnvironment=join(proof,'global-environment.mjs');
  await writeFile(globalEnvironment,`import{AppArguments}from ${JSON.stringify(pathToFileURL(join(globalCli,'node_modules/@eyeauras/cli-factory/dist/src/index.js')).href)};const original=AppArguments.CurrentEnvironment;AppArguments.CurrentEnvironment=()=>({...original(),EnvironmentAppData:${JSON.stringify(endpointData)},EnvironmentLocalAppData:${JSON.stringify(endpointData)}});`);

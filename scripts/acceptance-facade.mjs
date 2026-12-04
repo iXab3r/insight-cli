@@ -41,7 +41,6 @@ const artifact=await readFile(join(scratch,'artifacts',packed.filename));
 lock.packages['node_modules/@eyeauras/insight-cli']={version:cliManifest.version,resolved:manifest.dependencies['@eyeauras/insight-cli'],
   integrity:'sha512-'+createHash('sha512').update(artifact).digest('base64'),dependencies:cliManifest.dependencies,
   engines:cliManifest.engines,bin:cliManifest.bin,license:cliManifest.license};
-await cp(join(source,'vendor'),join(scratch,'vendor'),{recursive:true});
 await writeFile(join(scratch,'package.json'),JSON.stringify(manifest));await writeFile(join(scratch,'package-lock.json'),JSON.stringify(lock));
 await runNpm(['ci','--offline','--ignore-scripts','--no-audit','--no-fund'],{cwd:scratch,timeout:60000,maxBuffer:262144});
 await cp(join(source,'scripts/fixtures/facade-owner.mjs'),entry);
