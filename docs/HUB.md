@@ -46,7 +46,14 @@ version, data root and PID.
 1. Connect to the configured address. If it answers, use it.
 2. If an autostart registration exists, ask the OS to start it; otherwise start `hub run`
    detached. Wait until `/status` answers.
-3. The on-demand hub keeps running until `hub stop` or reboot. There is no idle shutdown.
+3. A hub started on demand exits after 30 minutes without requests and without a running Ghidra
+   Server. A hub started by autostart keeps running.
+
+**Ghidra Server only while used.** The hub process itself is light (Node, tens of MB, no CPU when
+idle). Ghidra Server is not: an idle Ghidra Server 12.1.2 JVM measured 170–200 MB working set
+(default heap and `-Xmx256m` alike). The hub therefore starts it on the first request that needs
+Ghidra (`POST /ghidra/ensure` before a client connects) and stops it after 10 minutes with no
+connected Ghidra clients, also in autostart mode. Starting it costs a few seconds once.
 
 In remote mode the CLI never starts anything; an unreachable hub is reported as unavailable.
 
@@ -177,8 +184,8 @@ listed and released by an explicit command.
 ## Protocol
 
 - HTTP + JSON for projects, targets, binaries and ledger; Ghidra Server protocol for repository data.
-- Changing requests carry a request id. A repeat with the same id returns the stored outcome and
-  does not run the operation again.
+- Changing requests are idempotent by their content (see Determinism): registering a known
+  `sha256` returns the existing target, uploading a present binary is a no-op.
 - On connect the client checks the hub API version and the Ghidra runtime fingerprint; a mismatch
   is a clear refusal, never a silent database upgrade.
 - **Hub unavailable:** open contexts keep working locally (reads, analysis, edits in the working
@@ -214,22 +221,32 @@ Reader/publisher passwords and roles, keystore and its password, identity token,
 tokens, external authenticated server mode (`auth login --role`), `ghidra server admin`,
 `server connect|disconnect`, and the #160 credential recovery.
 
+## Determinism: no journals, receipts or unknown states
+
+The system has one source of truth per kind of state: Ghidra Server and the working copy for
+programs (versions, checkouts, modified flag), `hub.db` for the registry, the OS for processes
+and autostart. Every command reads that truth and acts on it. Nothing else is persisted about
+an operation in progress.
+
+- No intent journals, completion receipts, process receipts, request ledgers or tickets.
+- No `blocked`/`unknown` outcomes. A command either does its work or fails with a concrete
+  reason (hub unavailable, merge conflict, invalid input).
+- Changing operations are idempotent by construction, not by stored request ids. Example: merge
+  publishes the working copy's changes; if a previous merge already checked them in, the checkout
+  is unmodified and merge returns the current version.
+- An interrupted operation leaves either the old or the new Ghidra state (check-in, checkout and
+  version creation are atomic on the server). The next command observes which one.
+- Ghidra recovery data after a crash is applied automatically on open.
+- `hub.db` writes are single SQLite transactions.
+
+Existing coordinator journals and receipts are removed in a follow-up issue; new hub code adds
+none.
+
 ## Agent documentation
 
-The skill references grew to about 21,500 words (recovery alone 2,600). Most of it describes
-internal receipts, journals and edge cases that an agent cannot act on. They are rewritten with
-the hub, with these rules:
-
-- Describe what an agent does, not how the coordinator proves it.
-- Recovery instructions live in command output: a refused or unknown outcome names the exact
-  next command. The docs state one rule: on `blocked`/`unknown`, run what the output says;
-  never repeat a changing command under a new request id.
-- Hub lifecycle, credentials and server administration are not agent topics. Agents need only
-  "if the hub is unavailable, report it".
-- Target layout: `SKILL.md` (entry, under 500 words) plus short references for open and research,
-  publish (merge/refresh), work ledger, tools (debugger, ILSpy, 7-Zip), and an operator reference
-  for hub setup, autostart, storage move and GC.
-- Generated help stays the syntax authority; references do not repeat flags.
+The current skill references (about 21,500 words, mostly internal receipts and edge cases) are
+deleted. New agent documentation is written after the hub and the coordinator simplification,
+in a separate issue. Until then the skills keep only a short entry pointing to generated help.
 
 ## Out of scope
 
