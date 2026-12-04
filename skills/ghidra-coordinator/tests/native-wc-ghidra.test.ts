@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,rm,stat,writeFile} from 'node:fs/promises';
+import {cp,mkdtemp,rm,stat,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {nativeInputs} from '../src/native-inputs.js';
@@ -102,13 +102,27 @@ test('working copies publish, merge, refuse conflicts, re-bind and release with 
   assert.deepEqual(await bob.update(repo,b),{state:'updated',version:5});
   assert.equal((await view(bob,b)).names['00401000'],'entry_from_alice');
 
+  // A check-in whose reply was lost after the server committed it: the copy still has its old base and its changes
+  // (simulated by restoring the copy as it was before the check-in). Repeating merge finds its own version and
+  // publishes nothing again.
+  await rename(alice,a,'entry_from_alice','entry_lost_reply');
+  const before=join(directory,'before-checkin');await cp(a.root,before,{recursive:true});
+  assert.deepEqual(await alice.checkin(repo,a,'lost reply'),{state:'published',version:6});
+  await rm(a.root,{recursive:true,force:true});await cp(before,a.root,{recursive:true});
+  // (The server's checkout record already names version 6 here; after a real lost reply it still names 5. The copy's own base is 5 either way.)
+  assert.deepEqual([(await alice.status(repo,a)).latestVersion,(await alice.status(repo,a)).modified],[6,true]);
+  assert.deepEqual(await alice.checkin(repo,a,'lost reply'),{state:'published',version:6});
+  assert.deepEqual(brief(await alice.status(repo,a)),{version:6,latestVersion:6,modified:false});
+  assert.deepEqual(await alice.checkin(repo,a,'lost reply'),{state:'unchanged',version:6});
+  assert.equal((await view(alice,a)).names['00401000'],'entry_lost_reply');
+
   // Release refuses unpublished work unless forced, ends the checkout and deletes the copy; repeating is a no-op.
   await bob.release(repo,b,false);
   await assert.rejects(stat(b.root));
-  await rename(alice,a,'entry_from_alice','entry_unpublished');
+  await rename(alice,a,'entry_lost_reply','entry_unpublished');
   await rejectsWith(alice.release(repo,a,false),'native.modified');
   await alice.release(repo,a,true);
   await assert.rejects(stat(a.root));
   await alice.release(repo,a,true);
-  assert.deepEqual(await alice.status(repo,a),{checkedOut:false,version:0,latestVersion:5,modified:false,checkoutId:null});
+  assert.deepEqual(await alice.status(repo,a),{checkedOut:false,version:0,latestVersion:6,modified:false,checkoutId:null});
 });

@@ -38,7 +38,9 @@ Principle: the user never has to think about the hub. A command that needs it fi
 or starts it. The hub keeps almost no lifecycle state of its own.
 
 **State on disk.** Only `hub.lock` in the data root: an OS file lock that guarantees one hub per
-data root, with the hub PID inside. No receipts, identity tokens or supervisor records. Whether a
+data root, with the hub PID inside. No receipts, identity tokens or supervisor records. A hub started
+detached or by the OS writes its log to `hub.log` in the data root (one previous file is kept as
+`hub.log.1`) and runs with the data root as its working directory. Whether a
 hub is running is answered by connecting to the configured port: `GET /status` returns hub id,
 version, data root and PID.
 
@@ -46,7 +48,8 @@ version, data root and PID.
 1. Connect to the configured address. If it answers, use it.
 2. If an autostart registration exists, ask the OS to start it; otherwise start `hub run`
    detached. Wait until `/status` answers.
-3. Idle exit: after 30 minutes without requests and without a running Ghidra Server the hub
+3. Idle exit: after 30 minutes without requests (and none in progress, e.g. a long upload) and
+   without a running Ghidra Server the hub
    checks the OS for an autostart registration of this installation. Registered: it keeps
    running. Not registered: it exits.
 
@@ -95,13 +98,23 @@ installed CLI entry point, so a CLI upgrade takes effect on the next hub start.
 **Binding at boot.** A configured listen address may not exist yet at boot (e.g. Tailscale is
 still starting). The hub retries binding until the address appears and reports this in `/status`.
 
-**Upgrade.** Clients compare the hub version with their own. A local hub of another version is
-restarted by the CLI when no client is connected; until then a compatible API is used and
-`hub status` shows the pending restart. An incompatible remote hub is refused with both versions
+**Upgrade.** Clients compare the hub version with their own. A local hub of an older version is
+restarted by a newer CLI when no Ghidra client is connected and no other request is in progress;
+until then a compatible API is used and `hub status` shows the pending restart. An older CLI never
+restarts a newer hub, so two installations do not restart it back and forth. An incompatible remote hub is refused with both versions
 in the message.
 
 **Configuration.** `hub config` shows and sets mode, remote address, listen address, port and data
 root. A change that needs a restart says so; it does not restart a running hub on its own.
+
+**Ghidra runtime of the hub.** The hub records the Ghidra runtime (Java, Ghidra home, fingerprint)
+it runs Ghidra Server with in `hub.db` and uses it on every start, including a start by the OS
+registration or a version restart. A hub without one adopts the runtime of the first local client
+(`hub service install` and a detached start also pass the caller's runtime as the initial one). A
+client with another runtime is refused with `hub.runtime_mismatch` naming both; the hub never
+switches silently. `hub config set --runtime profile` on the hub machine switches it to the selected
+profile's runtime while no Ghidra client is connected. A recorded runtime whose Java is gone is
+dropped, so the next local client provides one.
 
 ## Storage and garbage collection
 
@@ -110,7 +123,8 @@ Hub data root:
 ```
 <hub root>/
   hub.lock
-  hub.db        projects, targets, binary references (later: ledger)
+  hub.db        projects, targets, binary references, ledger, the hub's Ghidra runtime
+  hub.log       log of a detached or OS-started hub
   ghidra/       Ghidra Server repositories and users
   blobs/        binaries by sha256
 ```
@@ -124,9 +138,9 @@ GC runs on both sides and only removes what nothing references:
 
 | Command | Removes |
 |---|---|
-| `hub gc` | Ghidra items of deleted targets; binaries with no target; tombstones older than their notice period |
+| `hub gc` | Ghidra items of deleted targets; binaries that no target and no extension data (Work ledger attachments) references; tombstones older than their notice period |
 | `hub gc --versions <keep>` | Older Ghidra versions of each program beyond `<keep>` (explicit only) |
-| `gc` (machine) | Closed and released working copies; cached binaries of targets with no open context |
+| `gc` (machine) | Closed and released working copies; cached binaries that no open context of this profile uses and that were not used for a day (the cache is shared by the installation's profiles; files in use are skipped) |
 
 Checkouts left by a machine that no longer exists are listed by `hub checkouts` and released by
 `hub checkouts release` (explicit). GC never deletes unpublished work.
@@ -140,6 +154,12 @@ Checkouts left by a machine that no longer exists are listed by `hub checkouts` 
 | Remote | another machine's | — | this machine; no own hub |
 
 There is no separate local implementation of the registry or ledger. Offline work is a local hub.
+
+The listen address is a concrete address. Wildcards (`0.0.0.0`, `::`) are refused: Ghidra Server
+hands its listen address to clients as the address to dial. A hub on a non-loopback address also
+binds the loopback of the same family; clients on the hub machine, `hub status` and `hub stop` dial
+`127.0.0.1`, or `[::1]` for an IPv6 listen address. A remote IPv6 hub is written in brackets,
+e.g. `remote [fd7a:115c::5]:13100`.
 
 Installation settings: `hub` = `local` or `remote <host:port>`; for an own hub also data root,
 listen address and port. Profile setting: project name on the hub.
@@ -196,7 +216,8 @@ listed and released by an explicit command.
 - On connect the client checks the hub API version and the Ghidra runtime fingerprint; a mismatch
   is a clear refusal, never a silent database upgrade.
 - **Hub unavailable:** open contexts keep working locally (reads, analysis, edits in the working
-  copy). `merge`/refresh, new targets, binary download and `work` fail with an explicit
+  copy). A context whose worker stopped (idle, owner restart) starts it again from the working copy
+  at its last known repository address. `merge`/refresh, new targets, binary download and `work` fail with an explicit
   "hub unavailable" error. Nothing is queued silently.
 
 ## Moving between hubs
@@ -240,7 +261,10 @@ an operation in progress.
   reason (hub unavailable, merge conflict, invalid input).
 - Changing operations are idempotent by construction, not by stored request ids. Example: merge
   publishes the working copy's changes; if a previous merge already checked them in, the checkout
-  is unmodified and merge returns the current version.
+  is unmodified and merge returns the current version. If the reply of that check-in was lost after
+  the server committed it, the copy still has its old base and its changes; each check-in comment
+  names its checkout and local version, so the repeat finds that version in the repository history,
+  takes a fresh checkout instead of publishing again and returns that version.
 - An interrupted operation leaves either the old or the new Ghidra state (check-in, checkout and
   version creation are atomic on the server). The next command observes which one.
 - Ghidra recovery data after a crash is applied automatically on open.

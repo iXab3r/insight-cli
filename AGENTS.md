@@ -13,7 +13,7 @@ explicitly when automatic instruction loading is unavailable; do not create dupl
 
 | Surface | Read next |
 | --- | --- |
-| Ghidra target/context binding, journals, merge/refresh and publication | [coordinator maintainer](docs/roles/coordinator-maintainer.md) |
+| Ghidra target/context binding, merge/refresh and publication | [coordinator maintainer](docs/roles/coordinator-maintainer.md) |
 | Shared tool runtime or another tool adapter | [tool runtime](docs/TOOL-RUNTIME.md), [adding tools](docs/ADDING-TOOLS.md), plus the affected tool contract |
 | `work` ledger (`src/work/**`) | [Work ledger](docs/WORK.md) |
 | `SKILL.md`, references, packaging | [skill maintainer](docs/roles/skill-maintainer.md) |
@@ -30,16 +30,17 @@ the service coordinates shared publication. A local lock cannot enforce server a
 Ghidra owns merge semantics. Native merge/refresh must use its multi-user engine and native
 checkout ancestry/change sets; do not extend the coordinator's legacy scalar merger into an
 object merger or invent winners for native conflicts. The coordinator owns orchestration,
-authorization, journals, recovery and working-copy lifecycle. See the accepted architecture
+recovery and working-copy lifecycle. See the accepted architecture
 boundary in [design](docs/DESIGN.md#native-merge-ownership) and the
 [native CLI integration](docs/NATIVE-CLI-INTEGRATION.md). Existing scalar code is legacy,
 not a pattern for new native merge behavior.
 
-Use Ghidra's operation outcome, checkout identity, version and modification status for native
-Update, check-in and release; do not re-prove them by comparing database bytes. If a check-in reply
-is lost, preserve the project and freeze the lane until the request journal and repository history
-establish the outcome; release needs a separate check of local ownership, recovery data and
-remaining private files. Never retry a check-in blindly or expire a live owner.
+The [hub design](docs/HUB.md) replaces journals, receipts and request ids: every outcome is re-derived
+from Ghidra and hub state, and repeating a command converges. Use Ghidra's operation outcome, checkout
+identity, version and modification status for native Update, check-in and release; do not re-prove
+them by comparing database bytes. A check-in whose reply was lost is found in repository history (its
+version comment names the checkout and local version) against the copy's own checkout base, so a
+repeated merge never publishes twice. Never expire a live owner.
 Default tests are offline and platform-agnostic: a test never skips or changes its assertions by
 operating system. Fix or delete a platform-specific test; platform-only behavior belongs in a native
 Gherkin scenario. Real writes use only explicitly created disposable fixtures.

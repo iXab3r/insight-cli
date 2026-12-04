@@ -139,6 +139,33 @@ public final class InsightWcOps {
         require(file.isCheckedOut()&&file.getCheckoutStatus().getCheckoutId()==id&&file.getCheckoutStatus().getCheckoutVersion()==base,"A refused native merge changed the checkout");
     }
 
+    /**
+     * Names the check-in of one checkout and local version in its version comment. A version whose comment carries the
+     * marker of this checkout and this local version holds exactly this copy's content.
+     */
+    static String checkinMarker(long checkoutId,int localVersion){return "[insight checkout "+checkoutId+" local "+localVersion+"]";}
+    /**
+     * The checked-out file in the working copy: its checkout version is the base this copy holds (the server's checkout
+     * record may differ), its current version rises with every save into the working copy.
+     */
+    static ghidra.framework.store.FolderItem localItem(Project project,String path)throws Exception {
+        var item=((DefaultProjectData)project.getProjectData()).getPrivateFileSystem().getItem(parent(path),leaf(path));
+        if(item==null)throw new IllegalStateException("The working copy has no local file for "+path);
+        return item;
+    }
+    /**
+     * A server version after the copy's own base that this user checked in from this checkout and local version: an
+     * earlier check-in whose reply was lost after the server committed it. Ghidra updates the local checkout and then the
+     * server's checkout record only after that reply, so the copy still has its old base and its changes. 0 if none.
+     */
+    static int lostCheckin(DomainFile file,int base,String user,String marker)throws Exception {
+        for(var version:file.getVersionHistory())
+            if(version.getVersion()>base&&user.equals(version.getUser())&&version.getComment()!=null&&version.getComment().endsWith(marker))return version.getVersion();
+        return 0;
+    }
+    /** A stage left this long is an interrupted import; a younger one may belong to a concurrent import of the same user. */
+    static final long STALE_STAGE_MS=3_600_000L;
+
     static Map<String,Object> exists(JsonObject q)throws Exception {
         String path=text(q,"programPath");RepositoryAdapter repository=repository(q);
         try{return Map.of("exists",repository.getItem(parent(path),leaf(path))!=null);}finally{repository.disconnect();}
@@ -207,11 +234,16 @@ public final class InsightWcOps {
         try{
             var present=repository.getItem(folderPath,name);
             if(present!=null)return Map.of("state","exists","version",present.getVersion());
-            String stage="__insight_stage_"+repository.getUser().getName()+"_"+name;
-            // A stage of this client is only ever an interrupted earlier attempt of the same import.
-            if(repository.getItem(folderPath,stage)!=null){
-                for(var held:repository.getCheckouts(folderPath,stage))repository.terminateCheckout(folderPath,stage,held.getCheckoutId(),false);
-                repository.deleteItem(folderPath,stage,-1);
+            // One stage name per attempt: two imports of the same user (another session or process) never share a stage.
+            String prefix="__insight_stage_"+repository.getUser().getName()+"_"+name,stage=prefix+"_"+UUID.randomUUID().toString().replace("-","").substring(0,16);
+            long now=System.currentTimeMillis();
+            for(var item:repository.getItemList(folderPath)){
+                String found=item.getName();
+                if(!(found.equals(prefix)||found.startsWith(prefix+"_"))||now-item.getVersionTime()<STALE_STAGE_MS)continue;
+                try{
+                    for(var held:repository.getCheckouts(folderPath,found))repository.terminateCheckout(folderPath,found,held.getCheckoutId(),false);
+                    repository.deleteItem(folderPath,found,-1);
+                }catch(java.io.IOException gone){/* removed concurrently */}
             }
             Path temp=Path.of(text(q,"temp")),input=temp.resolve("input").resolve(text(q,"name").replaceAll("[\\\\/:*?\"<>|\\x00-\\x1f]","_"));
             Files.createDirectories(input.getParent());Files.copy(Path.of(text(q,"file")),input,StandardCopyOption.REPLACE_EXISTING);
@@ -296,7 +328,17 @@ public final class InsightWcOps {
             endStrayCheckouts(repository,locator,path,id);
             if(operation.equals("checkin")){
                 if(!file.modifiedSinceCheckout())return Map.of("state","unchanged","version",latest);
-                try{file.checkin(new DefaultCheckinHandler(text(q,"comment"),true,false),MONITOR);}
+                var local=localItem(project,path);int localBase=local.getCheckoutVersion();
+                String marker=checkinMarker(id,local.getCurrentVersion());
+                int lost=localBase<latest?lostCheckin(file,localBase,repository.getUser().getName(),marker):0;
+                if(lost>0){
+                    // The server holds this exact content as version `lost`: take a fresh checkout of the latest version instead of publishing it again.
+                    file.undoCheckout(false,true);file=file(project,path);
+                    endStrayCheckouts(repository,locator,path,-1);
+                    require(file.checkout(false,MONITOR),"Ghidra refused the checkout");
+                    return Map.of("state","published","version",lost);
+                }
+                try{file.checkin(new DefaultCheckinHandler(text(q,"comment")+"\n"+marker,true,false),MONITOR);}
                 catch(Throwable failure){
                     var unresolved=conflict(failure);if(unresolved==null)throw failure;
                     unchanged(file,id,base);return conflictResult(unresolved);
