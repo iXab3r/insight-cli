@@ -3,9 +3,9 @@ import {spawn,type ChildProcess} from 'node:child_process';
 import {mkdir,mkdtemp,rm} from 'node:fs/promises';
 import {createServer} from 'node:net';
 import {join} from 'node:path';
-import type {NativeWorker,RepositoryRef,WorkingCopy} from './contract.js';
+import type {NativeConflict,NativeWorker,RepositoryRef,WorkingCopy} from './contract.js';
 import {javaClasspathArguments} from '../tool-runtime/java-arguments.js';
-import {jvmArguments,jvmEnvironment,nativeError,parseReply,repositoryRequest,runJvm,Tail,type NativeRuntime} from './jvm.js';
+import {jvmArguments,jvmEnvironment,nativeError,parseReply,repositoryRequest,runJvm,Tail,versionResult,type NativeRuntime} from './jvm.js';
 
 export const freePort=()=>new Promise<number>((resolve,reject)=>{
   const server=createServer();server.once('error',reject);
@@ -27,12 +27,34 @@ export function bridgeRequest(endpoint:string,method:'GET'|'POST',path:string,pa
 
 export class JvmWorker implements NativeWorker {
   private schema?:Map<string,Descriptor>;
+  /** Requests on stdin, answered in order by `INSIGHT_WC_REPLY` lines. */
+  private readonly pending:{resolve:(value:Record<string,unknown>)=>void;reject:(error:Error)=>void}[]=[];
+  private lines='';
   readonly exited:Promise<void>;
   constructor(private readonly child:ChildProcess,readonly pid:number,readonly endpoint:string,readonly program:string,
     private readonly temp:string,private readonly stopped:()=>void){
     this.exited=new Promise(resolve=>{if(child.exitCode!==null||child.signalCode!==null)resolve();else child.once('close',()=>resolve());});
-    void this.exited.then(()=>{this.stopped();return rm(temp,{recursive:true,force:true}).catch(()=>{});});
+    void this.exited.then(()=>{
+      for(const p of this.pending.splice(0))p.reject(nativeError('failed','The worker exited before answering.'));
+      this.stopped();return rm(temp,{recursive:true,force:true}).catch(()=>{});
+    });
+    child.stdout?.on('data',(chunk:Buffer)=>{
+      const parts=(this.lines+chunk.toString()).split(/\r?\n/);this.lines=parts.pop()??'';
+      for(const line of parts.filter(l=>l.startsWith('INSIGHT_WC_REPLY '))){
+        const next=this.pending.shift();if(!next)continue;
+        try{next.resolve(parseReply(line,'','INSIGHT_WC_REPLY'));}catch(error){next.reject(error as Error);}
+      }
+    });
   }
+  private operate(request:Record<string,unknown>):Promise<Record<string,unknown>>{
+    if(!this.running||!this.child.stdin)return Promise.reject(nativeError('failed','The worker has stopped.'));
+    return new Promise((resolve,reject)=>{this.pending.push({resolve,reject});this.child.stdin!.write(JSON.stringify(request)+'\n');});
+  }
+  private async versioned<S extends string>(request:Record<string,unknown>,states:readonly S[]):Promise<{state:S;version:number}|NativeConflict|undefined>{
+    const value=await this.operate(request);return value.state==='reopen'?undefined:versionResult(value,states);
+  }
+  checkin(repository:RepositoryRef,comment:string){return this.versioned({operation:'checkin',...repositoryRequest(repository),comment},['published','unchanged'] as const);}
+  update(repository:RepositoryRef){return this.versioned({operation:'update',...repositoryRequest(repository)},['updated','current'] as const);}
   get running(){return this.child.exitCode===null&&this.child.signalCode===null;}
   private async descriptor(path:string):Promise<Descriptor|undefined>{
     if(!this.schema){

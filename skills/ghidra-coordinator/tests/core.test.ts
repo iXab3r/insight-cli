@@ -99,6 +99,32 @@ test('research writes merge, a second machine merges non-conflicting work, and a
   assert.deepEqual(await a.refresh(sa),{...sa,state:'current',version:3});
 });
 
+test('a running worker merges and refreshes on its open program and keeps serving it; a declining worker is stopped and the copy is used',async t=>{
+  const w=await world(t);w.native.workerOps=true;
+  const a=w.machine('a'),b=w.machine('b');
+  const opened=await a.open({file:w.file.path,session:'new'}),sa={session:opened.session,target:opened.target};
+  const other=await b.open({target:opened.target,session:'new'}),sb={session:other.session,target:other.target};
+  const worker=(m:Coordinator,s:Scope)=>m.diagnostics(s).then(d=>d.contexts[0]?.pid??null);
+  const pid=await worker(a,sa);
+  await set(a,sa,'name@401000','alpha');
+  assert.deepEqual(await a.merge(sa),{...sa,state:'published',version:2});
+  assert.deepEqual(await b.refresh(sb),{...sb,state:'updated',version:2});
+  assert.deepEqual(w.native.workerCalls,['checkin','update']);
+  assert.equal(w.native.workers.size,2,'both workers keep running');assert.equal(await worker(a,sa),pid);
+  assert.equal(await get(b,sb,'name@401000'),'alpha');
+  // A conflict found by the worker is refused like one found in the copy.
+  await set(a,sa,'name@402000','x');await set(b,sb,'name@402000','y');await a.merge(sa);
+  await assert.rejects(b.merge(sb),code('coordinator.conflict'));assert.equal(w.native.workers.size,2);
+  // A worker that cannot (e.g. a lost check-in) is stopped, and the copy publishes without it.
+  w.native.workerReopen=true;await b.discard(sb);await set(b,sb,'name@403000','z');
+  assert.deepEqual(await b.merge(sb),{...sb,state:'published',version:4});
+  assert.equal(w.native.workers.size,1);
+  // Merging with --close never goes through the worker: the copy is released.
+  w.native.workerCalls.length=0;w.native.workerReopen=false;await set(a,sa,'name@404000','w');
+  assert.deepEqual(await a.merge(sa,{close:true}),{...sa,state:'published',version:5,closed:true,released:true});
+  assert.deepEqual(w.native.workerCalls,[]);
+});
+
 test('a conflicting merge is refused and keeps the local change; discard drops it',async t=>{
   const w=await world(t),a=w.machine('a'),b=w.machine('b');
   const opened=await a.open({file:w.file.path,session:'new'}),sa={session:opened.session,target:opened.target};

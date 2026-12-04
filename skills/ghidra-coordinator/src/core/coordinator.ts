@@ -6,7 +6,7 @@ import {copyFile,mkdir,mkdtemp,readdir,readFile,rename,rm,stat,utimes,writeFile}
 import {basename,dirname,join} from 'node:path';
 import {CliError} from '@eyeauras/cli-factory';
 import type {HubClient,HubProject,HubTarget} from '../hub/contract.js';
-import type {CheckoutStatus,LoaderInputs,NativeGhidra,NativeWorker,RepositoryRef,WorkingCopy} from '../native/contract.js';
+import type {CheckoutStatus,LoaderInputs,NativeConflict,NativeGhidra,NativeWorker,RepositoryRef,WorkingCopy} from '../native/contract.js';
 import {localPaths,programPath} from './layout.js';
 import {properties} from '../hub/repository.js';
 
@@ -252,12 +252,22 @@ export class Coordinator {
     if(current.timer)clearTimeout(current.timer);
     try{await current.worker.save();}finally{this.running.delete(this.key(s));await current.worker.stop();}
   }
-  /** Stops the worker and runs one native step that needs the server. */
-  private native<T>(s:Scope,action:(native:NativeGhidra,ref:RepositoryRef,copy:WorkingCopy)=>Promise<T>,closedOk=false):Promise<T> {
+  /**
+   * Stops the worker and runs one native step that needs the server. With `inWorker`, a running worker that can do the
+   * step does it on its open program, which stays open (no JVM start, no program reopen); `undefined` falls back.
+   */
+  private native<T>(s:Scope,action:(native:NativeGhidra,ref:RepositoryRef,copy:WorkingCopy)=>Promise<T>,closedOk=false,
+    inWorker?:(worker:NativeWorker,ref:RepositoryRef)=>Promise<T|undefined>):Promise<T> {
     return this.ordered(s,async()=>{
       if(closedOk){if(!await this.record(s))failure('coordinator.notFound','No context for this session and target.',{...s});}
       else await this.context(s);
       const {native,ref}=await this.repository();
+      const current=this.running.get(this.key(s));
+      if(inWorker&&current){
+        await current.worker.save();
+        const result=await inWorker(current.worker,ref);
+        if(result!==undefined){this.touch(s);return result;}
+      }
       await this.stopWorker(s);
       return action(native,ref,this.copy(s));
     });
@@ -269,20 +279,29 @@ export class Coordinator {
 
   /** Publishes the working copy with Ghidra's merge. An unmodified copy returns `unchanged`, so repeating is safe. */
   async merge(s:Scope,options:{comment?:string;close?:boolean}={}) {
-    const result=await this.native(s,async(native,ref,copy)=>{
-      const outcome=await native.checkin(ref,copy,options.comment??'insight-cli merge');
+    const comment=options.comment??'insight-cli merge';
+    const published=(outcome:{state:'published'|'unchanged';version:number}|NativeConflict)=>{
       if(outcome.state==='conflict')this.conflict(s,outcome,'Merge');
-      if(options.close){await native.release(ref,copy,false);await rm(this.recordPath(s),{force:true});}
       return outcome as {state:'published'|'unchanged';version:number};
+    };
+    const result=await this.native(s,async(native,ref,copy)=>{
+      const outcome=published(await native.checkin(ref,copy,comment));
+      if(options.close){await native.release(ref,copy,false);await rm(this.recordPath(s),{force:true});}
+      return outcome;
+    },false,options.close?undefined:async(worker,ref)=>{
+      // Merging keeps the context: the worker publishes from its open program and goes on serving it.
+      const outcome=await worker.checkin?.(ref,comment);return outcome&&published(outcome);
     });
     return {...s,state:result.state,version:result.version,...(options.close?{closed:true,released:true}:{})};
   }
   /** Merges newer server versions into the working copy. */
   async refresh(s:Scope) {
-    const result=await this.native(s,async(native,ref,copy)=>{
-      const outcome=await native.update(ref,copy);if(outcome.state==='conflict')this.conflict(s,outcome,'Refresh');
+    const updated=(outcome:{state:'updated'|'current';version:number}|NativeConflict)=>{
+      if(outcome.state==='conflict')this.conflict(s,outcome,'Refresh');
       return outcome as {state:'updated'|'current';version:number};
-    });
+    };
+    const result=await this.native(s,async(native,ref,copy)=>updated(await native.update(ref,copy)),false,
+      async(worker,ref)=>{const outcome=await worker.update?.(ref);return outcome&&updated(outcome);});
     return {...s,state:result.state,version:result.version};
   }
   /** Drops local changes and checks out the latest version again. */

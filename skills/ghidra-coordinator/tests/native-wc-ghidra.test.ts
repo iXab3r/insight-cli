@@ -125,4 +125,34 @@ test('working copies publish, merge, refuse conflicts, re-bind and release with 
   await assert.rejects(stat(a.root));
   await alice.release(repo,a,true);
   assert.deepEqual(await alice.status(repo,a),{checkedOut:false,version:0,latestVersion:6,modified:false,checkoutId:null});
+
+  // Inside running workers: check-in and Update run on the open program, which stays open and shows the new version.
+  const c:WorkingCopy={root:join(directory,'copies','c'),programPath:PROGRAM},d:WorkingCopy={root:join(directory,'copies','d'),programPath:PROGRAM};
+  await alice.checkout(repo,c);await bob.checkout(repo,d);
+  const names=async(w:NativeWorker)=>Object.fromEntries(((await call(w,'GET','/find_functions')).functions as {name:string;address:string}[]).map(f=>[f.address,f.name]));
+  const renameIn=async(w:NativeWorker,from:string,to:string)=>assert.equal((await call(w,'POST','/rename_function',{old_name:from,new_name:to})).status,'success');
+  const wc=await alice.startWorker(repo,c,'headless'),wd=await bob.startWorker(repo,d,'headless');
+  try{
+    await renameIn(wc,'entry_lost_reply','entry_in_worker');await wc.save();
+    assert.deepEqual(await wc.checkin!(repo,'in worker'),{state:'published',version:7});
+    assert.deepEqual(await wc.checkin!(repo,'in worker'),{state:'unchanged',version:7});
+    assert.deepEqual(await wd.update!(repo),{state:'updated',version:7});
+    assert.deepEqual(await wd.update!(repo),{state:'current',version:7});
+    assert.equal((await names(wd))['00401000'],'entry_in_worker');
+    // Conflicting edits: the worker's check-in is refused and its open program keeps the local change.
+    await renameIn(wc,'gamma_from_alice','gamma_c');await wc.save();
+    assert.deepEqual(await wc.checkin!(repo,'gamma c'),{state:'published',version:8});
+    await renameIn(wd,'gamma_from_alice','gamma_d');await wd.save();
+    assert.equal((await wd.checkin!(repo,'gamma d'))?.state,'conflict');
+    assert.equal((await names(wd))['00401020'],'gamma_d');
+    // Unsaved changes or another repository address: the worker declines and changes nothing.
+    await renameIn(wc,'entry_in_worker','entry_unsaved');
+    assert.equal(await wc.checkin!(repo,'unsaved'),undefined);
+    await wc.save();
+    assert.equal(await wc.checkin!({...repo,port:repo.port+1},'elsewhere'),undefined);
+    assert.equal((await names(wc))['00401000'],'entry_unsaved');
+  }finally{await wc.stop();await wd.stop();}
+  assert.deepEqual(brief(await alice.status(repo,c)),{version:8,latestVersion:8,modified:true});
+  assert.deepEqual(brief(await bob.status(repo,d)),{version:7,latestVersion:8,modified:true});
+  assert.deepEqual(await alice.checkin(repo,c,'after worker'),{state:'published',version:9});
 });

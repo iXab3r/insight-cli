@@ -58,16 +58,28 @@ export class FakeNative implements NativeGhidra {
   async status(r:RepositoryRef,copy:WorkingCopy){return this.view(r,copy);}
   /** Repository addresses workers were started with (a worker opens its copy locally even when that address is unreachable). */
   readonly workerRefs:RepositoryRef[]=[];
+  /** Workers publish and update on their open program (like the real worker); `workerReopen` makes them decline. */
+  workerOps=false;workerReopen=false;
+  readonly workerCalls:string[]=[];
   async startWorker(r:RepositoryRef,copy:WorkingCopy){this.idle(copy);
     const c=this.copies.get(copy.root);if(!c)throw new Error('no checkout');this.workerRefs.push(r);
-    const w=new FakeWorker(c,()=>{if(this.workers.get(copy.root)===w)this.workers.delete(copy.root);});this.workers.set(copy.root,w);return w;}
+    const w=new FakeWorker(c,()=>{if(this.workers.get(copy.root)===w)this.workers.delete(copy.root);});this.workers.set(copy.root,w);
+    if(this.workerOps){
+      w.checkin=async(ref)=>{this.workerCalls.push('checkin');return this.workerReopen?undefined:this.publish(ref,copy);};
+      w.update=async(ref)=>{this.workerCalls.push('update');return this.workerReopen?undefined:this.pull(ref,copy);};
+    }
+    return w;}
   private idle(copy:WorkingCopy){if(this.workers.has(copy.root))throw Object.assign(new Error('A worker is running on this working copy; stop it first.'),{code:'native.busy'});}
   async checkin(r:RepositoryRef,copy:WorkingCopy,_comment:string):Promise<{state:'published'|'unchanged';version:number}|NativeConflict>{
-    this.idle(copy);const c=this.copies.get(copy.root)!,item=this.item(r,copy);if(!c.modified)return {state:'unchanged',version:item.versions.length};
+    this.idle(copy);return this.publish(r,copy);}
+  private publish(r:RepositoryRef,copy:WorkingCopy):{state:'published'|'unchanged';version:number}|NativeConflict{
+    const c=this.copies.get(copy.root)!,item=this.item(r,copy);if(!c.modified)return {state:'unchanged',version:item.versions.length};
     const merged=this.merge(c,item);if('state' in merged)return merged;item.versions.push(merged.fields);c.base=item.versions.length;c.fields={...merged.fields};c.modified=false;
     return {state:'published',version:item.versions.length};}
   async update(r:RepositoryRef,copy:WorkingCopy):Promise<{state:'updated'|'current';version:number}|NativeConflict>{
-    this.idle(copy);const c=this.copies.get(copy.root)!,item=this.item(r,copy);if(c.base===item.versions.length)return {state:'current',version:c.base};
+    this.idle(copy);return this.pull(r,copy);}
+  private pull(r:RepositoryRef,copy:WorkingCopy):{state:'updated'|'current';version:number}|NativeConflict{
+    const c=this.copies.get(copy.root)!,item=this.item(r,copy);if(c.base===item.versions.length)return {state:'current',version:c.base};
     const merged=this.merge(c,item);if('state' in merged)return merged;c.fields=merged.fields;c.base=item.versions.length;return {state:'updated',version:c.base};}
   private merge(c:Copy,item:Item):{fields:Record<string,string>}|NativeConflict{
     const base=item.versions[c.base-1]!,latest=item.versions.at(-1)!,fields={...latest};let conflicts=0;
@@ -84,6 +96,8 @@ export class FakeWorker implements NativeWorker {
   private alive=true;
   private exit!:()=>void;
   readonly exited=new Promise<void>(resolve=>{this.exit=resolve;});
+  checkin?:NativeWorker['checkin'];
+  update?:NativeWorker['update'];
   constructor(private readonly copy:Copy,private readonly stopped:()=>void){}
   /** The worker process dies on its own: requests fail, the layer forgets it and `exited` resolves. */
   crash(){this.alive=false;this.stopped();this.exit();}

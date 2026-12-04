@@ -4,6 +4,8 @@ import com.xebyte.headless.GhidraMCPHeadlessServer;
 import com.xebyte.headless.HeadlessProgramProvider;
 import ghidra.GhidraApplicationLayout;
 import ghidra.framework.Application;
+import ghidra.framework.client.RepositoryAdapter;
+import ghidra.util.exception.FileInUseException;
 import ghidra.framework.GhidraApplicationConfiguration;
 import ghidra.framework.main.FrontEndTool;
 import ghidra.framework.model.*;
@@ -18,6 +20,10 @@ import javax.swing.SwingUtilities;
  * A worker on one working copy (#161): the GhidraMCP bridge on a loopback port, no token.
  * stdin carries the worker's lifetime: `stop` or end of input saves changed programs into the working copy
  * and exits, so a worker never outlives its owner. stdout carries one `INSIGHT_WC_READY <json>` line.
+ * Other stdin lines are requests `{"operation":"checkin"|"update",host,port,repository[,comment]}`, answered in order by one
+ * `INSIGHT_WC_REPLY <json>` line each: native check-in and Update run on the open program, which Ghidra moves onto the
+ * new version itself, so nothing is reopened. `{"state":"reopen"}` means this worker cannot (another repository address,
+ * a lost check-in, an open transaction): the owner stops it and repeats the request through InsightWcOps.
  * Args: <request json> with root, programPath, port, mode and optionally host, port, repository.
  */
 public final class InsightWcWorker {
@@ -34,13 +40,43 @@ public final class InsightWcWorker {
             InsightWcOps.recover(file);
         }finally{project.close();}
     }
+    /** One check-in or Update of the open program; the owner saved it first. */
+    static Map<String,Object> operate(Project project,String path,JsonObject q)throws Exception {
+        InsightWcOps.initialize();
+        RepositoryAdapter repository=project.getProjectData().getRepository();
+        if(repository==null)throw new InsightWcOps.Refusal("invalid","The working copy is not a shared project");
+        ServerInfo bound=repository.getServerInfo();
+        // A new address needs a re-bind, which reopens the project: the owner does that with the program closed.
+        if(!bound.getServerName().equalsIgnoreCase(InsightWcOps.text(q,"host"))||bound.getPortNumber()!=q.get("port").getAsInt()
+            ||!repository.getName().equals(InsightWcOps.text(q,"repository")))return Map.of("state","reopen");
+        try{if(!repository.isConnected())repository.connect();}
+        catch(IOException unreachable){throw new InsightWcOps.Refusal("unavailable","Ghidra Server "+bound+" is not reachable");}
+        if(!repository.isConnected())throw new InsightWcOps.Refusal("unavailable","Ghidra Server "+bound+" is not reachable");
+        DomainFile file=InsightWcOps.file(project,path);
+        if(file==null||!file.isCheckedOut())throw new InsightWcOps.Refusal("not_found","The working copy has no checkout");
+        // Unsaved changes would be left out of the check-in; with an open transaction Ghidra refuses to move the open program.
+        if(file.isChanged())return Map.of("state","reopen");
+        try{
+            return switch(InsightWcOps.text(q,"operation")){
+                case "checkin"->InsightWcOps.checkin(project,repository,file,path,InsightWcOps.text(q,"comment"),true);
+                case "update"->InsightWcOps.update(project,repository,file,path);
+                default->throw new InsightWcOps.Refusal("invalid","Unknown worker operation");
+            };
+        }catch(FileInUseException busy){return Map.of("state","reopen");}
+    }
+    static Map<String,Object> reply(Project project,String path,String line){
+        try{return operate(project,path,JsonParser.parseString(line).getAsJsonObject());}
+        catch(InsightWcOps.Refusal refusal){return Map.of("error",refusal.code,"message",refusal.getMessage());}
+        catch(Throwable failure){failure.printStackTrace(System.err);
+            return Map.of("error","failed","message",failure.getClass().getSimpleName()+": "+Objects.toString(failure.getMessage(),""));}
+    }
     public static void main(String[] args){
         PrintStream out=new PrintStream(new FileOutputStream(FileDescriptor.out),true,StandardCharsets.UTF_8);System.setOut(System.err);
         try{
             JsonObject q=JsonParser.parseString(args[0]).getAsJsonObject();
             String root=java.nio.file.Path.of(InsightWcOps.text(q,"root")).toAbsolutePath().toString(),path=InsightWcOps.text(q,"programPath"),port=InsightWcOps.text(q,"bridgePort");
             Map<String,Object> ready=new LinkedHashMap<>();ready.put("pid",ProcessHandle.current().pid());ready.put("port",Integer.parseInt(port));
-            Runnable stop;
+            Runnable stop;Project[] active=new Project[1];
             if(InsightWcOps.text(q,"mode").equals("gui")){
                 var configuration=new GhidraApplicationConfiguration();configuration.setShowSplashScreen(false);
                 Application.initializeApplication(new GhidraApplicationLayout(),configuration);
@@ -61,6 +97,7 @@ public final class InsightWcWorker {
                     }catch(Exception failure){throw new RuntimeException(failure);}
                 });
                 // The caller opens the program in a tool through the bridge and saves through it before stopping.
+                active[0]=opened[0];
                 stop=()->{try{SwingUtilities.invokeAndWait(()->opened[0].close());}catch(Exception failure){failure.printStackTrace(System.err);}};
             }else{
                 NamingPolicy.getInstance().setStrictNamingEnforcement(false,"insight facade");
@@ -78,6 +115,7 @@ public final class InsightWcWorker {
                 DomainFile file=InsightWcOps.file(provider.getProject(),path);
                 // The provider's own open writes nothing, so an untouched checkout stays unmodified.
                 Program program=provider.openDomainFile(file);
+                active[0]=provider.getProject();
                 ready.put("program",program.getDomainFile().getPathname());ready.put("readOnly",!program.getDomainFile().canSave()||!program.isChangeable());
                 stop=()->{
                     for(Program open:provider.getAllOpenPrograms())
@@ -88,7 +126,8 @@ public final class InsightWcWorker {
             ready.put("root",root);
             out.println("INSIGHT_WC_READY "+InsightWcOps.GSON.toJson(ready));out.flush();
             try(var input=new BufferedReader(new InputStreamReader(System.in,StandardCharsets.UTF_8))){
-                for(String line;(line=input.readLine())!=null&&!line.trim().equals("stop");){}
+                for(String line;(line=input.readLine())!=null&&!line.trim().equals("stop");)
+                    if(line.trim().startsWith("{")){out.println("INSIGHT_WC_REPLY "+InsightWcOps.GSON.toJson(reply(active[0],path,line)));out.flush();}
             }catch(IOException closed){/* The owner is gone: stop as if asked. */}
             stop.run();
             System.exit(0);

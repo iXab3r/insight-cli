@@ -1,8 +1,8 @@
 // NativeGhidra over one-shot Ghidra JVMs (#161). Every answer comes from Ghidra's own state.
 import {rm} from 'node:fs/promises';
 import {resolve} from 'node:path';
-import type {CheckoutStatus,LoaderInputs,NativeConflict,NativeGhidra,NativeWorker,RepositoryRef,WorkingCopy} from './contract.js';
-import {nativeError,repositoryRequest,runHelper,runOperation,type NativeRuntime} from './jvm.js';
+import type {CheckoutStatus,LoaderInputs,NativeGhidra,NativeWorker,RepositoryRef,WorkingCopy} from './contract.js';
+import {nativeError,repositoryRequest,runHelper,runOperation,versionResult,type NativeRuntime} from './jvm.js';
 import {startWorker,type JvmWorker} from './worker.js';
 
 export function checkoutStatus(value:Record<string,unknown>):CheckoutStatus{
@@ -10,11 +10,7 @@ export function checkoutStatus(value:Record<string,unknown>):CheckoutStatus{
   if(typeof value.checkedOut!=='boolean'||typeof value.modified!=='boolean'||!(value.checkoutId===null||typeof value.checkoutId==='string'))throw nativeError('failed','Malformed native status.');
   return {checkedOut:value.checkedOut,version:number('version'),latestVersion:number('latestVersion'),modified:value.modified,checkoutId:value.checkoutId};
 }
-export function versionResult<S extends string>(value:Record<string,unknown>,states:readonly S[]):{state:S;version:number}|NativeConflict{
-  if(value.state==='conflict')return {state:'conflict',conflicts:Number(value.conflicts)||1,summary:String(value.summary??'Ghidra needs a decision')};
-  if(!states.includes(value.state as S)||typeof value.version!=='number')throw nativeError('failed','Malformed native result.');
-  return {state:value.state as S,version:value.version};
-}
+export {versionResult};
 
 /** Loader choices as InsightWcOps reads them. */
 export function loaderRequest(l:LoaderInputs|undefined):Record<string,unknown>{

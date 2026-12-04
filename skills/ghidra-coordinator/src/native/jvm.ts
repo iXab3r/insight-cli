@@ -4,7 +4,7 @@ import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {nativeJvmDirectories} from '../native-inputs.js';
 import {javaClasspathArguments} from '../tool-runtime/java-arguments.js';
-import type {RepositoryRef} from './contract.js';
+import type {NativeConflict,RepositoryRef} from './contract.js';
 
 /** A resolved Ghidra runtime. `classpath` already starts with the compiled helper classes. */
 export interface NativeRuntime {
@@ -51,6 +51,12 @@ export function parseReply(stdout:string,stderr='',prefix='INSIGHT_WC'):Record<s
     throw nativeError(code,String(value.message??value.error));
   }
   return value;
+}
+
+export function versionResult<S extends string>(value:Record<string,unknown>,states:readonly S[]):{state:S;version:number}|NativeConflict{
+  if(value.state==='conflict')return {state:'conflict',conflicts:Number(value.conflicts)||1,summary:String(value.summary??'Ghidra needs a decision')};
+  if(!states.includes(value.state as S)||typeof value.version!=='number')throw nativeError('failed','Malformed native result.');
+  return {state:value.state as S,version:value.version};
 }
 
 /** Keeps the last `limit` characters of a stream. */

@@ -34,6 +34,13 @@ export interface NativeWorker {
   stop():Promise<void>;
   /** Resolves when the worker process has exited, whether stopped or crashed. */
   readonly exited?:Promise<void>;
+  /**
+   * NativeGhidra.checkin / update on the open program, which stays open: Ghidra moves it onto the new version. The caller
+   * saves first. `undefined` = this worker cannot (another repository address, a lost check-in, an open transaction);
+   * the caller stops it and uses NativeGhidra. Optional for fakes.
+   */
+  checkin?(repository:RepositoryRef,comment:string):Promise<{state:'published'|'unchanged';version:number}|NativeConflict|undefined>;
+  update?(repository:RepositoryRef):Promise<{state:'updated'|'current';version:number}|NativeConflict|undefined>;
 }
 
 /** Explicit loader choices for the first import of a program (all optional). */
@@ -68,11 +75,11 @@ export interface NativeGhidra {
   /**
    * Publishes the working copy's changes with Ghidra's native merge, keeping the checkout.
    * Unmodified copy -> 'unchanged' with the current version (this is what makes repeats safe).
-   * The caller stops the copy's worker first.
+   * The caller stops the copy's worker first, or uses NativeWorker.checkin.
    */
   checkin(repository:RepositoryRef,copy:WorkingCopy,comment:string):
     Promise<{state:'published'|'unchanged';version:number}|NativeConflict>;
-  /** Merges newer server versions into the working copy (Ghidra Update). Caller stops the worker first. */
+  /** Merges newer server versions into the working copy (Ghidra Update). Caller stops the worker first, or uses NativeWorker.update. */
   update(repository:RepositoryRef,copy:WorkingCopy):Promise<{state:'updated'|'current';version:number}|NativeConflict>;
   /** Drops local changes: undo checkout and check out the latest version again. Caller stops the worker first. */
   discard(repository:RepositoryRef,copy:WorkingCopy):Promise<CheckoutStatus>;

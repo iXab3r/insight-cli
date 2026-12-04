@@ -278,6 +278,49 @@ public final class InsightWcOps {
             return Map.of("state","published","version",repository.getItem(folderPath,name).getVersion());
         }finally{if(project!=null)project.close();repository.disconnect();}
     }
+    /**
+     * Native check-in of the copy's checkout, keeping it checked out. The program may be open in a worker (`inUse`): Ghidra
+     * then moves the open, saved program onto the new version itself. An open program cannot take a fresh checkout, so a
+     * lost check-in found there answers `reopen` and the caller repeats the check-in with the program closed.
+     */
+    static Map<String,Object> checkin(Project project,RepositoryAdapter repository,DomainFile file,String path,String comment,boolean inUse)throws Exception {
+        long id=file.getCheckoutStatus().getCheckoutId();int base=file.getCheckoutStatus().getCheckoutVersion(),latest=file.getLatestVersion();
+        endStrayCheckouts(repository,project.getProjectLocator(),path,id);
+        if(!file.modifiedSinceCheckout())return Map.of("state","unchanged","version",latest);
+        var local=localItem(project,path);int localBase=local.getCheckoutVersion();
+        String marker=checkinMarker(id,local.getCurrentVersion());
+        int lost=localBase<latest?lostCheckin(file,localBase,repository.getUser().getName(),marker):0;
+        if(lost>0){
+            if(inUse)return Map.of("state","reopen");
+            // The server holds this exact content as version `lost`: take a fresh checkout of the latest version instead of publishing it again.
+            file.undoCheckout(false,true);file=file(project,path);
+            endStrayCheckouts(repository,project.getProjectLocator(),path,-1);
+            require(file.checkout(false,MONITOR),"Ghidra refused the checkout");
+            return Map.of("state","published","version",lost);
+        }
+        try{file.checkin(new DefaultCheckinHandler(comment+"\n"+marker,true,false),MONITOR);}
+        catch(Throwable failure){
+            var unresolved=conflict(failure);if(unresolved==null)throw failure;
+            unchanged(file,id,base);return conflictResult(unresolved);
+        }
+        require(file.isCheckedOut()&&!file.modifiedSinceCheckout(),"Native check-in did not keep a clean checkout");
+        // Ghidra creates no version when the merged copy equals the latest one (its changes were already published).
+        int published=file.getCheckoutStatus().getCheckoutVersion();
+        return Map.of("state",published>latest?"published":"unchanged","version",published);
+    }
+    /** Native Update of the copy's checkout to the latest version; an open, saved program is moved onto it by Ghidra. */
+    static Map<String,Object> update(Project project,RepositoryAdapter repository,DomainFile file,String path)throws Exception {
+        long id=file.getCheckoutStatus().getCheckoutId();int base=file.getCheckoutStatus().getCheckoutVersion(),latest=file.getLatestVersion();
+        endStrayCheckouts(repository,project.getProjectLocator(),path,id);
+        if(base>=latest)return Map.of("state","current","version",base);
+        try{file.merge(false,MONITOR);}
+        catch(Throwable failure){
+            var unresolved=conflict(failure);if(unresolved==null)throw failure;
+            unchanged(file,id,base);return conflictResult(unresolved);
+        }
+        int now=file.getCheckoutStatus().getCheckoutVersion();require(now>=latest,"Native Update did not reach the latest version");
+        return Map.of("state","updated","version",now);
+    }
     static Map<String,Object> copy(JsonObject q,String operation)throws Exception {
         String path=text(q,"programPath");ProjectLocator locator=locator(q);boolean present=locator.getMarkerFile().exists();
         if(operation.equals("status")&&!present){
@@ -324,41 +367,10 @@ public final class InsightWcOps {
                 require(file.checkout(false,MONITOR),"Ghidra refused the checkout");file=file(project,path);
             }
             recover(file);
-            long id=file.getCheckoutStatus().getCheckoutId();int base=file.getCheckoutStatus().getCheckoutVersion(),latest=file.getLatestVersion();
-            endStrayCheckouts(repository,locator,path,id);
-            if(operation.equals("checkin")){
-                if(!file.modifiedSinceCheckout())return Map.of("state","unchanged","version",latest);
-                var local=localItem(project,path);int localBase=local.getCheckoutVersion();
-                String marker=checkinMarker(id,local.getCurrentVersion());
-                int lost=localBase<latest?lostCheckin(file,localBase,repository.getUser().getName(),marker):0;
-                if(lost>0){
-                    // The server holds this exact content as version `lost`: take a fresh checkout of the latest version instead of publishing it again.
-                    file.undoCheckout(false,true);file=file(project,path);
-                    endStrayCheckouts(repository,locator,path,-1);
-                    require(file.checkout(false,MONITOR),"Ghidra refused the checkout");
-                    return Map.of("state","published","version",lost);
-                }
-                try{file.checkin(new DefaultCheckinHandler(text(q,"comment")+"\n"+marker,true,false),MONITOR);}
-                catch(Throwable failure){
-                    var unresolved=conflict(failure);if(unresolved==null)throw failure;
-                    unchanged(file,id,base);return conflictResult(unresolved);
-                }
-                require(file.isCheckedOut()&&!file.modifiedSinceCheckout(),"Native check-in did not keep a clean checkout");
-                // Ghidra creates no version when the merged copy equals the latest one (its changes were already published).
-                int published=file.getCheckoutStatus().getCheckoutVersion();
-                return Map.of("state",published>latest?"published":"unchanged","version",published);
-            }
-            if(operation.equals("update")){
-                if(base>=latest)return Map.of("state","current","version",base);
-                try{file.merge(false,MONITOR);}
-                catch(Throwable failure){
-                    var unresolved=conflict(failure);if(unresolved==null)throw failure;
-                    unchanged(file,id,base);return conflictResult(unresolved);
-                }
-                int now=file.getCheckoutStatus().getCheckoutVersion();require(now>=latest,"Native Update did not reach the latest version");
-                return Map.of("state","updated","version",now);
-            }
+            if(operation.equals("checkin"))return checkin(project,repository,file,path,text(q,"comment"),false);
+            if(operation.equals("update"))return update(project,repository,file,path);
             require(operation.equals("checkout")||operation.equals("discard"),"Unknown operation "+operation);
+            endStrayCheckouts(repository,locator,path,file.getCheckoutStatus().getCheckoutId());
             return status(repository,file,path);
         }finally{
             if(project!=null)try{project.close();}catch(RuntimeException closed){/* closed while re-binding */}
