@@ -344,7 +344,9 @@ public final class InsightWcOps {
                     unchanged(file,id,base);return conflictResult(unresolved);
                 }
                 require(file.isCheckedOut()&&!file.modifiedSinceCheckout(),"Native check-in did not keep a clean checkout");
-                return Map.of("state","published","version",file.getCheckoutStatus().getCheckoutVersion());
+                // Ghidra creates no version when the merged copy equals the latest one (its changes were already published).
+                int published=file.getCheckoutStatus().getCheckoutVersion();
+                return Map.of("state",published>latest?"published":"unchanged","version",published);
             }
             if(operation.equals("update")){
                 if(base>=latest)return Map.of("state","current","version",base);
