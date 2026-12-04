@@ -6,15 +6,17 @@ checks that all 210 mappings resolve to the actual command tree and that the eig
 remain accounted for. Keep the table format intact when editing. This structural check is separate
 from behavioral acceptance, and no generic raw-MCP passthrough satisfies this ledger.
 
-Rows marked `removed` were served by the per-profile owned Ghidra Server and its projects; the hub
-replaces them ([hub design](HUB.md), #161). Commands whose features depended on the previous contexts
-(debugger, GUI, version tracking, archive and similar) keep their names and report `not_available`
-until they return in a later wave.
+Rows marked `removed` were served by the per-profile owned Ghidra Server and its projects, which the
+hub replaces ([hub design](HUB.md), #161), or by the external archive service, whose stored tokens the
+hub model does not keep. GUI, program export, formats, libraries, version tracking, plugins and
+`changes compare` run on the working copies again; `changes compare` without `--other-target` compares
+the working copy with the version it is based on. The `debugger` commands keep their names and report
+`not_available` until they return.
 
 The command tree also has surfaces beyond the 210 pinned operations: bounded native replacements
 for the upstream `/find_dead_code` and `/detect_crypto_constants` stubs, VT/FID/BSim, DB differences,
 byte/assembly/context editing, formats, GDT, namespaces, typed IR, live/trace operations, managed SDK
-modules, native capability inventories, owned GUI plugin enablement and per-context synchronization.
+modules, native capability inventories and owned GUI plugin enablement.
 They do not change the 210 mappings or the eight controls.
 
 ## Facade-owned byte reference candidates
@@ -191,8 +193,8 @@ explicit intent/permissions; automatic cleanup is confined to verified owned res
 | Source operation | Facade action | Mode | Access | Scope | Effect/outcome class |
 | --- | --- | --- | --- | --- | --- |
 | `/apply_function_documentation` | `ghidra documentation apply` | gui + headless | WRITE | C | program state |
-| `/archive_ingest_function` | `ghidra archive ingest-function` | gui + headless | WRITE | C | archive |
-| `/archive_ingest_program` | `ghidra archive ingest-program` | gui + headless | WRITE | C | archive |
+| `/archive_ingest_function` | `removed (#161: the external archive service needed stored tokens)` | gui + headless | WRITE | C | archive |
+| `/archive_ingest_program` | `removed (#161: the external archive service needed stored tokens)` | gui + headless | WRITE | C | archive |
 | `/batch_string_anchor_report` | `ghidra documentation batch-string-anchor-report` | gui + headless | READ_ONLY | C | query |
 | `/bulk_fuzzy_match` | `ghidra documentation bulk-fuzzy-match` | gui + headless | READ_ONLY | X | query |
 | `/compare_programs_documentation` | `ghidra documentation compare` | gui + headless | READ_ONLY | X | query |

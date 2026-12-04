@@ -48,6 +48,11 @@ import {createNativeGhidra} from './native/index.js';
 import type {HubClient} from './hub/contract.js';
 import type {NativeGhidra} from './native/contract.js';
 import {unavailableCommands} from './unavailable.js';
+import {ProgramFiles,programFileCommands} from './program-files.js';
+import {UserInterface,uiCommands} from './ui.js';
+import {VersionTracking,trackingCommands} from './version-tracking.js';
+import {parseDomainJson} from './json.js';
+import type {LoaderInputs} from './native/contract.js';
 
 export interface Options {
   runtime?: CliRuntime;
@@ -75,6 +80,9 @@ class Owner {
   }
   core(c:CommandContext){return this.profile(c).core;}
   research(c:CommandContext){return this.profile(c).research;}
+  files(c:CommandContext){return new ProgramFiles(this.core(c));}
+  ui(c:CommandContext){return new UserInterface(this.core(c));}
+  tracking(c:CommandContext){return new VersionTracking(this.core(c));}
   /** Local target and artifact store of the non-Ghidra tools and the Work ledger. */
   workspace(c:CommandContext){const profile=this.profile(c);return profile.workspace??=new Workspace(join(analysisDirectory(c),'workspace'),c.profile.name);}
   async runtime<T>(c:CommandContext,action:()=>Promise<T>,quiescent=true):Promise<T>{
@@ -130,12 +138,27 @@ const fields=[
   ['contextIdleMinutes','--context-idle-minutes <minutes>','Idle minutes after the last command before a context worker stops (default 15, range 1–1440)'],
   ['debuggerPython','--debugger-python <path>','Optional Python executable for a configured debugger offer'],
   ['windbgDir','--windbg-dir <path>','Optional Windows debugger runtime directory'],
-  ['archiveUrl','--archive-url <url>','Explicit archive service base URL (disabled by default)'],
 ];
 const mode=(value:unknown):ToolMode|undefined=>{
   if(value===undefined)return;
   if(value!=='headless'&&value!=='gui')fail('invalid','Mode must be headless or gui.');return value;
 };
+/** Explicit loader choices for the first import (`formats loaders` lists what a file supports). */
+function loaderInputs(o:Record<string,unknown>):LoaderInputs|undefined {
+  const l:LoaderInputs={};
+  if(o.language!==undefined)l.language=text(o.language,256);
+  if(o.compilerSpec!==undefined){if(o.language===undefined)fail('invalid','--compiler-spec needs --language.');l.compilerSpec=text(o.compilerSpec,256);}
+  if(o.imageBase!==undefined){const base=text(o.imageBase,32).replace(/^0x/i,'');if(!/^[a-f0-9]{1,16}$/i.test(base))fail('invalid','--image-base must be a hexadecimal address.');l.imageBase=base.toLowerCase();}
+  if(o.loader!==undefined)l.loader=text(o.loader,512);
+  if(o.loaderOptions!==undefined){
+    if(o.loader===undefined)fail('invalid','--loader-options needs --loader.');
+    let value:unknown;try{value=parseDomainJson(text(o.loaderOptions,16000));}catch{fail('invalid','--loader-options must be a JSON object.');}
+    const options=object(value);
+    for(const [name,item] of Object.entries(options))if(!['string','number','boolean'].includes(typeof item))fail('invalid','Loader option '+name+' must be a string, number or boolean.');
+    l.loaderOptions=options as Record<string,string|number|boolean>;
+  }
+  return Object.keys(l).length?l:undefined;
+}
 const targetView=(target:ReturnType<Workspace['target']>)=>({target:target.id,name:target.name,binarySha256:target.binarySha256,size:target.size,createdAt:target.createdAt});
 
 /** Core context commands: open, publish, refresh, discard, close and collection on the hub. */
@@ -149,20 +172,33 @@ function coreCommands(owner:Owner,options:Options):CommandDefinition[] {
     ]),
     command('open [input]','Open a file or a hub target in a session; the first machine imports and publishes version 1',async({args,options:o},c)=>{
       if(Boolean(args.input)===Boolean(o.target))fail('invalid','Supply exactly one input path or --target.');
-      const session=text(o.session);
+      const session=text(o.session),loader=loaderInputs(o);
       return core(c).open({...(args.input?{file:resolve(c.cwd,text(args.input,4096))}:{target:id(o.target,'--target')}),session:session==='new'?session:id(session,'--session'),
-        analysis:o.analysis===true,...(mode(o.mode)?{mode:mode(o.mode)!}:{}),timeoutSeconds:ghidraBudget(c.profile.values,'import')/1000});
+        analysis:o.analysis===true,...(mode(o.mode)?{mode:mode(o.mode)!}:{}),timeoutSeconds:ghidraBudget(c.profile.values,'import')/1000,...(loader?{loader}:{})});
     },{permission:Permission.Update,options:[{flags:'--session <id>',description:'Use new for independent work, or an existing session',required:true},
       {flags:'--target <id>',description:'Open a registered target instead of supplying a file'},
       {flags:'--mode <mode>',description:'headless (default) or gui'},
       {flags:'--analysis',description:'Run full automatic analysis when this machine imports the target first'},
-      {flags:'--no-analysis',description:'Skip initial automatic analysis (the default)'}]}),
+      {flags:'--no-analysis',description:'Skip initial automatic analysis (the default)'},
+      {flags:'--language <id>',description:'Loader language when this machine imports the target first (e.g. x86:LE:32:default)'},
+      {flags:'--compiler-spec <id>',description:'Compiler spec for --language'},
+      {flags:'--image-base <address>',description:'Image base applied at the first import'},
+      {flags:'--loader <name>',description:'Installed loader name or class from formats loaders'},
+      {flags:'--loader-options <json>',description:'Named primitive loader options; requires --loader'}]}),
     command('status','Without selectors: Ghidra runtime readiness. With --session/--target: checkout version, latest version, modified flag and worker',({options:o},c)=>{
       if(o.session===undefined&&o.target===undefined)return new RuntimeManager(c).status();
       if(o.session===undefined||o.target===undefined)fail('invalid','Supply both --session and --target, or neither for runtime status.');
       return core(c).status(scope(o));
     },{permission:Permission.ReadOnly,options:scoped.map(({required:_,...option})=>option)}),
     command('save','Save the worker\'s program into the working copy',({options:o},c)=>core(c).saveWorkingCopy(scope(o)),{permission:Permission.Update,options:scoped}),
+    command('save-all','Save every running context of a session into its working copy',({options:o},c)=>core(c).saveAll(id(o.session,'--session')),
+      {permission:Permission.Update,options:[{flags:'--session <id>',description:'Session whose contexts are saved',required:true}]}),
+    command('diagnostics','Hub, native runtime and worker state',[
+      command('lifecycle','Hub availability, native runtime and the contexts and workers of this machine',({options:o},c)=>{
+        if((o.session===undefined)!==(o.target===undefined)&&o.target!==undefined)fail('invalid','--target needs --session.');
+        return core(c).diagnostics(o.session===undefined?undefined:{session:id(o.session,'--session'),target:o.target===undefined?'':id(o.target,'--target')});
+      },{permission:Permission.ReadOnly,options:scoped.map(({required:_,...option})=>option)}),
+    ]),
     command('merge','Publish the working copy with Ghidra\'s merge; an unmodified copy returns unchanged',({options:o},c)=>core(c).merge(scope(o),{...(o.comment===undefined?{}:{comment:text(o.comment,4096)}),close:Boolean(o.close)}),
       {permission:Permission.Update,options:[...scoped,{flags:'--comment <text>',description:'Check-in comment'},{flags:'--close',description:'Release the working copy after publishing'}]}),
     command('refresh','Merge newer published versions into the working copy',({options:o},c)=>core(c).refresh(scope(o)),{permission:Permission.Update,options:scoped}),
@@ -273,7 +309,7 @@ export function createDefinition(options: Options = {}): CliDefinition {
   const research=(c:CommandContext)=>owner.research(c),workspace=(c:CommandContext)=>owner.workspace(c);
   const ghidra=extendQueries(extendQueries(extendQueries([...coreCommands(owner,options),...researchCommands(owner)],queryCommands(research)),mutationCommands(research)),
     [...codeReferenceCommands(research),...stringAnchorCommands(research),...contextDiagnosticCommands(research),...sdkCommands(research),...crossCommands(research),
-      ...extensionCommands(c=>new Extensions(join(analysisDirectory(c),'workspace'))),...utilityCommands(),...runtimeCommands((c,action,quiescent)=>owner.runtime(c,action,quiescent))]);
+      ...extensionCommands(c=>new Extensions(join(analysisDirectory(c),'workspace'))),...programFileCommands(c=>owner.files(c)),...uiCommands(c=>owner.ui(c)),...trackingCommands(c=>owner.tracking(c)),...utilityCommands(),...runtimeCommands((c,action,quiescent)=>owner.runtime(c,action,quiescent))]);
   const definition:CliDefinition={
     name:'insight-cli',applicationId:'insight-cli',version:packageVersion,description:'Reverse-engineering toolbox with shared Ghidra analysis through a hub',
     resources:[owner],permissions:{categories:[{name:'Destructive',description:'Explicit deletion or replacement of retained research data',enabledByDefault:false}]},...(options.runtime?{runtime:options.runtime}:{}),

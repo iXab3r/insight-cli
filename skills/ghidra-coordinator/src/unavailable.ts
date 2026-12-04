@@ -5,15 +5,10 @@ import {fail} from './model.js';
 
 /** Leaves under `ghidra` that are not available in this build. Paths already present are skipped. */
 export const unavailableLeaves:readonly string[]=[
-  'archive ingest-function','archive ingest-program','changes compare',
   'debugger dynamic-to-static','debugger interrupt','debugger launch','debugger launch-offers','debugger list-breakpoints','debugger modules',
   'debugger object-values','debugger objects','debugger read-memory','debugger registers','debugger remove-breakpoint','debugger resume',
   'debugger schedule','debugger set-breakpoint','debugger stack-trace','debugger static-to-dynamic','debugger status','debugger step',
   'debugger timeline','debugger traces','debugger write-memory','debugger write-register',
-  'diagnostics lifecycle','diagnostics timings','extensions capabilities','formats export','formats exporters','formats loaders',
-  'libraries bsim-query','libraries build-bsim','libraries build-fid','libraries fid-query','plugins list','plugins set','program export',
-  'save-all','sync-policy get','sync-policy set','types archive-export','ui cursor','ui goto','ui prompt-policy','ui tools',
-  'version-tracking create','version-tracking decide','version-tracking list','version-tracking markup','version-tracking matches',
 ];
 const message=(path:string)=>'ghidra '+path+' is not available in this build; returns in wave 2.';
 function leaf(path:string):CommandDefinition {

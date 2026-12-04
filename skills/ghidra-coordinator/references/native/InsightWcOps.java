@@ -3,6 +3,16 @@ import ghidra.GhidraApplicationLayout;
 import ghidra.app.plugin.core.analysis.AutoAnalysisManager;
 import ghidra.app.util.importer.AutoImporter;
 import ghidra.app.util.importer.MessageLog;
+import ghidra.app.util.Option;
+import ghidra.app.util.bin.ByteProvider;
+import ghidra.app.util.bin.RandomAccessByteProvider;
+import ghidra.app.util.opinion.LoadResults;
+import ghidra.app.util.opinion.LoadSpec;
+import ghidra.app.util.opinion.Loader;
+import ghidra.program.model.lang.*;
+import ghidra.program.util.DefaultLanguageService;
+import ghidra.util.classfinder.ClassSearcher;
+import java.math.BigInteger;
 import ghidra.framework.*;
 import ghidra.framework.client.*;
 import ghidra.framework.data.*;
@@ -133,6 +143,63 @@ public final class InsightWcOps {
         String path=text(q,"programPath");RepositoryAdapter repository=repository(q);
         try{return Map.of("exists",repository.getItem(parent(path),leaf(path))!=null);}finally{repository.disconnect();}
     }
+    /** Loads `input` into memory with Ghidra's best guess, or with the explicit language, compiler spec, loader and options. */
+    static LoadResults<? extends DomainObject> load(JsonObject q,Path input,Object consumer)throws Exception {
+        String selected=q.has("loader")?text(q,"loader"):"";Language language=null;CompilerSpec compiler=null;
+        try{
+            if(q.has("language"))language=DefaultLanguageService.getLanguageService().getLanguage(new LanguageID(text(q,"language")));
+            else if(q.has("compilerSpec"))throw new Refusal("invalid","A compiler spec needs an explicit language");
+            if(language!=null)compiler=q.has("compilerSpec")?language.getCompilerSpecByID(new CompilerSpecID(text(q,"compilerSpec"))):language.getDefaultCompilerSpec();
+        }catch(LanguageNotFoundException|CompilerSpecNotFoundException unknown){throw new Refusal("invalid",unknown.getMessage());}
+        if(selected.isEmpty()){
+            if(q.has("loaderOptions"))throw new Refusal("invalid","Loader options need an explicit loader");
+            return language==null?AutoImporter.importByUsingBestGuess(input.toFile(),null,"/",consumer,new MessageLog(),MONITOR):
+                AutoImporter.importByLookingForLcs(input.toFile(),null,"/",language,compiler,consumer,new MessageLog(),MONITOR);
+        }
+        Loader loader=null;
+        for(Loader candidate:ClassSearcher.getInstances(Loader.class))
+            if(candidate.getClass().getName().equals(selected)||candidate.getClass().getSimpleName().equals(selected)||candidate.getName().equals(selected)){
+                if(loader!=null)throw new Refusal("invalid","Loader "+selected+" is ambiguous");loader=candidate;}
+        if(loader==null)throw new Refusal("invalid","Unknown loader "+selected+"; see ghidra formats loaders");
+        ByteProvider provider=new RandomAccessByteProvider(input.toFile());
+        try{
+            LoadSpec spec=null;
+            for(LoadSpec candidate:loader.findSupportedLoadSpecs(provider)){
+                if(language!=null){spec=new LoadSpec(loader,candidate.getDesiredImageBase(),new LanguageCompilerSpecPair(language.getLanguageID(),compiler.getCompilerSpecID()),true);break;}
+                if(candidate.isPreferred()&&candidate.isComplete()){spec=candidate;break;}
+            }
+            if(spec==null)throw new Refusal("invalid","Loader "+selected+" cannot load this file without an explicit --language");
+            Language effective=language!=null?language:spec.getLanguageCompilerSpec()==null?null:DefaultLanguageService.getLanguageService().getLanguage(spec.getLanguageCompilerSpec().languageID);
+            List<Option> options;
+            try{options=InsightSdkFiles.configured(loader.getDefaultOptions(provider,spec,null,false,false),q.has("loaderOptions")?q.getAsJsonObject("loaderOptions"):new JsonObject(),effective==null?null:effective.getAddressFactory());}
+            catch(IllegalArgumentException invalid){throw new Refusal("invalid",invalid.getMessage());}
+            String error=loader.validateOptions(provider,spec,options,null);if(error!=null)throw new Refusal("invalid","Loader rejected the options: "+error);
+            var loaded=loader.load(new Loader.ImporterSettings(provider,text(q,"name"),null,"/",false,spec,options,consumer,new MessageLog(),MONITOR));
+            if(loaded==null)throw new Refusal("invalid","Loader "+selected+" produced no program");
+            return loaded;
+        }finally{provider.close();}
+    }
+    static void imageBase(Program program,String hex){
+        int tx=program.startTransaction("Initial image base");boolean ok=false;
+        try{program.setImageBase(program.getAddressFactory().getDefaultAddressSpace().getAddress(new BigInteger(hex,16).longValue()),true);ok=true;}
+        catch(Exception invalid){throw new Refusal("invalid","Image base "+hex+" cannot be applied: "+invalid.getMessage());}
+        finally{program.endTransaction(tx,ok);}
+    }
+    /** Writes one repository version of the program as a packed file. */
+    static Map<String,Object> export(JsonObject q)throws Exception {
+        String path=text(q,"programPath");RepositoryAdapter repository=repository(q);Project project=null;
+        try{
+            var item=repository.getItem(parent(path),leaf(path));
+            if(item==null)throw new Refusal("not_found","Program "+path+" does not exist in repository "+repository.getName());
+            int version=q.has("version")&&q.get("version").getAsInt()>0?q.get("version").getAsInt():item.getVersion();
+            if(version>item.getVersion())throw new Refusal("not_found","Version "+version+" of "+path+" does not exist");
+            project=new Manager().createProject(new ProjectLocator(Path.of(text(q,"temp")).toAbsolutePath().toString(),"export"),repository,false);
+            DomainFile file=file(project,path);if(file==null)throw new Refusal("not_found","Program "+path+" is not visible in the repository");
+            Object consumer=new Object();DomainObject program=file.getReadOnlyDomainObject(consumer,version,MONITOR);
+            try{program.saveToPackedFile(Path.of(text(q,"output")).toFile(),MONITOR);}finally{program.release(consumer);}
+            return Map.of("version",version);
+        }finally{if(project!=null)project.close();repository.disconnect();}
+    }
     /** Import into memory, publish under a per-client stage name, then move it into place: the server move refuses an existing item. */
     static Map<String,Object> importPublish(JsonObject q)throws Exception {
         String path=text(q,"programPath"),folderPath=parent(path),name=leaf(path);
@@ -149,10 +216,11 @@ public final class InsightWcOps {
             Path temp=Path.of(text(q,"temp")),input=temp.resolve("input").resolve(text(q,"name").replaceAll("[\\\\/:*?\"<>|\\x00-\\x1f]","_"));
             Files.createDirectories(input.getParent());Files.copy(Path.of(text(q,"file")),input,StandardCopyOption.REPLACE_EXISTING);
             Object consumer=new Object();DomainFile created;
-            var loaded=AutoImporter.importByUsingBestGuess(input.toFile(),null,"/",consumer,new MessageLog(),MONITOR);
+            var loaded=load(q,input,consumer);
             try{
-                if(loaded==null||loaded.size()<1)throw new Refusal("invalid","Ghidra could not import "+text(q,"name"));
-                Program program=loaded.getPrimaryDomainObject();
+                if(loaded==null||loaded.size()<1||!(loaded.getPrimaryDomainObject() instanceof Program))throw new Refusal("invalid","Ghidra could not import "+text(q,"name"));
+                Program program=(Program)loaded.getPrimaryDomainObject();
+                if(q.has("imageBase"))imageBase(program,text(q,"imageBase"));
                 if(q.get("analysis").getAsBoolean()){
                     // Like Ghidra's headless analyzer: a timeout stops analysis and keeps what was analysed.
                     TaskMonitor monitor=q.has("timeoutSeconds")?TimeoutTaskMonitor.timeoutIn(q.get("timeoutSeconds").getAsLong(),TimeUnit.SECONDS):MONITOR;
@@ -257,6 +325,7 @@ public final class InsightWcOps {
         String operation=text(q,"operation");
         if(operation.equals("exists"))return exists(q);
         if(operation.equals("import"))return importPublish(q);
+        if(operation.equals("export"))return export(q);
         return copy(q,operation);
     }
     public static void main(String[] args){

@@ -14,7 +14,7 @@ export type {NativeRuntime} from './jvm.js';
 /** The runtime of resolved inputs with helper classes compiled under `directory`. */
 export async function nativeRuntime(inputs:NativeInputs,directory:string,temp:string,c?:CommandContext,user=clientUserName()):Promise<NativeRuntime>{
   const classes=await nativeHelpers(directory,inputs,c);
-  return {java:inputs.java,ghidraHome:inputs.ghidraHome,classpath:classes+delimiter+inputs.classpath,jvm:nativeExtensionArguments(inputs),user,temp};
+  return {java:inputs.java,ghidraHome:inputs.ghidraHome,classpath:classes+delimiter+inputs.classpath,jvm:nativeExtensionArguments(inputs),user,temp,extensionRoots:inputs.extensionRoots??[]};
 }
 
 /** Resolves the profile's Ghidra runtime and returns the native layer bound to it. */

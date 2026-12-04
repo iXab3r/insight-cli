@@ -57,12 +57,13 @@ export function sdkCommands(research:(c:CommandContext)=>Research):CommandDefini
         const input=resolve(c.cwd,String(p.input));if((await stat(input)).size>67108864)fail('limit','Type archive exceeds 64 MiB.');delete p.input;p.input_path=input;
       }
       if(entry.write)return api.mutate(selected,operation,p);
-      const other=entry.pair?{session:o.otherSession===undefined?selected.session:id(o.otherSession),target:id(o.otherTarget)}:undefined;
+      // Without --other-target a comparison uses the version this working copy is based on.
+      const other=entry.pair?o.otherTarget===undefined?'base' as const:{session:o.otherSession===undefined?selected.session:id(o.otherSession),target:id(o.otherTarget)}:undefined;
       const value=object(other?await api.crossRead(selected,other,operation,p):await api.read(selected,operation,p));
       if(Buffer.byteLength(JSON.stringify(value))>1048576)fail('limit','SDK result exceeds 1 MiB; narrow the operation.');
       return {...selected,...(other?{other}:{}),value};
     },{permission:entry.write?'Destructive':Permission.ReadOnly,options:[...selectedOptions,...entry.params.map(option),
-      ...(entry.pair?[{flags:'--other-target <id>',description:'Second immutable target',required:true},{flags:'--other-session <id>',description:'Second session (default selected session)'}]:[])]}));
+      ...(entry.pair?[{flags:'--other-target <id>',description:'Second context target (default: compare with the base version of this working copy)'},{flags:'--other-session <id>',description:'Second session (default selected session)'}]:[])]}));
   }
   return [...groups].map(([name,children])=>command(name,name+' native SDK workflows',children));
 }

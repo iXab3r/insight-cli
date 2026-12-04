@@ -2,11 +2,11 @@
 // receipts, request ids or tokens. Every command reads that truth and acts on it, so repeating one converges.
 import {createHash,randomBytes} from 'node:crypto';
 import {createReadStream} from 'node:fs';
-import {mkdir,readdir,readFile,rename,rm,stat,writeFile} from 'node:fs/promises';
+import {copyFile,mkdir,mkdtemp,readdir,readFile,rename,rm,stat,writeFile} from 'node:fs/promises';
 import {basename,dirname,join} from 'node:path';
 import {CliError} from '@eyeauras/cli-factory';
 import type {HubClient,HubProject,HubTarget} from '../hub/contract.js';
-import type {CheckoutStatus,NativeGhidra,NativeWorker,RepositoryRef,WorkingCopy} from '../native/contract.js';
+import type {CheckoutStatus,LoaderInputs,NativeGhidra,NativeWorker,RepositoryRef,WorkingCopy} from '../native/contract.js';
 import {localPaths,programPath} from './layout.js';
 
 export interface Scope {session:string;target:string}
@@ -86,7 +86,7 @@ export class Coordinator {
    * Opens a file or a registered target in a session. A new file is uploaded once and registered by its sha256;
    * the first machine to find the program absent imports and publishes version 1. Others only check out.
    */
-  async open(input:{file?:string;target?:string;session:string|'new';analysis?:boolean;mode?:ToolMode;timeoutSeconds?:number}) {
+  async open(input:{file?:string;target?:string;session:string|'new';analysis?:boolean;mode?:ToolMode;timeoutSeconds?:number;loader?:LoaderInputs}) {
     if(Boolean(input.file)===Boolean(input.target))failure('coordinator.invalid','Supply exactly one input file or --target.');
     try{
       const {hub,native,project,ref}=await this.repository();
@@ -100,7 +100,7 @@ export class Coordinator {
       if(!await native.exists(ref,path)){
         file??=await this.download(hub,target);
         published=(await native.importPublish({repository:ref,file,programPath:path,name:target.name,analysis:Boolean(input.analysis),
-          ...(input.timeoutSeconds?{timeoutSeconds:input.timeoutSeconds}:{})})).state==='published';
+          ...(input.timeoutSeconds?{timeoutSeconds:input.timeoutSeconds}:{}),...(input.loader?{loader:input.loader}:{})})).state==='published';
       }
       const session=input.session==='new'?newSession():input.session,s={session,target:target.id};
       return await this.ordered(s,async()=>{
@@ -113,6 +113,73 @@ export class Coordinator {
         return {session,target:target.id,name:target.name,sha256:target.sha256,uploaded,registered,published,mode,...this.view(status)};
       });
     }catch(error){throw surfaced(error);}
+  }
+
+  /** The native layer alone (no hub): file-level helpers and installation facts. */
+  async nativeLayer():Promise<NativeGhidra>{try{return (await this.o.native()).native;}catch(error){throw surfaced(error);}}
+  /** Runs one file-level native helper in a fresh JVM (no hub, no worker). */
+  async helper(main:string,request:Record<string,unknown>):Promise<unknown>{
+    const native=await this.nativeLayer();if(!native.helper)failure('coordinator.unsupported','This native layer cannot run file-level helpers.');
+    try{return await native.helper(main,request);}catch(error){throw surfaced(error);}
+  }
+  /** A new private scratch directory on this machine; the caller removes it. */
+  async scratch(prefix='work'):Promise<string>{const parent=join(this.o.analysis,'temp',prefix);await mkdir(parent,{recursive:true});return mkdtemp(join(parent,'x-'));}
+  /** A machine-local directory below the profile analysis directory (e.g. version-tracking sessions). */
+  localDirectory(...parts:string[]){return join(this.o.analysis,...parts);}
+  /** A new scratch directory inside the working copy: the worker's bridge reads and writes files only below the copy root. */
+  async copyScratch(s:Scope):Promise<string>{const parent=join(this.copy(s).root,'tmp');await mkdir(parent,{recursive:true});return mkdtemp(join(parent,'x-'));}
+  /** Root of a context's working copy (scripts and other context-local files). */
+  copyRoot(s:Scope){return this.copy(s).root;}
+  /** Mode of an open context. */
+  async mode(s:Scope):Promise<ToolMode>{return (await this.context(s)).mode;}
+  /** Restarts the context's worker in another mode (the worker saves first). Opening with --mode does the same. */
+  async setMode(s:Scope,mode:ToolMode){
+    return this.ordered(s,async()=>{
+      const record=await this.context(s);if(record.mode===mode&&this.running.has(this.key(s)))return;
+      await this.save({...record,mode});await this.stopWorker(s);
+      const {native,ref}=await this.repository();await this.startWorker(s,native,ref,mode);
+    });
+  }
+  /** Saves the worker's program and writes it as a packed GZF at `output` (the working copy, not the server). */
+  exportProgram(s:Scope,output:string){
+    return this.withWorker(s,async worker=>{
+      await worker.save();const scratch=await this.copyScratch(s);
+      try{
+        const result=await worker.request('POST','/export_program',{program_name:worker.program??programPath(s.target),output_dir:scratch,output_name:'program.gzf'}) as {success?:unknown;error?:unknown};
+        if(!result||typeof result!=='object'||result.success!==true)failure('coordinator.failed','Ghidra did not export the working copy'+(result&&typeof result==='object'&&result.error?': '+String(result.error):'.'),{...s});
+        await mkdir(dirname(output),{recursive:true});await copyFile(join(scratch,'program.gzf'),output);return output;
+      }finally{await rm(scratch,{recursive:true,force:true}).catch(()=>{});}
+    });
+  }
+  /** Writes the version the working copy is based on (or `version`) from the repository as a GZF at `output`. Needs the hub. */
+  async exportBase(s:Scope,output:string,version?:number):Promise<{version:number;output:string}> {
+    try{
+      await this.context(s);const {native,ref}=await this.repository();
+      if(!native.exportVersion)failure('coordinator.unsupported','This native layer cannot export repository versions.');
+      const base=version??(await native.status(ref,this.copy(s))).version;
+      if(!base)failure('coordinator.notFound','The working copy has no checkout to compare with.',{...s});
+      await mkdir(dirname(output),{recursive:true});
+      return {version:(await native.exportVersion(ref,programPath(s.target),base,output)).version,output};
+    }catch(error){throw surfaced(error);}
+  }
+  /** Saves every running worker of a session into its working copy. */
+  async saveAll(session:string){
+    const items=[];
+    for(const r of (await this.contexts(session)).filter(r=>!r.closedAt)){
+      const s={session:r.session,target:r.target};
+      if(r.worker!=='running'){items.push({target:r.target,state:'idle'});continue;}
+      try{await this.saveWorkingCopy(s);items.push({target:r.target,state:'saved'});}
+      catch(error){items.push({target:r.target,state:'failed',reason:error instanceof Error?error.message:String(error)});}
+    }
+    return {session,items,saved:items.filter(i=>i.state==='saved').length,failed:items.filter(i=>i.state==='failed').length};
+  }
+  /** Hub, native runtime and worker state; nothing about past operations. */
+  async diagnostics(s?:Scope){
+    const hub=await this.hub().then(h=>h.status()).then(status=>({state:'available',...status}),error=>{const e=surfaced(error);return {state:'unavailable',reason:e instanceof Error?e.message:String(e)};});
+    const native=await this.o.native().then(n=>({state:'ready',runtimeFingerprint:n.runtimeFingerprint,ghidraHome:n.native.ghidraHome??null}),error=>({state:'unavailable',reason:error instanceof Error?error.message:String(error)}));
+    const contexts=(await this.contexts(s?.session)).filter(r=>!s?.target||r.target===s.target)
+      .map(r=>({session:r.session,target:r.target,name:r.name,mode:r.mode,state:r.closedAt?'closed':'open',worker:r.worker,pid:this.running.get(this.key(r))?.worker.pid??null}));
+    return {hub,native,contexts,runningWorkers:this.running.size};
   }
 
   /** Runs a research step on the context's worker. A stopped worker starts again, which needs the hub. */
