@@ -1,0 +1,67 @@
+// Native Ghidra contract (#161). Owned by the integration lead; implementations live beside it in src/native/.
+// Every result is derived from Ghidra's own state (repository versions, checkout, modified flag).
+// No journals, receipts, request ids, roles or passwords. Repeating any call converges.
+import type {GhidraEndpoint} from '../hub/contract.js';
+
+/** A repository on a Ghidra Server reached through the hub. */
+export interface RepositoryRef extends GhidraEndpoint {repository:string}
+
+/** A working copy: a private Ghidra project directory holding one checkout of one program. */
+export interface WorkingCopy {root:string;programPath:string}
+
+export interface CheckoutStatus {
+  /** False when the working copy has no project or no checkout yet. */
+  checkedOut:boolean;
+  /** Version the checkout is based on. */
+  version:number;
+  /** Latest version on the server. */
+  latestVersion:number;
+  /** Ghidra's modified flag of the checked-out file (unsaved-to-server work exists). */
+  modified:boolean;
+  checkoutId:string|null;
+}
+
+export type NativeConflict={state:'conflict';conflicts:number;summary:string};
+
+export interface NativeWorker {
+  pid:number;
+  /** Calls the GhidraMCP bridge of this worker (loopback HTTP, no token). */
+  request(method:'GET'|'POST',path:string,parameters:Record<string,unknown>):Promise<unknown>;
+  /** Saves the program into the working copy (not to the server). */
+  save():Promise<void>;
+  stop():Promise<void>;
+}
+
+export interface NativeGhidra {
+  /** True if the program exists in the repository. */
+  exists(repository:RepositoryRef,programPath:string):Promise<boolean>;
+  /**
+   * Imports `file`, optionally runs auto-analysis, and creates version 1 at programPath.
+   * Atomic first-writer-wins: if the item already exists (another machine won), the local import is
+   * discarded and the result is 'exists'.
+   */
+  importPublish(input:{repository:RepositoryRef;file:string;programPath:string;name:string;analysis:boolean;timeoutSeconds?:number}):
+    Promise<{state:'published'|'exists';version:number}>;
+  /**
+   * Ensures the working copy holds a checkout of programPath. Idempotent: an existing copy is kept,
+   * re-bound to the current repository address (ProjectData.updateRepositoryInfo) and its Ghidra recovery
+   * data is applied. Creates the project and checks out the latest version otherwise.
+   */
+  checkout(repository:RepositoryRef,copy:WorkingCopy):Promise<CheckoutStatus>;
+  status(repository:RepositoryRef,copy:WorkingCopy):Promise<CheckoutStatus>;
+  /** Starts a headless (or GUI) worker on the working copy. At most one worker per copy. */
+  startWorker(repository:RepositoryRef,copy:WorkingCopy,mode:'headless'|'gui'):Promise<NativeWorker>;
+  /**
+   * Publishes the working copy's changes with Ghidra's native merge, keeping the checkout.
+   * Unmodified copy -> 'unchanged' with the current version (this is what makes repeats safe).
+   * The caller stops the copy's worker first.
+   */
+  checkin(repository:RepositoryRef,copy:WorkingCopy,comment:string):
+    Promise<{state:'published'|'unchanged';version:number}|NativeConflict>;
+  /** Merges newer server versions into the working copy (Ghidra Update). Caller stops the worker first. */
+  update(repository:RepositoryRef,copy:WorkingCopy):Promise<{state:'updated'|'current';version:number}|NativeConflict>;
+  /** Drops local changes: undo checkout and check out the latest version again. Caller stops the worker first. */
+  discard(repository:RepositoryRef,copy:WorkingCopy):Promise<CheckoutStatus>;
+  /** Undoes the checkout and deletes the working copy. Refuses a modified copy unless force. */
+  release(repository:RepositoryRef,copy:WorkingCopy,force:boolean):Promise<void>;
+}
