@@ -498,8 +498,8 @@ object in the ordinary research workflow.
 ### Package and Factory
 
 The repository ships one TypeScript/Node CLI with version-matched skills. Its canonical source is
-the npm workspace `skills/ghidra-coordinator` (package `@eyeauras/insight-cli`). The prepared
-Factory build supplies the command tree, output, profiles, secrets, permissions and RPC, and owns
+the npm workspace `skills/ghidra-coordinator` (package `@eyeauras/insight-cli`). The npm
+Factory packages supply the command tree, output, profiles, secrets, permissions and RPC, and owns
 IPC/package identity; no product-specific host exists here.
 
 ### Native services and credentials
@@ -571,9 +571,9 @@ SQLite recovery. Real Ghidra write acceptance is a separate local-only disposabl
 ([Gherkin acceptance](ACCEPTANCE-AUTOMATION.md)), not CI. Report limits at the tested revision/environment.
 
 Core and MCP SDK use MIT; SQLite is provided by Node. Ghidra, JDK and GhidraMCP have their own retained license notices; the runtime manager delivers
-the pinned distributions. Ghidra debugger Python wheels are isolated from the SDK, with a host debugger. The official prepared IPC dependency is pinned to an immutable
-GitHub tarball URL with source/license/hash provenance; npm installs it automatically. The vendor
-copy remains an offline mirror, and IPC is not separately published by this consumer.
+the pinned distributions. Ghidra debugger Python wheels are isolated from the SDK, with a host debugger. Factory Core and IPC are exact npm
+versions (`@eyeauras/cli-factory`, `@eyeauras/cli-factory-ipc`, released together; IPC pins the same
+Core), locked to `registry.npmjs.org` with their npm integrity and bundled into the published package.
 Packing prepares Factory's manifest after compilation and includes skill/resources; installation
 never edits an agent's personal settings. The package is published as `@eyeauras/insight-cli`;
 the command/application ID remains `insight-cli`. See [release CI](RELEASE-CI.md).

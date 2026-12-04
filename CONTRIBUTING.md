@@ -50,7 +50,9 @@ node skills/ghidra-coordinator/dist/src/bin.js ipc-server stop   # when done
 ```
 
 Commands run through a Factory IPC owner that outlives a single call; stop it after rebuilding so
-the next call loads the new build.
+the next call loads the new build. Clients do not rehash the package per call: the starting owner
+verifies the build once and refuses a stale build, so an in-place edit without a rebuilt manifest
+is refused when the next owner starts.
 
 ## Change rules
 
@@ -59,11 +61,17 @@ the next call loads the new build.
   update the npm copy with GitHub links; builds reject a stale copy.
 - `docs/GHIDRA-COVERAGE.md` is parsed by `scripts/audit-coverage.mjs`; keep its table format.
 - Do not commit AppData, personal runtime paths, private logs or credentials.
+- Factory Core and IPC (`@eyeauras/cli-factory`, `@eyeauras/cli-factory-ipc`) are exact npm
+  versions released together; IPC pins the same Core. Upgrade both in the root and the skill
+  workspace and resolve the lockfile from `https://registry.npmjs.org/` (for example
+  `npm install --registry https://registry.npmjs.org/ --@eyeauras:registry=https://registry.npmjs.org/`);
+  packaging refuses another registry or a mismatched pair.
 - Prepared dependency artifacts need license and exact upstream source/hash provenance.
 
 ## Packaging and release
 
-`npm run cache:factory` downloads the platform-specific Factory dependencies once (network);
+`npm run cache:factory` downloads the Factory archives and platform-specific keyring binaries once
+(network) and checks them against the lockfile integrity;
 then `npm run pack:cli` prepares immutable artifacts offline and `npm run test:package` checks an
 isolated installation. Releases go through [release CI](docs/RELEASE-CI.md); do not publish npm packages
 as part of a source PR.

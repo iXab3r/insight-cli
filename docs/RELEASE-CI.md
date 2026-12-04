@@ -11,7 +11,9 @@ verification: a different Node can change archive bytes.
 | NpmStage | manual | One release mode; the default never contacts npm with a credential |
 
 The entrypoint drops inherited CI variables, uses the exact npm in `packageManager` and an empty
-npm configuration. Only `--stage` receives `NPM_TOKEN`, and only npm's stage commands inherit it. NpmStage must run one build at a time.
+npm configuration. Every dependency, including Factory Core and IPC (`@eyeauras/cli-factory`,
+`@eyeauras/cli-factory-ipc` at one exact version), installs from `registry.npmjs.org` at its locked
+integrity; there is no prepared Factory tarball. Only `--stage` receives `NPM_TOKEN`, and only npm's stage commands inherit it. NpmStage must run one build at a time.
 
 Pull requests have no automatic trigger; run Verify manually on their branch. There is no Windows
 or macOS job: platform secrets, storage migration, managed runtimes and process tests specific to

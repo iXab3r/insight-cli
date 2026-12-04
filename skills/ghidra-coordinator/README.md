@@ -95,7 +95,7 @@ native acceptance suites.
 | `…/runtime/` | Tool catalog (`toolbox.json`), pinned distributions and native helper binaries |
 | `scripts/` | Build, packaging, release, coverage audit and native acceptance runners |
 | `tests/acceptance/` | Gherkin acceptance (Reqnroll/.NET) for native, business and toolbox gates |
-| `vendor/` | Prepared Factory dependency tarballs with provenance |
+| `vendor/` | Note on Factory provenance; Factory Core and IPC now come from npm |
 | `docs/` | Design and maintainer documentation |
 | `build/teamcity.sh` | CI entrypoint for verification and npm release |
 

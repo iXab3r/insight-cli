@@ -29,7 +29,8 @@ The hub is an insight-cli server process, one per installation that hosts it. It
 - **Saved artifacts** (later, optional).
 
 The hub is a separate long-running process (`insight-cli hub run`), not the Factory IPC owner.
-The IPC owner idles out and restarts on CLI upgrade; remote machines must not lose their hub
+The IPC owner idles out and restarts on CLI upgrade (it verifies the package build once when it
+starts; ordinary CLI calls do not rehash the package); remote machines must not lose their hub
 because of that.
 
 ## Lifecycle
