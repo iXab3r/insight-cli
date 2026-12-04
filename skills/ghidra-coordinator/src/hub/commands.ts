@@ -1,11 +1,16 @@
 // `insight-cli hub ...` commands (docs/HUB.md, Lifecycle, Autostart, Configuration).
 import {AppArguments,Permission,command,localCommand,type CommandContext,type CommandDefinition} from '@eyeauras/cli-factory';
 import {existsSync} from 'node:fs';
+import {rm} from 'node:fs/promises';
 import {isAbsolute,resolve} from 'node:path';
 import {hubPaths,hubSettingsPath,type HubSettings} from '../core/layout.js';
+import {analysisDirectory} from '../analysis-storage.js';
+import {importLegacyProfile} from '../core/legacy-import.js';
+import type {HubProject} from './contract.js';
+import {copyDataRoot} from './storage.js';
 import {packageVersion} from '../package-version.js';
 import {autostartName,platformAutostart,type AutostartAt} from './autostart.js';
-import {HttpHubClient,hubDataRoot} from './client.js';
+import {HttpHubClient,connect,hubDataRoot,profileRuntime} from './client.js';
 import type {HubRuntime} from './ghidra.js';
 import {acquireHubLock,lockPid} from './lock.js';
 import {Hub} from './server.js';
@@ -86,6 +91,93 @@ async function service(c:CommandContext,action:'install'|'uninstall'|'status',at
   return autostart.install(when);
 }
 
+/**
+ * A client of the configured hub for administration. `ghidra`: the operation changes Ghidra Server state, so a local
+ * hub without a running Ghidra Server gets this profile's runtime first. `local`: the operation reads or writes paths
+ * on the hub machine, so it needs this installation's own hub.
+ */
+async function adminHub(c:CommandContext,o:{ghidra?:boolean;local?:boolean}={}){
+  const settings=await readHubSettings(roaming(c));
+  if(o.local&&settings.hub==='remote')invalid('This command works on the hub of this machine; this installation uses the remote hub '+settings.remote+'.');
+  const runtime=profileRuntime(c);
+  const client=await connect({settings,dataRoot:hubDataRoot(c,settings),runtime,autostart:platformAutostart(autostartName(c.appArguments.AppName))});
+  if(o.ghidra&&runtime)await client.ensureGhidra(runtime.fingerprint).catch(()=>{});
+  return client;
+}
+const required=(o:Record<string,unknown>,name:string,flag:string)=>{const v=o[name];if(typeof v!=='string'||!v)invalid(flag+' is required.');return v as string;};
+
+/** Marks a frozen project as moved after checking that the destination hub has it. */
+async function tombstone(c:CommandContext,o:Record<string,unknown>){
+  const project=required(o,'project','--project'),to=remoteAddress(required(o,'movedTo','--moved-to'));
+  const hub=await adminHub(c),local=(await hub.projects()).find(p=>p.name===project||p.id===project);
+  if(!local)invalid('Project '+project+' does not exist on this hub.');
+  const remote=await new HttpHubClient('http://'+to).projects().catch(error=>invalid(`The destination hub ${to} cannot be reached: ${(error as Error).message}`)) as HubProject[];
+  if(!remote.some(p=>p.id===local.id))invalid(`The hub at ${to} has no project ${local.id}; import the bundle there first.`);
+  return hub.admin('state',{project:local.id,action:'tombstone',movedTo:to});
+}
+
+async function storageMove(c:CommandContext,o:Record<string,unknown>){
+  const settings=await readHubSettings(roaming(c));
+  if(settings.hub==='remote')invalid('This installation uses a remote hub; it has no hub data root.');
+  const from=hubDataRoot(c,settings),to=resolve(c.cwd,required(o,'to','--to'));
+  if(from===to)return {moved:false,dataRoot:to};
+  const wasRunning=!!await probeStatus(localHubUrl(settings));
+  if(wasRunning&&!(await stop(c,false)).stopped)invalid('The hub did not stop; nothing was moved.');
+  const copied=await copyDataRoot(from,to);
+  const saved=await writeHubSettings(roaming(c),{...settings,dataRoot:to});
+  let restarted=false;
+  if(wasRunning){
+    const client=await connect({settings:saved,dataRoot:to,runtime:profileRuntime(c),autostart:platformAutostart(autostartName(c.appArguments.AppName))});
+    const status=await client.status();
+    if(status.dataRoot!==to)invalid(`The restarted hub uses ${status.dataRoot}, not ${to}; the source ${from} is kept.`);
+    restarted=true;
+  }
+  if(!o.keepSource)await rm(from,{recursive:true,force:true});
+  return {moved:true,from,to,...copied,restarted,sourceDeleted:!o.keepSource};
+}
+
+/** Commands of moving projects, legacy import, storage, GC and checkouts. */
+function transferCommands():CommandDefinition[]{
+  const project={flags:'--project <name>',description:'Project name (or id) on the hub'};
+  return [
+    command('export','Freeze a project and write it with its targets, binaries and extension data to a bundle directory',
+      async({options},c)=>(await adminHub(c,{ghidra:true,local:true})).admin('export',{project:required(options,'project','--project'),output:resolve(c.cwd,required(options,'output','--output'))}),
+      {permission:Permission.Update,options:[project,{flags:'--output <dir>',description:'Bundle directory to create'}]}),
+    command('import','Verify a bundle and activate its project on this hub (ids are preserved)',
+      async({options},c)=>(await adminHub(c,{ghidra:true,local:true})).admin('import',{input:resolve(c.cwd,required(options,'input','--input'))}),
+      {permission:Permission.Update,options:[{flags:'--input <dir>',description:'Bundle directory written by hub export'}]}),
+    command('tombstone','After a verified import elsewhere, mark the frozen project as moved to that hub',({options},c)=>tombstone(c,options),
+      {permission:Permission.Update,options:[project,{flags:'--moved-to <host:port>',description:'Address of the hub that imported the project'}]}),
+    command('thaw','Make a frozen project writable again (cancel a move)',
+      async({options},c)=>(await adminHub(c,{ghidra:true})).admin('state',{project:required(options,'project','--project'),action:'thaw'}),
+      {permission:Permission.Update,options:[project]}),
+    command('purge','Delete the repository and target registrations of a moved project (its tombstone stays)',
+      async({options},c)=>(await adminHub(c,{ghidra:true})).admin('purge',{project:required(options,'project','--project')}),
+      {permission:Permission.Update,options:[project]}),
+    command('import-legacy','Import the per-profile Ghidra Server of the previous model (the selected profile) as hub project <profile>',
+      async({options},c)=>importLegacyProfile({profile:c.profile.name,analysis:analysisDirectory(c),roaming:roaming(c),dryRun:Boolean(options.dryRun),
+        hub:()=>adminHub(c,{ghidra:true,local:true})}),
+      {permission:Permission.Update,options:[{flags:'--dry-run',description:'Report what would be imported; change nothing'}]}),
+    command('storage','Hub data root',[
+      command('move','Stop the hub, copy and verify its data root, switch the setting, restart, then delete the source',({options},c)=>storageMove(c,options),
+        {permission:Permission.Update,options:[{flags:'--to <dir>',description:'New hub data root (absent or empty)'},{flags:'--keep-source',description:'Keep the old data root'}]})]),
+    command('gc','Delete Ghidra programs of removed targets and unreferenced binaries; old versions only with --versions',
+      async({options},c)=>{const dryRun=Boolean(options.dryRun);
+        return (await adminHub(c,{ghidra:!dryRun})).admin('gc',{dryRun,...(options.versions===undefined?{}:{versions:Number(options.versions)})});},
+      {permission:Permission.Update,options:[{flags:'--dry-run',description:'Report what would be deleted'},{flags:'--versions <keep>',description:'Keep only the newest <keep> versions of each program'}]}),
+    command('targets','Targets of hub projects',[
+      command('remove','Remove a target registration; hub gc then deletes its program and binary',
+        async({options},c)=>(await adminHub(c)).admin('remove-target',{project:required(options,'project','--project'),target:required(options,'target','--target')}),
+        {permission:Permission.Update,options:[project,{flags:'--target <id>',description:'Target id'}]})]),
+    command('checkouts','Ghidra checkouts held on the hub',[
+      command('list','List checkouts with user and host',
+        async({options},c)=>(await adminHub(c)).admin('checkouts',options.project?{project:String(options.project)}:{}),
+        {permission:Permission.ReadOnly,options:[{flags:'--project <name>',description:'Only this project'}]}),
+      command('release','End a stale checkout (unpublished work in that working copy can no longer be checked in)',
+        async({options},c)=>(await adminHub(c,{ghidra:true})).admin('release',{project:required(options,'project','--project'),target:required(options,'target','--target'),checkout:required(options,'checkout','--checkout')}),
+        {permission:Permission.Update,options:[project,{flags:'--target <id>',description:'Target id'},{flags:'--checkout <id>',description:'Checkout id from hub checkouts list'}]})])];
+}
+
 export function hubCommands():CommandDefinition{
   return command('hub','Shared hub of projects, targets, binaries and Ghidra Server',[
     localCommand('run','Run the hub in this process (started on demand or by the OS registration)',({options})=>runHubProcess(options),{options:[
@@ -111,5 +203,6 @@ export function hubCommands():CommandDefinition{
       command('install','Register `hub run` with the OS',({options},c)=>service(c,'install',options.at),{permission:Permission.Update,options:[
         {flags:'--at <when>',description:"'logon' (default, no admin) or 'boot' (Windows: admin once; Linux: enables linger)"}]}),
       command('uninstall','Remove the OS registration',(_i,c)=>service(c,'uninstall'),{permission:Permission.Update}),
-      command('status','Read the registration from the OS',(_i,c)=>service(c,'status'),{permission:Permission.ReadOnly})])]);
+      command('status','Read the registration from the OS',(_i,c)=>service(c,'status'),{permission:Permission.ReadOnly})]),
+    ...transferCommands()]);
 }

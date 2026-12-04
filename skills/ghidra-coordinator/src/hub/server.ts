@@ -11,6 +11,7 @@ import {BlobStore,HubStore,isSha256,projectName} from './store.js';
 import {GhidraChild,type GhidraChildOptions,type HubRuntime} from './ghidra.js';
 import {hubError,invalid} from './settings.js';
 import {hubExtensionFactories,type HubExtension} from './extensions.js';
+import {adminRoute,gate} from './admin.js';
 
 export interface HubOptions {
   dataRoot:string;
@@ -27,7 +28,9 @@ export interface HubOptions {
   ghidraChild?:(o:GhidraChildOptions)=>GhidraChild;
 }
 
-const statusOf:Record<HubErrorCode,number>={'hub.invalid':400,'hub.not_found':404,'hub.runtime_mismatch':409,'hub.incompatible':409,'hub.unavailable':503};
+/** Contract codes plus 'hub.frozen' (project frozen for a move) and 'hub.moved' (project tombstone). */
+const statusOf:Record<HubErrorCode|'hub.frozen'|'hub.moved',number>={'hub.invalid':400,'hub.not_found':404,'hub.runtime_mismatch':409,'hub.incompatible':409,'hub.unavailable':503,
+  'hub.frozen':409,'hub.moved':410};
 const loopback=(address:string|undefined)=>!!address&&/^(?:127\.|::1$|::ffff:127\.)/.test(address);
 const wildcard=(address:string)=>address==='0.0.0.0'||address==='::';
 
@@ -52,7 +55,8 @@ export class Hub {
     this.log=o.log??(m=>process.stderr.write(new Date().toISOString()+' '+m+'\n'));
     this.store=new HubStore(o.dataRoot);this.blobs=new BlobStore(o.dataRoot);
     this.extensions=hubExtensionFactories.map(f=>f({db:this.store.db,dataRoot:o.dataRoot})).filter((e):e is HubExtension=>!!e);
-    const child:GhidraChildOptions={dataRoot:o.dataRoot,host:o.listen,port:ghidraBasePort(o.port),log:this.log};
+    const child:GhidraChildOptions={dataRoot:o.dataRoot,host:o.listen,port:ghidraBasePort(o.port),log:this.log,
+      frozen:()=>this.store.projects().filter(p=>this.store.projectState(p.id).state!=='active').map(p=>p.repository)};
     this.ghidra=o.ghidraChild?.(child)??new GhidraChild(child);
     this.ghidra.runtime=o.runtime;
   }
@@ -159,6 +163,13 @@ export class Hub {
     this.projectQueue=task.catch(()=>{});return task;
   }
 
+  /** Admin operations run one at a time: they read and change repositories as a whole. */
+  private adminQueue:Promise<unknown>=Promise.resolve();
+  private admin(operation:string,body:Record<string,unknown>,local:boolean){
+    const task=this.adminQueue.then(()=>adminRoute(this,operation,body,local));
+    this.adminQueue=task.catch(()=>{});return task;
+  }
+
   private async handle(q:IncomingMessage,s:ServerResponse){
     this.lastRequest=Date.now();
     const send=(status:number,value:unknown)=>{const body=Buffer.from(JSON.stringify(value));s.writeHead(status,{'content-type':'application/json','content-length':body.length});s.end(body);};
@@ -168,21 +179,32 @@ export class Hub {
         if(!size)return {};try{const v=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(v&&typeof v==='object'&&!Array.isArray(v))return v as Record<string,unknown>;}catch{}return invalid('Request body must be a JSON object.');};
       const route=method+' /'+parts.map((p,i)=>i%2?':':p).join('/');
       const extension=this.extensions.find(e=>e.prefix===parts[0]);
-      if(extension)return send(200,await extension.handle({method,parts:parts.slice(1),body:json,client:String(q.headers['x-insight-client']??'unknown-client')}));
+      if(extension){
+        // Extension data of a moved project is refused; writes of a frozen one too (project id in the path or as body.projectId).
+        const write=method!=='GET'&&method!=='HEAD',known=new Set(this.store.projects().map(p=>p.id));
+        const check=(value:unknown)=>{if(typeof value==='string'&&known.has(value))gate(this,value,write);};
+        parts.slice(1).forEach(check);
+        return send(200,await extension.handle({method,parts:parts.slice(1),body:async()=>{const b=await json();check(b.projectId);return b;},client:String(q.headers['x-insight-client']??'unknown-client')}));
+      }
       switch(route){
         case 'GET /status':return send(200,this.status());
         case 'POST /shutdown':send(200,{stopping:true});setImmediate(()=>void this.shutdown());return;
         case 'POST /ghidra/:':if(parts[1]!=='ensure')break;return send(200,await this.ensureGhidra(await json(),q.socket.remoteAddress));
         case 'GET /projects':return send(200,this.store.projects());
-        case 'POST /projects':return send(200,await this.createProject(projectName((await json()).name)));
-        case 'GET /projects/:/targets':return send(200,this.store.targets(parts[1]!));
-        case 'GET /projects/:/targets/:':return send(200,this.store.target(parts[1]!,parts[3]!));
+        case 'POST /projects':{
+          const name=projectName((await json()).name),existing=this.store.projectByName(name);
+          if(existing){gate(this,existing.id,false);return send(200,existing);}
+          return send(200,await this.createProject(name));
+        }
+        case 'GET /projects/:/targets':gate(this,parts[1]!,false);return send(200,this.store.targets(parts[1]!));
+        case 'GET /projects/:/targets/:':gate(this,parts[1]!,false);return send(200,this.store.target(parts[1]!,parts[3]!));
+        case 'POST /admin/:':return send(200,await this.admin(parts[1]!,await json(),loopback(q.socket.remoteAddress)));
         case 'POST /projects/:/targets':{
           const b=await json(),sha256=b.sha256,name=b.name,size=b.size;
           if(!isSha256(sha256))invalid('sha256 must be 64 lowercase hex characters.');
           if(typeof name!=='string'||!name||name.length>260||/[\0-\x1f]/.test(name))invalid('Target name must be 1-260 printable characters.');
           if(typeof size!=='number'||!Number.isSafeInteger(size)||size<0)invalid('size must be a non-negative integer.');
-          this.store.project(parts[1]!);
+          gate(this,parts[1]!,true);
           const stored=await this.blobs.size(sha256 as string);
           if(stored===undefined){s.writeHead(409,{'content-type':'application/json'});return s.end(JSON.stringify({error:{code:'hub.invalid',message:`Binary ${sha256} is not on the hub; upload it first.`}}));}
           if(stored!==size)invalid(`size ${size} differs from the stored binary size ${stored}.`);
@@ -201,7 +223,7 @@ export class Hub {
       }
       throw hubError('hub.not_found',`No route ${method} ${url.pathname}.`);
     }catch(error){
-      const code=error instanceof CliError&&error.code in statusOf?error.code as HubErrorCode:undefined;
+      const code=error instanceof CliError&&error.code in statusOf?error.code as keyof typeof statusOf:undefined;
       if(!code)this.log(`${q.method} ${q.url} failed: ${(error as Error).stack??error}`);
       if(s.headersSent){s.destroy();return;}
       send(code?statusOf[code]:500,{error:{code:code??'hub.unavailable',message:(error as Error).message}});

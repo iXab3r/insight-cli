@@ -34,7 +34,17 @@ async function compileWrapper(dataRoot:string,runtime:HubRuntime,jars:string[]):
   }finally{await rm(temporary,{recursive:true,force:true});}
 }
 
-export interface GhidraChildOptions {dataRoot:string;host:string;port:number;log:(message:string)=>void}
+export interface GhidraChildOptions {
+  dataRoot:string;host:string;port:number;log:(message:string)=>void;
+  /** Repositories that start frozen (read-only for every client). */
+  frozen?:()=>string[];
+}
+/** What Ghidra Server holds for one item (InsightHubServer `inspect`). */
+export interface GhidraItem {
+  path:string;fileId:string;checkinActive:boolean;
+  versions:{version:number;user:string;time:number}[];
+  checkouts:{id:string;user:string;version:number;time:number;project:string}[];
+}
 
 export class GhidraChild {
   clients=0;
@@ -46,8 +56,8 @@ export class GhidraChild {
   private ready=false;
   private startedAt=0;
   private tail:string[]=[];
-  private waiter?:{name:string;resolve:()=>void;reject:(e:Error)=>void};
-  private queue:Promise<unknown>=Promise.resolve();
+  private calls=new Map<number,{resolve:(v:Record<string,unknown>)=>void;reject:(e:Error)=>void}>();
+  private nextCall=1;
   constructor(private readonly o:GhidraChildOptions){}
   get running(){return this.ready&&!!this.child;}
   get pid(){return this.child?.pid;}
@@ -67,7 +77,7 @@ export class GhidraChild {
     const home=join(hubRuntimeRoot(this.o.dataRoot),'jvm');await rm(home,{recursive:true,force:true});await mkdir(home,{recursive:true});
     const repositories=hubPaths(this.o.dataRoot).ghidra;await mkdir(repositories,{recursive:true});
     const args=['-Djava.awt.headless=true','-Dghidra.home='+runtime.ghidraHome,...nativeJvmDirectories(home),'-cp',classes+delimiter+jars.join(delimiter),
-      'ghidra.server.InsightHubServer',repositories,String(this.o.port),this.o.host];
+      'ghidra.server.InsightHubServer',repositories,String(this.o.port),this.o.host,...this.o.frozen?.()??[]];
     const child=spawn(runtime.java,await javaClasspathArguments(home,'ghidra',runtime.java,args),{cwd:home,stdio:['pipe','pipe','pipe'],windowsHide:true});
     this.child=child;this.startedAt=Date.now();
     child.stdin!.on('error',()=>{});
@@ -78,15 +88,17 @@ export class GhidraChild {
         const [word,...rest]=line.slice(12).split(' ');
         if(word==='ready'){this.ready=true;this.touch();resolve();}
         else if(word==='clients'){this.clients=Number(rest[0])||0;if(this.clients)this.touch();}
-        else if((word==='created'||word==='failed')&&this.waiter?.name===rest[0]){const w=this.waiter!;this.waiter=undefined;
-          if(word==='created')w.resolve();else w.reject(hubError('hub.unavailable','Ghidra Server could not create repository '+rest[0]+': '+rest.slice(1).join(' ')));}
+        else if(word==='reply'){const id=Number(rest[0]),call=this.calls.get(id);if(!call)return;this.calls.delete(id);
+          try{const value=JSON.parse(rest.slice(1).join(' ')) as Record<string,unknown>;
+            if(typeof value.error==='string')call.reject(hubError('hub.unavailable','Ghidra Server refused: '+value.error));else call.resolve(value);}
+          catch(error){call.reject(error as Error);}}
       });
       lines(child.stdout!);lines(child.stderr!);
       child.once('error',error=>reject(hubError('hub.unavailable','Ghidra Server could not be started: '+error.message)));
       child.once('exit',(code,signal)=>{
         const expected=this.stopping,wasReady=this.ready,lived=Date.now()-this.startedAt;
         if(this.child===child){this.child=undefined;this.ready=false;this.clients=0;}
-        this.waiter?.reject(hubError('hub.unavailable','Ghidra Server exited.'));this.waiter=undefined;
+        for(const call of this.calls.values())call.reject(hubError('hub.unavailable','Ghidra Server exited.'));this.calls.clear();
         reject(hubError('hub.unavailable',`Ghidra Server exited (${signal??code}) before it was ready: `+this.tail.slice(-8).join(' | ')));
         if(expected)return;
         this.o.log(`Ghidra Server exited unexpectedly (${signal??code}).`);
@@ -98,15 +110,17 @@ export class GhidraChild {
     this.o.log(`Ghidra Server ${runtime.fingerprint.slice(0,12)} ready on ${this.o.host}:${this.o.port} (pid ${child.pid}).`);
   }
 
-  /** Creates the repository if absent and grants every known user write access. */
-  createRepository(name:string):Promise<void>{
-    const task=this.queue.then(async()=>{
-      await this.ensure();
-      await new Promise<void>((resolve,reject)=>{this.waiter={name,resolve,reject};this.child!.stdin!.write('create '+name+'\n');});
-      this.touch();
-    });
-    this.queue=task.catch(()=>{});return task;
+  /** One InsightHubServer call (create, adopt, drop, freeze, inspect, release, deleteItem, deleteVersion); starts the server if needed. */
+  async call(op:string,args:{repository:string}&Record<string,unknown>):Promise<Record<string,unknown>>{
+    await this.ensure();
+    const id=this.nextCall++,child=this.child!;
+    const reply=new Promise<Record<string,unknown>>((resolve,reject)=>this.calls.set(id,{resolve,reject}));
+    child.stdin!.write('call '+id+' '+JSON.stringify({op,...args})+'\n');
+    try{return await reply;}finally{this.touch();}
   }
+  /** Creates the repository if absent and grants every known user write access. */
+  async createRepository(name:string){await this.call('create',{repository:name});}
+  async inspect(repository:string):Promise<GhidraItem[]>{return (await this.call('inspect',{repository})).items as GhidraItem[];}
 
   async stop(){
     const child=this.child;if(!child)return;
