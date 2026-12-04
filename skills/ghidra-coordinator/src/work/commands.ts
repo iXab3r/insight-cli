@@ -2,7 +2,7 @@ import {command,Permission,type CommandContext,type OptionDefinition} from '@eye
 import {basename,dirname,resolve} from 'node:path';
 import {lstat,readFile,mkdir,copyFile,writeFile} from 'node:fs/promises';
 import {type Workspace} from '../workspace.js';
-import {type Attachment,array,fail,identifier,integer,object,parseLease,passport,rva,sha,string} from './model.js';
+import {type Attachment,type DiscoverScope,type TaskKind,array,discoverLimits,discoverScope,fail,identifier,integer,object,parseLease,passport,rva,sha,string} from './model.js';
 import {packageVersion} from '../package-version.js';
 import {WorkStore} from './store.js';
 import {saveDashboard} from './dashboard.js';
@@ -32,17 +32,29 @@ function leaseOf(o:Record<string,unknown>):{task:string;worker:string;fence:numb
   return {task:identifier(o.task),worker:identifier(o.worker),fence:integer(o.fence,1,Number.MAX_SAFE_INTEGER),...(o.epoch===undefined?{}:{epoch:identifier(o.epoch)})};
 }
 const functionId={flags:'--function <id>',description:'Exact full-hash/RVA function identity',required:true};
+const kindOption={flags:'--kind <kind>',description:'reconstruct, review or discover',defaultValue:'reconstruct'};
+/** Traversal of a discover task; --functions names its roots. */
+const traversal:OptionDefinition[]=[
+  {flags:'--strategy <strategy>',description:'discover: breadth (BFS, default) or depth (DFS)'},
+  {flags:'--direction <direction>',description:'discover: callees (default), callers or both'},
+  {flags:'--max-depth <n>',description:`discover: deepest level, roots are 0 (default 2, at most ${discoverLimits.maxDepth})`},
+  {flags:'--max-functions <n>',description:`discover: most visited functions including roots (default 50, at most ${discoverLimits.maxFunctions})`}];
+function traversalOf(o:Record<string,unknown>):DiscoverScope|undefined {
+  const given=[o.strategy,o.direction,o.maxDepth,o.maxFunctions].some(value=>value!==undefined);
+  if(o.kind!=='discover'){if(given)fail('invalid','--strategy, --direction, --max-depth and --max-functions apply only to --kind discover.');return undefined;}
+  return discoverScope(o);
+}
 const pageLimit={flags:'--limit <n>',description:'Maximum rows (1..1000)',defaultValue:100};
 
 async function capture(workspace:Workspace,path:string,max:number):Promise<Attachment> {
   const info=await lstat(path);
   if(!info.isFile()||info.isSymbolicLink()||info.size<1||info.size>max)fail('limit',`An ordinary nonempty file of at most ${max} bytes is required.`);
-  const artifact=await workspace.artifacts.capture(path,'input');
+  const artifact=await workspace.artifacts.capture(path,'input',max);
   if(artifact.size>max)fail('limit','Captured input exceeds this command limit.');
   return {...artifact,name:basename(path)};
 }
-async function json(workspace:Workspace,path:string) {
-  const artifact=await capture(workspace,path,8*1024*1024);
+async function json(workspace:Workspace,path:string,max=8*1024*1024) {
+  const artifact=await capture(workspace,path,max);
   const saved=workspace.artifacts.path({...artifact,kind:'input'});
   let value:unknown;try{value=JSON.parse(await readFile(saved,'utf8'));}catch{fail('invalid','Input must be valid UTF-8 JSON.');}
   return {value,artifact};
@@ -54,6 +66,15 @@ async function json(workspace:Workspace,path:string) {
 async function materialize(w:Workspace,handoff:ReturnType<WorkStore['handoff']>,directory:string) {
   await mkdir(directory,{recursive:false});
   const task=handoff.task,files:string[]=[],rows:Record<string,unknown>[]=[];
+  if(task.kind==='discover'){
+    // A report skeleton: roots already at depth 0 with their xrefs still to be observed.
+    const manifest=resolve(directory,'discovery-report.json');
+    await writeFile(manifest,JSON.stringify({schema:1,kind:'discovery-report',task:task.id,binarySha256:handoff.project.binarySha256,
+      discover:task.discover,model:{source:'ghidra',revision:null},
+      visited:handoff.functions.map(fn=>({function:fn.id,name:fn.name,depth:0,xrefs:{source:null,complete:null}})),
+      edges:[],frontier:[],summary:null,recommended:[]},null,1)+'\n',{flag:'wx'});
+    return {directory,manifest,files:0,next:'Fill model, visited, edges, frontier and summary within discover, then: work submit --lease LEASE --file '+manifest};
+  }
   for(const fn of handoff.functions){
     const label=fn.rva.toString(16).padStart(8,'0'),folder=resolve(directory,label);await mkdir(folder);
     const copy=async(attachment:Attachment|undefined,name:string)=>{
@@ -160,20 +181,20 @@ export function workCommands(access:Access) {
         apply:()=>s.reopenReview(identifier(o.project),string(o.function,256),sha(o.sourceSha256),integer(o.expectVersion,1,Number.MAX_SAFE_INTEGER),
           string(o.reason,2000),o.epoch===undefined?undefined:identifier(o.epoch))})),
     changing('plan','Reserve a small nonoverlapping reconstruction or independent-review slice',[project,revision,epoch,
-      {flags:'--count <n>',description:'Maximum functions, 1..50',defaultValue:10},{flags:'--kind <kind>',description:'reconstruct or review',defaultValue:'reconstruct'},
-      {flags:'--functions <ids>',description:'Optional comma-separated exact function IDs'},
-      {flags:'--after-rva <hex>',description:'Continue beyond a bounded frontier'}],async(s,w,o,c)=>({input:o,project:identifier(o.project),
-        apply:()=>s.plan(identifier(o.project),integer(o.expectRevision,1,Number.MAX_SAFE_INTEGER),integer(o.count,1,50),string(o.kind) as 'reconstruct'|'review',
-          o.functions===undefined?undefined:string(o.functions,16000).split(','),o.afterRva===undefined?-1:rva(o.afterRva),o.epoch===undefined?undefined:identifier(o.epoch))})),
+      {flags:'--count <n>',description:'Maximum functions, 1..50',defaultValue:10},kindOption,
+      {flags:'--functions <ids>',description:'Optional comma-separated exact function IDs; for discover, the roots'},
+      {flags:'--after-rva <hex>',description:'Continue beyond a bounded frontier'},...traversal],async(s,w,o,c)=>{const scope=traversalOf(o);return {input:o,project:identifier(o.project),
+        apply:()=>s.plan(identifier(o.project),integer(o.expectRevision,1,Number.MAX_SAFE_INTEGER),integer(o.count,1,50),string(o.kind) as TaskKind,
+          o.functions===undefined?undefined:string(o.functions,16000).split(','),o.afterRva===undefined?-1:rva(o.afterRva),o.epoch===undefined?undefined:identifier(o.epoch),undefined,scope)};}),
     changing('claim','Claim queued or expired work and obtain a fresh fence',[task,worker,ttl],async(s,w,o,c)=>({input:o,project:s.handoff(identifier(o.task)).project.id,
       apply:()=>s.claim(identifier(o.task),identifier(o.worker),integer(o.ttl,30,3600))})),
     changing('next','Plan and claim the next slice atomically; returns a lease token',[project,epoch,
       {flags:'--worker <id>',description:'Cooperative worker label, not authenticated identity',required:true},ttl,
-      {flags:'--count <n>',description:'Maximum functions, 1..50',defaultValue:10},{flags:'--kind <kind>',description:'reconstruct or review',defaultValue:'reconstruct'},
-      {flags:'--functions <ids>',description:'Optional exact function IDs, e.g. the retry list of work.taskCancelled'}],
-      async(s,w,o,c)=>({input:o,project:identifier(o.project),
-        apply:()=>s.next(identifier(o.project),identifier(o.worker),integer(o.count,1,50),string(o.kind) as 'reconstruct'|'review',integer(o.ttl,30,3600),o.epoch===undefined?undefined:identifier(o.epoch),
-          o.functions===undefined?undefined:string(o.functions,16000).split(','))})),
+      {flags:'--count <n>',description:'Maximum functions, 1..50',defaultValue:10},kindOption,
+      {flags:'--functions <ids>',description:'Optional exact function IDs, e.g. the retry list of work.taskCancelled; for discover, the roots'},...traversal],
+      async(s,w,o,c)=>{const scope=traversalOf(o);return {input:o,project:identifier(o.project),
+        apply:()=>s.next(identifier(o.project),identifier(o.worker),integer(o.count,1,50),string(o.kind) as TaskKind,integer(o.ttl,30,3600),o.epoch===undefined?undefined:identifier(o.epoch),
+          o.functions===undefined?undefined:string(o.functions,16000).split(','),scope)};}),
     changing('heartbeat','Extend a still-current lease',[...held,ttl],async(s,w,o,c)=>{const l=leaseOf(o);return {input:o,project:s.handoff(l.task).project.id,
       apply:()=>s.heartbeat(l.task,l.worker,l.fence,integer(o.ttl,30,3600),l.epoch)};}),
     changing('release','Return a current lease to the queue, keeping its reserved scope',held,async(s,w,o,c)=>{const l=leaseOf(o);return {input:o,project:s.handoff(l.task).project.id,
@@ -186,8 +207,13 @@ export function workCommands(access:Access) {
       return {...result,materialized:await materialize(w,result,resolve(c.cwd,string(o.materialize,4096)))};
     }),{permission:Permission.ReadOnly,options:[{...task,required:false},leaseOption,
       {flags:'--materialize <dir>',description:'New directory: retained source/contract per function plus a ready submission or review manifest'}]}),
-    changing('submit','Retain exact reconstruction source and passport for the whole leased slice',[...held,file],async(s,w,o,c)=>{
-      const l=leaseOf(o),path=resolve(c.cwd,string(o.file)),manifest=await json(w,path),body=object(manifest.value);
+    changing('submit','Retain exact reconstruction source and passport for the whole leased slice, or the discovery report of a discover task',[...held,file],async(s,w,o,c)=>{
+      const l=leaseOf(o),path=resolve(c.cwd,string(o.file)),discovery=s.handoff(l.task).task.kind==='discover';
+      const manifest=await json(w,path,discovery?discoverLimits.reportBytes:undefined),body=object(manifest.value);
+      if(discovery){
+        return {input:{task:o.task,worker:o.worker,fence:o.fence,epoch:o.epoch,lease:o.lease,report:manifest.artifact},project:s.handoff(l.task).project.id,
+          apply:()=>s.submitDiscovery(l.task,l.worker,l.fence,manifest.value,manifest.artifact,l.epoch)};
+      }
       const entries:Parameters<WorkStore['submit']>[3]=[];
       for(const [index,value] of array(body.functions,50).entries()){
         const row=object(value),sourcePath=resolve(dirname(path),string(row.source)),contractPath=resolve(dirname(path),string(row.contract));

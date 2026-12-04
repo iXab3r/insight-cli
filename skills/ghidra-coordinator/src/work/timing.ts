@@ -70,5 +70,12 @@ export function timingReport(db:DatabaseSync,project:string,selected?:string[]) 
     byFunction.set(row.function,summary);
   }
   const queue=db.prepare("SELECT json_extract(data,'$.kind') AS kind,status,count(*) AS count FROM tasks WHERE project=? AND status IN ('queued','leased') GROUP BY kind,status ORDER BY kind,status").all(project);
-  return {rows,queue,selectedTasks:authors.length,batchToDecisionMs:complete?elapsed(start,end):null,byFunction:Object.fromEntries(byFunction)};
+  // Discovery is timed on its own: it has no review and changes no function. Its claim comes from the indexed events
+  // above (the predicate stays equal to the partial index); its end is the time retained with its report.
+  const discovery=db.prepare("SELECT data FROM tasks WHERE project=? AND json_extract(data,'$.kind')='discover' ORDER BY rowid DESC LIMIT 10")
+    .all(project).reverse().map(row=>{const task=JSON.parse(String(row.data)) as Task,clock=taskClock(task.id),result=(task.result??{}) as Record<string,unknown>;
+      const submittedAt=typeof result.submittedAt==='number'?result.submittedAt:undefined;
+      return {task:task.id,status:task.status,roots:task.functions.length,scope:task.discover,discoverMs:elapsed(clock.claim,submittedAt),
+        visited:result.visited??null,frontier:result.frontier??null};});
+  return {rows,queue,selectedTasks:authors.length,batchToDecisionMs:complete?elapsed(start,end):null,byFunction:Object.fromEntries(byFunction),discovery};
 }
