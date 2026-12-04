@@ -9,8 +9,8 @@ import {hubSettingsPath} from '../src/core/layout.js';
 import {Hub} from '../src/hub/server.js';
 
 test('hub config set/show, status of a running hub and stop through the command tree',async t=>{
-  const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default'}]});
-  const app=f.createApplication(runtime=>createCli({name:'insight-cli',applicationId:'insight-cli',description:'hub test',runtime,commands:[hubCommands()]}));
+  const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']}]});
+  const app=f.createApplication(runtime=>createCli({name:'insight-cli',applicationId:'insight-cli',description:'hub test',runtime,permissions:{categories:[]},commands:[hubCommands()]}));
   const roaming=f.appArguments.RoamingAppDataDirectory,dataRoot=join(f.root,'hub data');
   const shown=await f.json(app,['hub','config','show']) as {settings:{hub:string;port:number};dataRoot:string};
   assert.deepEqual([shown.settings.hub,shown.settings.port],['local',13100]);

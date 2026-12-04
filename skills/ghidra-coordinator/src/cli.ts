@@ -265,7 +265,7 @@ function researchCommands(owner:Owner):CommandDefinition[] {
 }
 
 /** The hub command tree. Until the hub module lands its stub throws; the rest of the CLI stays usable. */
-function optionalHubCommands():CommandDefinition[]{try{return [hubCommands()];}catch{return [];}}
+
 
 export function createDefinition(options: Options = {}): CliDefinition {
   const owner=new Owner(options);
@@ -317,7 +317,7 @@ export function createDefinition(options: Options = {}): CliDefinition {
           return {session,contexts:contexts.map(r=>({target:r.target,name:r.name,sha256:r.sha256,mode:r.mode,state:r.closedAt?'closed':'open',worker:r.worker}))};
         },{permission:Permission.ReadOnly}),
       ]),
-      ...optionalHubCommands(),
+      hubCommands(),
       command('ghidra','Shared Ghidra analysis: one working copy per session and target',extendQueries(ghidra,unavailableCommands(ghidra))),
     ],
   };

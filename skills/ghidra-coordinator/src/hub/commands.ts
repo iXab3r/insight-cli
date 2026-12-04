@@ -1,5 +1,5 @@
 // `insight-cli hub ...` commands (docs/HUB.md, Lifecycle, Autostart, Configuration).
-import {AppArguments,command,localCommand,type CommandContext,type CommandDefinition} from '@eyeauras/cli-factory';
+import {AppArguments,Permission,command,localCommand,type CommandContext,type CommandDefinition} from '@eyeauras/cli-factory';
 import {existsSync} from 'node:fs';
 import {isAbsolute,resolve} from 'node:path';
 import {hubPaths,hubSettingsPath,type HubSettings} from '../core/layout.js';
@@ -95,21 +95,21 @@ export function hubCommands():CommandDefinition{
       {flags:'--java <path>',description:'Java of the Ghidra runtime'},
       {flags:'--ghidra-home <dir>',description:'Ghidra home of the runtime'},
       {flags:'--fingerprint <sha256>',description:'Fingerprint of the runtime'}]}),
-    command('status','Show the configured hub, whether it runs, and its autostart registration',(_i,c)=>status(c)),
-    command('stop','Stop the local hub and its Ghidra Server',({options},c)=>stop(c,Boolean(options.force)),{options:[
+    command('status','Show the configured hub, whether it runs, and its autostart registration',(_i,c)=>status(c),{permission:Permission.ReadOnly}),
+    command('stop','Stop the local hub and its Ghidra Server',({options},c)=>stop(c,Boolean(options.force)),{permission:Permission.Update,options:[
       {flags:'--force',description:'Kill the hub process from hub.lock when it does not answer'}]}),
     command('config','Show or change installation hub settings',[
       command('show','Show hub settings',async(_i,c)=>{const settings=await readHubSettings(roaming(c));
-        return {settings,path:hubSettingsPath(roaming(c)),...(settings.hub==='local'?{dataRoot:hubDataRoot(c,settings)}:{})};}),
-      command('set','Change hub settings; a running hub keeps the old ones until restarted',({options},c)=>configSet(c,options),{options:[
+        return {settings,path:hubSettingsPath(roaming(c)),...(settings.hub==='local'?{dataRoot:hubDataRoot(c,settings)}:{})};},{permission:Permission.ReadOnly}),
+      command('set','Change hub settings; a running hub keeps the old ones until restarted',({options},c)=>configSet(c,options),{permission:Permission.Update,options:[
         {flags:'--hub <mode>',description:"'local' (own hub) or 'remote'"},
         {flags:'--remote <host:port>',description:'Hub address for remote mode'},
         {flags:'--listen <address>',description:"Own hub listen address: 127.0.0.1 (local only) or a shared address"},
         {flags:'--port <port>',description:'Own hub HTTP port'},
         {flags:'--data-root <dir>',description:"Own hub data root, or 'default'"}]})]),
     command('service','OS autostart registration of the hub',[
-      command('install','Register `hub run` with the OS',({options},c)=>service(c,'install',options.at),{options:[
+      command('install','Register `hub run` with the OS',({options},c)=>service(c,'install',options.at),{permission:Permission.Update,options:[
         {flags:'--at <when>',description:"'logon' (default, no admin) or 'boot' (Windows: admin once; Linux: enables linger)"}]}),
-      command('uninstall','Remove the OS registration',(_i,c)=>service(c,'uninstall')),
-      command('status','Read the registration from the OS',(_i,c)=>service(c,'status'))])]);
+      command('uninstall','Remove the OS registration',(_i,c)=>service(c,'uninstall'),{permission:Permission.Update}),
+      command('status','Read the registration from the OS',(_i,c)=>service(c,'status'),{permission:Permission.ReadOnly})])]);
 }
