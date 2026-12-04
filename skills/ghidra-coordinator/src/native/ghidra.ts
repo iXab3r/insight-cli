@@ -1,0 +1,55 @@
+// NativeGhidra over one-shot Ghidra JVMs (#161). Every answer comes from Ghidra's own state.
+import {rm} from 'node:fs/promises';
+import {resolve} from 'node:path';
+import type {CheckoutStatus,NativeConflict,NativeGhidra,NativeWorker,RepositoryRef,WorkingCopy} from './contract.js';
+import {nativeError,repositoryRequest,runOperation,type NativeRuntime} from './jvm.js';
+import {startWorker,type JvmWorker} from './worker.js';
+
+export function checkoutStatus(value:Record<string,unknown>):CheckoutStatus{
+  const number=(key:string)=>{const v=value[key];if(typeof v!=='number'||!Number.isSafeInteger(v))throw nativeError('failed','Malformed native status.');return v;};
+  if(typeof value.checkedOut!=='boolean'||typeof value.modified!=='boolean'||!(value.checkoutId===null||typeof value.checkoutId==='string'))throw nativeError('failed','Malformed native status.');
+  return {checkedOut:value.checkedOut,version:number('version'),latestVersion:number('latestVersion'),modified:value.modified,checkoutId:value.checkoutId};
+}
+export function versionResult<S extends string>(value:Record<string,unknown>,states:readonly S[]):{state:S;version:number}|NativeConflict{
+  if(value.state==='conflict')return {state:'conflict',conflicts:Number(value.conflicts)||1,summary:String(value.summary??'Ghidra needs a decision')};
+  if(!states.includes(value.state as S)||typeof value.version!=='number')throw nativeError('failed','Malformed native result.');
+  return {state:value.state as S,version:value.version};
+}
+
+export class JvmNativeGhidra implements NativeGhidra {
+  /** Workers started by this instance, by working-copy root. Other processes' workers hold Ghidra's project lock. */
+  private readonly workers=new Map<string,JvmWorker>();
+  constructor(readonly runtime:NativeRuntime){}
+  private key(copy:WorkingCopy){const root=resolve(copy.root);return process.platform==='win32'?root.toLowerCase():root;}
+  private idle(copy:WorkingCopy){if(this.workers.get(this.key(copy))?.running)throw nativeError('busy','A worker is running on this working copy; stop it first.');}
+  private copy(operation:string,repository:RepositoryRef,copy:WorkingCopy,extra:Record<string,unknown>={}){
+    return runOperation(this.runtime,{operation,...repositoryRequest(repository),root:resolve(copy.root),programPath:copy.programPath,...extra});
+  }
+  async exists(repository:RepositoryRef,programPath:string){
+    return (await runOperation(this.runtime,{operation:'exists',...repositoryRequest(repository),programPath})).exists===true;
+  }
+  async importPublish(input:{repository:RepositoryRef;file:string;programPath:string;name:string;analysis:boolean;timeoutSeconds?:number}){
+    const timeout=input.timeoutSeconds===undefined?undefined:Math.max(1,Math.floor(input.timeoutSeconds));
+    const result=await runOperation(this.runtime,{operation:'import',...repositoryRequest(input.repository),file:resolve(input.file),programPath:input.programPath,
+      name:input.name,analysis:input.analysis,...(timeout===undefined?{}:{timeoutSeconds:timeout})},timeout===undefined?6*3_600_000:(timeout+1800)*1000);
+    if((result.state!=='published'&&result.state!=='exists')||typeof result.version!=='number')throw nativeError('failed','Malformed native import result.');
+    return {state:result.state,version:result.version} as {state:'published'|'exists';version:number};
+  }
+  async checkout(repository:RepositoryRef,copy:WorkingCopy){this.idle(copy);return checkoutStatus(await this.copy('checkout',repository,copy));}
+  async status(repository:RepositoryRef,copy:WorkingCopy){return checkoutStatus(await this.copy('status',repository,copy));}
+  async startWorker(repository:RepositoryRef,copy:WorkingCopy,mode:'headless'|'gui'):Promise<NativeWorker>{
+    const key=this.key(copy);this.idle(copy);
+    let worker:JvmWorker|undefined;
+    worker=await startWorker(this.runtime,repository,copy,mode,()=>{if(worker&&this.workers.get(key)===worker)this.workers.delete(key);});
+    if(worker.running)this.workers.set(key,worker);return worker;
+  }
+  async checkin(repository:RepositoryRef,copy:WorkingCopy,comment:string){
+    this.idle(copy);return versionResult(await this.copy('checkin',repository,copy,{comment}),['published','unchanged'] as const);
+  }
+  async update(repository:RepositoryRef,copy:WorkingCopy){this.idle(copy);return versionResult(await this.copy('update',repository,copy),['updated','current'] as const);}
+  async discard(repository:RepositoryRef,copy:WorkingCopy){this.idle(copy);return checkoutStatus(await this.copy('discard',repository,copy));}
+  async release(repository:RepositoryRef,copy:WorkingCopy,force:boolean){
+    this.idle(copy);await this.copy('release',repository,copy,{force});
+    await rm(resolve(copy.root),{recursive:true,force:true});
+  }
+}

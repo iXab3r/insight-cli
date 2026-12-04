@@ -1,0 +1,107 @@
+// Workers on a working copy (#161): the GhidraMCP bridge on loopback without a token.
+import {spawn,type ChildProcess} from 'node:child_process';
+import {mkdir,mkdtemp,rm} from 'node:fs/promises';
+import {createServer} from 'node:net';
+import {join} from 'node:path';
+import type {NativeWorker,RepositoryRef,WorkingCopy} from './contract.js';
+import {javaClasspathArguments} from '../tool-runtime/java-arguments.js';
+import {jvmArguments,jvmEnvironment,nativeError,parseReply,repositoryRequest,Tail,type NativeRuntime} from './jvm.js';
+
+export const freePort=()=>new Promise<number>((resolve,reject)=>{
+  const server=createServer();server.once('error',reject);
+  server.listen(0,'127.0.0.1',()=>{const address=server.address();server.close(()=>typeof address==='object'&&address?resolve(address.port):reject(new Error('no port')));});
+});
+
+interface Descriptor {path:string;method:string;params:{name:string;source:string}[]}
+/** Splits parameters into query and body as the bridge schema says; without a descriptor GET uses the query and POST the body. */
+export function bridgeRequest(endpoint:string,method:'GET'|'POST',path:string,parameters:Record<string,unknown>,descriptor?:Descriptor){
+  // The bridge serves each path with one method; its schema decides when it lists the path.
+  method=descriptor?.method==='GET'||descriptor?.method==='POST'?descriptor.method:method;
+  const url=new URL(path,endpoint),body:Record<string,unknown>={};
+  for(const [name,value] of Object.entries(parameters)){
+    const source=descriptor?.params.find(p=>p.name===name)?.source??(method==='GET'?'query':'body');
+    if(source==='body')body[name]=value;else url.searchParams.set(name,typeof value==='string'?value:JSON.stringify(value));
+  }
+  return {url,init:{method,redirect:'error' as const,...(method==='POST'?{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})}};
+}
+
+export class JvmWorker implements NativeWorker {
+  private schema?:Map<string,Descriptor>;
+  private exited:Promise<void>;
+  constructor(private readonly child:ChildProcess,readonly pid:number,readonly endpoint:string,readonly program:string,
+    private readonly temp:string,private readonly stopped:()=>void){
+    this.exited=new Promise(resolve=>{if(child.exitCode!==null||child.signalCode!==null)resolve();else child.once('close',()=>resolve());});
+    void this.exited.then(()=>{this.stopped();return rm(temp,{recursive:true,force:true}).catch(()=>{});});
+  }
+  get running(){return this.child.exitCode===null&&this.child.signalCode===null;}
+  private async descriptor(path:string):Promise<Descriptor|undefined>{
+    if(!this.schema){
+      const tools=((await this.fetch(new URL('/mcp/schema',this.endpoint),{method:'GET'})) as {tools?:Descriptor[]}).tools;
+      this.schema=new Map((Array.isArray(tools)?tools:[]).map(t=>[t.path,t]));
+    }
+    return this.schema.get(path);
+  }
+  private async fetch(url:URL,init:RequestInit,timeoutMs=600_000):Promise<unknown>{
+    if(!this.running)throw nativeError('failed','The worker has stopped.');
+    let response:Response;
+    try{response=await fetch(url,{...init,signal:AbortSignal.timeout(timeoutMs)});}
+    catch(error){throw nativeError('remote',`Worker request ${url.pathname} failed: ${(error as Error).message}`);}
+    const text=await response.text();let value:unknown;try{value=JSON.parse(text);}catch{value=text;}
+    if(!response.ok)throw nativeError('remote',`Worker request ${url.pathname} answered ${response.status}: ${text.slice(0,500)}`);
+    return value;
+  }
+  async request(method:'GET'|'POST',path:string,parameters:Record<string,unknown>){
+    const {url,init}=bridgeRequest(this.endpoint,method,path,parameters,await this.descriptor(path));
+    return this.fetch(url,init);
+  }
+  async save(){
+    const result=await this.request('GET','/save_program',{program:this.program}) as {success?:unknown;error?:unknown};
+    if(!result||typeof result!=='object'||result.success!==true)throw nativeError('remote','Ghidra did not acknowledge saving the working copy'+(result&&typeof result==='object'&&result.error?': '+String(result.error):'.'));
+  }
+  /** Asks the worker to save changed programs into the working copy and exit; kills it if it does not. */
+  async stop(){
+    if(this.running){
+      this.child.stdin?.end('stop\n');
+      let timer:NodeJS.Timeout|undefined;
+      const exited=await Promise.race([this.exited.then(()=>true),new Promise<boolean>(r=>{timer=setTimeout(()=>r(false),120_000);})]);
+      clearTimeout(timer);
+      if(!exited){this.child.kill('SIGKILL');await this.exited;}
+    }
+    await this.exited;await rm(this.temp,{recursive:true,force:true}).catch(()=>{});
+  }
+}
+
+export async function startWorker(r:NativeRuntime,repository:RepositoryRef,copy:WorkingCopy,mode:'headless'|'gui',stopped:()=>void):Promise<JvmWorker>{
+  await mkdir(r.temp,{recursive:true});const temp=await mkdtemp(join(r.temp,'worker-')),port=await freePort();
+  let child:ChildProcess|undefined;const stdout=new Tail(),stderr=new Tail();
+  try{
+    const request={...repositoryRequest(repository),root:copy.root,programPath:copy.programPath,mode,bridgePort:String(port)};
+    const args=await javaClasspathArguments(temp,'ghidra',r.java,jvmArguments(r,temp,'InsightWcWorker',{gui:mode==='gui',args:[JSON.stringify(request)]}));
+    const proc=child=spawn(r.java,args,{cwd:temp,windowsHide:mode!=='gui',stdio:['pipe','pipe','pipe'],
+      env:jvmEnvironment(temp,{GHIDRA_MCP_FILE_ROOT:copy.root,GHIDRA_MCP_SHARED_PROJECT_DIR:copy.root,GHIDRA_MCP_ALLOW_SCRIPTS:'1'})});
+    proc.stdin.on('error',()=>{});
+    proc.stderr.on('data',c=>stderr.push(c));
+    const ready=await new Promise<Record<string,unknown>>((resolve,reject)=>{
+      let buffer='';const timer=setTimeout(()=>{proc.kill('SIGKILL');reject(nativeError('timeout','The worker did not become ready in 5 minutes.'));},300_000);
+      proc.stdout.on('data',chunk=>{
+        stdout.push(chunk);buffer+=chunk.toString();
+        const line=buffer.split(/\r?\n/).find(l=>l.startsWith('INSIGHT_WC_READY ')||l.startsWith('INSIGHT_WC '));
+        if(!line)return;clearTimeout(timer);
+        try{resolve(line.startsWith('INSIGHT_WC_READY ')?JSON.parse(line.slice(17)):parseReply(line));}catch(error){reject(error);}
+      });
+      proc.once('error',error=>{clearTimeout(timer);reject(error);});
+      proc.once('close',()=>{clearTimeout(timer);try{parseReply(stdout.text,stderr.text);reject(nativeError('failed','The worker exited during startup.'));}catch(error){reject(error);}});
+    });
+    const worker=new JvmWorker(proc,proc.pid!,`http://127.0.0.1:${port}/`,copy.programPath,temp,stopped);
+    if(mode==='gui'){
+      for(const deadline=Date.now()+120_000;;){
+        try{await worker.request('GET','/mcp/instance_info',{});break;}
+        catch(error){if(Date.now()>deadline||!worker.running)throw error;await new Promise(r=>setTimeout(r,250));}
+      }
+      await worker.request('POST','/open_program',{path:copy.programPath});
+    }else if(ready.readOnly===true){await worker.stop();throw nativeError('invalid','The worker opened the working copy read-only.');}
+    return worker;
+  }catch(error){if(process.env.INSIGHT_NATIVE_DEBUG&&child)(error as Error).message+='\n'+stderr.text.slice(-4000);
+    if(child&&child.exitCode===null&&child.signalCode===null){child.kill('SIGKILL');await new Promise(r=>child!.once('close',r));}
+    await rm(temp,{recursive:true,force:true}).catch(()=>{});throw error;}
+}
