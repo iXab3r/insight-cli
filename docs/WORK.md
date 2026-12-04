@@ -7,7 +7,7 @@ review. It does not launch agents, Ghidra or any other tool, and it never claims
 reconstruction is proved 1:1 (`work certify` always fails closed).
 
 The agent-facing contract, including every input format, is the packaged
-[work tracking reference](../skills/ghidra-coordinator/references/work-tracking.md). This page
+work tracking reference. This page
 explains the model and where the code lives.
 
 ## When to use it
@@ -56,7 +56,7 @@ Orchestrator: `targets add` → `work create` → `work import` (function invent
 
 The complete command sequence and every input format (function inventory, dependency graph,
 submission manifest, passport, review manifest, comparison corpus) are in the shipped
-[work tracking reference](../skills/ghidra-coordinator/references/work-tracking.md); keep examples
+work tracking reference; keep examples
 there only.
 
 ## Storage

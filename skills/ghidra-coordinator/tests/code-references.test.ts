@@ -4,7 +4,6 @@ import {writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createCliFixture} from '@eyeauras/cli-factory/testing';
 import {createInsightCli} from '../src/cli.js';
-import {SessionBackend} from './fixtures/session-backend.js';
 import {referenceAlgorithm,referenceForms,referenceRequest,referenceResult,referenceEncoding,inspectCodeReferences} from '../src/code-references.js';
 import type {Scope} from '../src/workspace.js';
 import type {ResearchBackend} from '../src/research.js';
@@ -42,13 +41,4 @@ test('relative targets wrap at 64 bits without JavaScript precision loss',()=>{
  Object.assign(v.matches[0]!,{from:'0',to:'ffffffffffffffff',bytes:'e8faffffff'});
  Object.assign(v.scan,{from:'0',through:'4',bytes_read:5,tested_starts:5});
  assert.equal(referenceResult(v,r).matches instanceof Array,true);
-});
-test('CLI and RPC share read-only route with no snapshots/journal writes and reject changed incarnation before scanning',async t=>{
- const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']}]});let calls=0,saves=0,incarnation='one',workspace:any;
- const app=f.createApplication(runtime=>createInsightCli({runtime,backend:w=>{workspace=w;const b=new SessionBackend(w) as SessionBackend&{observation:()=>Promise<unknown>};b.observation=async()=>({incarnation,modification:'1'});b.call=async(_s,op,p)=>{assert.equal(op,'/code_references');assert.equal(p!.max_bytes,4194304);calls++;return result();};b.saved=async()=>{saves++;throw Error('No read save');};return b;}}));
- const input=join(f.root,'owned.exe');await writeFile(input,'owned code references');const selected=await f.json(app,['ghidra','open',input,'--session','new','--no-analysis']) as Scope;
- const initial=JSON.stringify(workspace.context(selected));await f.profileStore.setPermissions('default',['ReadOnly']);
- const args=['ghidra','analysis','code-references','--session',selected.session,'--target',selected.target,'--to','2000','--forms','call-rel32','--scan-from','1000','--scan-through','1fff'];
- const value=await f.json(app,args) as any;const [rpc]=await f.rpc(app,[args]) as any[];assert.deepEqual(rpc.result,value);assert.equal(calls,2);assert.equal(saves,0);assert.equal(JSON.stringify(workspace.context(selected)),initial);
- incarnation='two';assert.notEqual((await f.run(app,['ghidra','analysis','code-references','--session',selected.session,'--target',selected.target,'--cursor',value.value.cursor,'--json'])).exitCode,0);assert.equal(calls,2);
 });

@@ -10,7 +10,7 @@ including several CLIs on the same EXE; its executable Gherkin workflows are des
 
 Interrupted first-import recovery uses the existing scoped open or original request ID. Private
 analysis receipts and verified staging preserve the same profile/session/target without replaying
-a canonical check-in; see the [recovery reference](../skills/ghidra-coordinator/references/recovery.md).
+a canonical check-in; see the recovery reference.
 
 These are `insight-cli` commands with illustrative responses. They specify observable behavior;
 exact output comes from the command's generated help and JSON. The
@@ -56,7 +56,7 @@ one input. Input-opening calls may derive target identity from the supplied path
 results echo both identifiers. Counts describe the selected context. Missing selectors fail
 with a nonzero exit status rather than guessing an active input.
 
-Merge and refresh are explicit. Opt-in per-context synchronization exists; manual remains the default. See [extensions and sync](../skills/ghidra-coordinator/references/extensions-and-sync.md).
+Merge and refresh are explicit. Opt-in per-context synchronization exists; manual remains the default. See extensions and sync.
 Target source bytes are immutable; publishing analysis does not patch the EXE.
 
 ## Research one input
@@ -381,7 +381,7 @@ After independent native reopen/readback, grant Destructive and run `storage cle
 verified original copies. Cleanup intent disables rollback; interrupted cleanup uses resume.
 Stable old paths remain compatibility links. A stopped unknown-operation profile can migrate
 without replaying scripts/publications or declaring their effects applied. See the complete
-[storage contract](../skills/ghidra-coordinator/references/storage.md).
+storage contract.
 
 ### Sparse raw-byte code-reference search
 
@@ -404,7 +404,7 @@ returns the selected entry and `resolution.kind=preceding-entry-candidate`, dist
 `recordedBodyContainsAddress=false`. That is navigation evidence, not established membership.
 The same guarded call can resolve 20 addresses with mixed policy misses. Shared entries are
 read once; original result rows still consume the shared text budget. See the
-[sparse-navigation reference](../skills/ghidra-coordinator/references/sparse-navigation.md).
+sparse-navigation reference.
 
 ### Raw literal discovery in a sparse database
 
@@ -415,7 +415,7 @@ odd-address UTF-16. Adjacent initialized blocks admit crossing hits; holes/unini
 do not. Missing/invalid context preserves hits. Page byte/candidate/result/deadline stops keep
 the first unchecked pair in a stateless cursor. Old views fail before dispatch; changed views,
 lost replies and malformed facts fail without replay. CLI/RPC share ReadOnly behavior and do
-not change saved context or request journal. See the [sparse-navigation reference](../skills/ghidra-coordinator/references/sparse-navigation.md).
+not change saved context or request journal. See the sparse-navigation reference.
 
 ### Inspect current PE runtime regions in a sparse program
 
@@ -428,7 +428,7 @@ insight-cli ghidra functions inspect --session S --target T --functions 18010000
 The whole current mapped PE32+/AMD64 Exception Directory is validated before any runtime entry
 is accepted. DB conflicts/missing entries retain evidence; unavailable/incomplete/malformed
 metadata prevents automatic selection. Runtime regions do not prove semantic whole-function
-bounds or instruction starts; leaves can have no record. See the [sparse-navigation reference](../skills/ghidra-coordinator/references/sparse-navigation.md).
+bounds or instruction starts; leaves can have no record. See the sparse-navigation reference.
 
 ## Share a reconstruction between agents
 
@@ -442,4 +442,4 @@ Two agents reconstruct functions of one binary through `insight-cli work`. Obser
 - A package with declared unknowns stays `partial` after approval; `work certify` refuses strict
   1:1 acceptance.
 
-Commands and input formats: [work tracking reference](../skills/ghidra-coordinator/references/work-tracking.md).
+Commands and input formats: work tracking reference.

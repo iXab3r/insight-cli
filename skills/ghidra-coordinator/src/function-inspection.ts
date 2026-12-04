@@ -1,7 +1,7 @@
 import {mkdir,writeFile} from 'node:fs/promises';
 import {resolve,join,isAbsolute} from 'node:path';
 import type {ResearchBackend} from './research.js';
-import type {Scope} from './workspace.js';
+import type {Scope} from './core/coordinator.js';
 import {fail,object,digest} from './model.js';
 import {functionResult} from './function-results.js';
 import {timed} from './internal-timing.js';

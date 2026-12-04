@@ -51,13 +51,13 @@ Artifact checkpoints preserve the selected project bytes without replacing canon
 skill in the same relocatable package. Artifact saves need Update, store completed copies
 under configured profile analysis storage, and return an ordinary path plus file/byte counts and a digest.
 They neither execute tools nor publish Ghidra changes. The
-[artifact reference](../skills/ghidra-coordinator/references/artifacts.md) owns save semantics.
+artifact reference owns save semantics.
 
 When several agents reconstruct one program together, the opt-in `insight-cli work` ledger
 coordinates them: a project per target, function inventories, fenced task leases, submitted
 packages, evidence and independent review. It launches no agents or tools and stores its state
 in profile-owned SQLite. See [Work ledger](WORK.md) for the model and
-[work tracking](../skills/ghidra-coordinator/references/work-tracking.md) for the agent contract.
+work tracking for the agent contract.
 
 ### Activity audit
 
@@ -125,7 +125,7 @@ Traced transport errors carry a diagnostic `traceId` for locating their retained
 failure cannot turn acknowledged research into a failed operation or authorize mutation replay.
 These spans observe existing facade boundaries; they are not a public trace API
 and cannot separately infer client startup/IPC/response stages absent Factory hooks. The
-[research reference](../skills/ghidra-coordinator/references/research.md) specifies bounds and
+research reference specifies bounds and
 interpretation. Diagnostic data resides in configured profile workspace storage.
 
 ### Persistent frontend and compact inspection
@@ -161,7 +161,7 @@ snapshot, generation, modification counter and process incarnation; selectors ca
 continuation. Before/after observations occur inside one ordered context action. Changed views
 fail rather than mixing pages. No per-query state or save is introduced. The trusted native
 helper uses the existing script transport; user scripts retain Update/save/recovery semantics.
-The [sparse-navigation reference](../skills/ghidra-coordinator/references/sparse-navigation.md)
+The sparse-navigation reference
 defines exact forms, prefix exclusions, coverage, bounds and cursor interpretation.
 
 ### Sparse function-entry inspection
@@ -179,7 +179,7 @@ lookup and deduplicated inspection; returned entries are checked against the sel
 Each original selector retains resolution metadata and selected entry regardless of projected
 fields or read failure. Aliases share native work but consume the existing text budget in
 original selector order. Current paging, hashes and owner-save rules remain. See the
-[sparse-navigation reference](../skills/ghidra-coordinator/references/sparse-navigation.md).
+sparse-navigation reference.
 
 ### Sparse PE runtime-region evidence
 
@@ -189,7 +189,7 @@ Unavailable/malformed/incomplete table reads retain DB facts and prevent automat
 conflicts and missing runtime entries retain evidence without creating functions. A runtime region
 never proves instruction boundaries or whole-function semantic membership. The precompiled
 ReadOnly endpoint has batch byte/deadline bounds, ordered failed-dispatch view guards and no cache,
-analysis, save or Factory changes. The [sparse-navigation reference](../skills/ghidra-coordinator/references/sparse-navigation.md) covers selection,
+analysis, save or Factory changes. The sparse-navigation reference covers selection,
 coverage and limitations.
 
 ### Raw string anchors
@@ -200,7 +200,7 @@ Adjacent blocks merge; holes do not. Raw address/encoding pairs remain separate 
 NUL-delimited candidate context and its decoding/completeness. An authenticated precompiled
 ReadOnly service, ordered native view guards and a stateless untrusted cursor provide bounded
 paging without analysis, definitions, save or Factory changes. See the
-[sparse-navigation reference](../skills/ghidra-coordinator/references/sparse-navigation.md) for budgets and interpretation.
+sparse-navigation reference for budgets and interpretation.
 
 ### Profile analysis storage
 
@@ -227,7 +227,7 @@ The complete workspace/materials/temp/runtime trees move, including native/conte
 server repositories, snapshots, unknown-operation journals, temporary verification/execution
 state and runtime installations/caches. Factory control metadata, application logs and platform
 secrets stay outside analysis storage. Missing configured storage fails without fallback.
-[Storage](../skills/ghidra-coordinator/references/storage.md) defines scope and filesystem limits.
+Storage defines scope and filesystem limits.
 
 A quiescent profile freezes ordinary commands before copying. Hash verification, source-stability
 checks and fsync precede the compatibility-alias transaction and Factory setting commit.
@@ -276,7 +276,7 @@ silently resumed from a prior CPU execution state.
 
 `ghidra download/install/status/doctor/uninstall`
 own the complete pinned Ghidra/JDK/native/bridge/server software slice. External launcher/directory
-selection and legacy profile paths remain supported. The [runtime contract](../skills/ghidra-coordinator/references/managed-runtime.md)
+selection and legacy profile paths remain supported. The runtime contract
 defines archive/offline handling, installation activation, process guards and preserved research.
 Code and caches derive from profile AppData, separately from server repositories and research.
 macOS host debugger/display/keychain authorization remains an explicit OS prerequisite.
@@ -364,7 +364,7 @@ merely to obtain a successful response. Initial import/analysis defaults to a bo
 `initialImportSeconds` can change that execution policy without changing immutable load settings. Interrupted
 first-import recovery uses private completion receipts, independently verified staging and conditional
 canonical promotion, without resetting a profile; see the
-[recovery reference](../skills/ghidra-coordinator/references/recovery.md).
+recovery reference.
 Separate target/session management can remain available, but is not required setup for each
 research task.
 
@@ -442,7 +442,7 @@ This is a required facade behavior, not a durability claim about the existing pr
 
 `merge` and `refresh` are explicit by default. An explicit per-context `sync-policy` can publish
 after an edit/save and refresh before an edit; the default stays manual. See
-[extensions and sync](../skills/ghidra-coordinator/references/extensions-and-sync.md). If any selected local change conflicts, merge publishes nothing
+extensions and sync. If any selected local change conflicts, merge publishes nothing
 and preserves all local work. This is a publication gate, not a claim that separate backend calls
 are atomic: incomplete stages remain recoverable and never receive a successful publication result.
 
@@ -463,7 +463,7 @@ retries retrieve the retained failure. Source changes require a new request ID. 
 load diagnostics are bounded at collection and retained in the ordinary error result/journal.
 Console text is not proof. Initialization, constructor, framework/runtime failures and lost or
 unproved acknowledgements retain the existing unknown/frozen semantics. Old unknown attempts
-are not automatically cleared. The [recovery reference](../skills/ghidra-coordinator/references/recovery.md)
+are not automatically cleared. The recovery reference
 defines execution-field uncertainty. This changes no Factory host, permissions or lifecycle.
 
 Changing commands accept an optional `--request-id`; API callers use the same command option

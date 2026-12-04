@@ -2,7 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';
 import {mkdtemp,rm,mkdir,readFile,writeFile,link,stat} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join,dirname} from 'node:path';import {randomUUID} from 'node:crypto';import {execFile} from 'node:child_process';import {promisify} from 'node:util';
 import {DatabaseSync} from 'node:sqlite';
 import {createCliFixture} from '@eyeauras/cli-factory/testing';import {CliError} from '@eyeauras/cli-factory';
-import {AuditStore,auditCommand,auditEvent} from '../src/activity-audit.js';import {createInsightCli} from '../src/cli.js';import {Workspace} from '../src/workspace.js';import {SessionBackend} from './fixtures/session-backend.js';import {HttpBridge} from '../src/transport.js';import {traceCommand} from '../src/internal-timing.js';
+import {AuditStore,auditCommand,auditEvent} from '../src/activity-audit.js';import {createInsightCli} from '../src/cli.js';import {Workspace} from '../src/workspace.js';import {HttpBridge} from '../src/transport.js';import {traceCommand} from '../src/internal-timing.js';
 const exec=promisify(execFile);
 async function fixture(t:test.TestContext){const root=await mkdtemp(join(tmpdir(),'audit-feature-'));assert.equal(dirname(root),tmpdir());const close:(()=>void)[]=[];t.after(async()=>{for(const action of close)action();await rm(root,{recursive:true,force:true});});return {root,store:new AuditStore(join(root,'audit')),track:<T extends {close():void}>(value:T)=>{close.push(()=>value.close());return value;}};}
 test('audit records one command attempt without arguments, payloads, paths or exception text',async t=>{
@@ -10,18 +10,8 @@ test('audit records one command attempt without arguments, payloads, paths or ex
  assert.equal(await auditCommand(store,'ghidra open',{session:'new',target,requestId:secret},async()=>{auditEvent('gc.retained',{resourceHash:'b'.repeat(64),reason:'referenced',token:secret,path:root});return value;}),value);
  const page=store.list();assert.equal(page.items.length,3);assert.deepEqual(page.items.map(x=>x.event),['command.succeeded','gc.retained','command.started']);assert.doesNotMatch(JSON.stringify(page),new RegExp(secret+'|'+root.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));assert.equal(store.list({session}).items.length,3);assert.equal(store.list({request:secret}).items.length,3);assert.equal(store.status().unfinished.length,0);
 });
-test('admitted CLI commands are audited for JSON and RPC; audit reads neither start tools nor audit themselves',async t=>{
- const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']}]});let starts=0;
- const app=f.createApplication(runtime=>createInsightCli({runtime,backend:w=>{starts++;return new SessionBackend(w);}}));
- const initial=await f.json(app,['audit','status']) as any;assert.equal(initial.initialized,false);assert.equal(starts,0);
- const input=join(f.root,'PRIVATE_INPUT_NAME.exe');await writeFile(input,'owned audit input');const target=await f.json(app,['targets','add',input]) as any;
- const normal=await f.json(app,['targets','list']);const [rpc]=await f.rpc(app,[['targets','list']]) as any[];assert.deepEqual(rpc.result,normal);
- const page=await f.json(app,['audit','list','--command','targets add']) as any;assert.equal(page.items.length,2);assert.doesNotMatch(JSON.stringify(page),/PRIVATE_INPUT_NAME|owned audit input/);assert.equal(starts,0);
- const count=(await f.json(app,['audit','status']) as any).count;await f.json(app,['audit','show',page.items[0].operationId]);assert.equal((await f.json(app,['audit','status']) as any).count,count);
- assert.equal((await f.run(app,['audit','list','--limit','201','--json'])).exitCode,1);assert.equal((await f.run(app,['audit','list','--since','yesterday','--json'])).exitCode,1);assert.ok(target.target);
-});
 test('audit remains readable when configured analysis storage is unavailable and records that refusal',async t=>{
- const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']}]});const app=f.createApplication(runtime=>createInsightCli({runtime,backend:()=>{throw Error('Native must not start');}}));
+ const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']}]});const app=f.createApplication(runtime=>createInsightCli({runtime,native:()=>{throw Error('Native must not start');}}));
  const profile=await f.profileStore.get();await f.profileStore.set(profile.name,{...profile.values,analysisDirectory:join(f.root,'missing-volume')});
  const failure=await f.run(app,['targets','list','--json']);assert.notEqual(failure.exitCode,0);
  const page=await f.json(app,['audit','list','--failures']) as any;assert.equal(page.items.length,1);assert.match(page.items[0].failure.code,/^storage\./);assert.equal(page.items[0].command,'targets list');

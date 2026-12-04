@@ -1,6 +1,6 @@
 import {command,Permission,type CommandContext} from '@eyeauras/cli-factory';
 import {scope,number,address,type Research,type ResearchBackend} from './research.js';
-import type {Scope} from './workspace.js';
+import type {Scope} from './core/coordinator.js';
 import {selectedOptions} from './arguments.js';
 import {fail,object,digest,stable} from './model.js';
 import {parseDomainJson} from './json.js';

@@ -1,8 +1,6 @@
 import {createHash} from 'node:crypto';
 import {fail,object} from './model.js';
 import {address,number} from './research.js';
-import type {ResearchBackend} from './research.js';
-import type {Artifact} from './artifacts.js';
 
 export function blockContent(p:Record<string,unknown>) {
   let bytes:Buffer|undefined;
@@ -17,18 +15,4 @@ export function blockContent(p:Record<string,unknown>) {
   if(!initialized&&(bytes||fill!==0))fail('invalid','Uninitialized blocks cannot have byte content or a nonzero fill byte.');
   const content=initialized?Buffer.alloc(size,fill):undefined;if(content&&bytes)bytes.copy(content);
   return {size,initialized,sha256:content?createHash('sha256').update(content).digest('hex'):null};
-}
-
-export async function verifyMemoryCreation(backend:ResearchBackend,snapshot:Artifact,p:Record<string,unknown>) {
-  if(!backend.inspect)fail('configuration','Memory creation needs immutable saved-state inspection.');
-  const expected=blockContent(p),value=object(await backend.inspect(snapshot,{kind:'memory',name:p.name,digest_bytes:true}));
-  const equal=(actual:unknown,wanted:unknown,label:string)=>{if(actual!==wanted)fail('partial',`Saved memory ${label} differs from the requested effect.`);};
-  equal(value.exists,true,'presence');equal(value.name,p.name,'name');equal(value.size,expected.size,'size');
-  equal(value.initialized,expected.initialized,'initialization');equal(value.overlay,p.overlay??false,'overlay');
-  for(const flag of ['read','write','execute','volatile'])equal(value[flag],p[flag]??['read','write'].includes(flag),flag);
-  equal(value.comment??'',p.comment??'','comment');equal(value.sha256,expected.sha256,'content digest');
-  const at=address(p.address),actual=String(value.start);
-  if(p.overlay){equal(value.physicalStart!==undefined?address(value.physicalStart):undefined,at,'physical start');if(!actual.includes(':'))fail('partial','Saved overlay lost its address-space identity.');}
-  else equal(address(actual),at,'start');
-  return value;
 }

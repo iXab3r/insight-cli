@@ -109,11 +109,3 @@ export function extensionCommands(service:(c:import('@eyeauras/cli-factory').Com
   ...(['enable','disable'] as const).map(name=>command(name,'Change the enabled module set for the next IPC owner',({options:o},c)=>service(c).enable(text(o.name,80),name==='enable'),{permission:'Destructive',options:[{flags:'--name <name>',description:'Installed managed module name',required:true}]})),
 ])];}
 export const extensionJvmArguments=(roots:string[])=>roots.length?['-Dghidra.external.modules='+roots.join(delimiter)]:[];
-
-export function extensionInventoryCommands(backend:(c:import('@eyeauras/cli-factory').CommandContext)=>()=>Promise<import('./research.js').ResearchBackend>):CommandDefinition[]{return [command('extensions','Inspect enabled SDK capabilities',[
-  command('capabilities','List actual native language/compiler, analyzer or plugin identities',async({options:o},c)=>{
-    const kind=text(o.kind);if(!['languages','analyzers','plugins'].includes(kind))fail('invalid','kind must be languages, analyzers or plugins.');
-    const limit=Number(o.limit),offset=Number(o.offset);if(!Number.isSafeInteger(limit)||limit<1||limit>100||!Number.isSafeInteger(offset)||offset<0||offset>2147483647)fail('invalid','Invalid inventory page.');
-    const native=await backend(c)();if(!native.sdkFile)fail('configuration','Native extension discovery is unavailable.');return native.sdkFile('extension-inventory',{kind,filter:o.filter===undefined?'':text(o.filter,512),limit,offset});
-  },{permission:Permission.ReadOnly,options:[{flags:'--kind <kind>',description:'languages, analyzers or plugins',required:true},{flags:'--filter <text>',description:'Literal identity or description filter'},{flags:'--limit <count>',description:'Page size 1–100',defaultValue:50},{flags:'--offset <count>',description:'Page offset',defaultValue:0}]})
-])];}

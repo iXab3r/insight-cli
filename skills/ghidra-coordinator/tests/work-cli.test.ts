@@ -8,7 +8,7 @@ import {type Snapshot} from '../src/work/model.js';
 
 test('work is permission gated before input I/O and does not start native tools',async t=>{
   const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default'}]});
-  const app=f.createApplication(runtime=>createInsightCli({runtime,backend:()=>{throw Error('No native tools');}}));
+  const app=f.createApplication(runtime=>createInsightCli({runtime,native:()=>{throw Error('No native tools');}}));
   assert.equal((await f.run(app,['work','--help'])).exitCode,0);
   const denied=await f.run(app,['work','import','--project','demo','--file','missing.json','--request-id','denied','--json']);
   assert.notEqual(denied.exitCode,0);assert.match(denied.stderr,/permission/i);
@@ -17,7 +17,7 @@ test('work is permission gated before input I/O and does not start native tools'
 
 test('CLI and Factory RPC share state, retain immutable source and render a passive view',async t=>{
   const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']},{name:'other'}]});
-  const app=f.createApplication(runtime=>createInsightCli({runtime,backend:()=>{throw Error('No Ghidra');}}));
+  const app=f.createApplication(runtime=>createInsightCli({runtime,native:()=>{throw Error('No Ghidra');}}));
   const input=join(f.root,'synthetic.bin');await writeFile(input,'Offline synthetic input');
   const target=await f.json(app,['targets','add',input]) as {target:string;binarySha256:string};
   const create=['work','create','--project','demo','--target',target.target,'--name','Fixture','--request-id','create-demo'];

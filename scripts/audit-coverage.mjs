@@ -8,7 +8,7 @@ function collect(rows,prefix=''){
   for(const row of rows){const path=(prefix+' '+row.name.split(' ')[0]).trim();if(row.children)collect(row.children,path);
     else{assert.ok(!leaves.has(path),'Duplicate command '+path);leaves.set(path,row);}}
 }
-collect(definition.commands);assert.ok(definition.auth,'Factory authentication equivalent');
+collect(definition.commands);
 const ledger=await readFile(new URL('../docs/GHIDRA-COVERAGE.md',import.meta.url),'utf8'),operations=[],bridge=[];
 let category='';
 for(const line of ledger.split(/\r?\n/)){
@@ -16,7 +16,8 @@ for(const line of ledger.split(/\r?\n/)){
   const row=/^\| `(\/[^`]+)` \| `([^`]+)` \| ([^|]+) \| ([^|]+) \| ([^|]+) \| ([^|]+) \|$/.exec(line);
   if(row){
     const [,path,equivalent,mode,access,scope,effect]=row,command=equivalent.replace(/\s*\(.*/,'').trim(),leaf=leaves.get(command);
-    assert.ok(leaf||['auth login','--help'].includes(command),'Missing command/equivalent '+path+': '+command);
+    // `removed` rows name operations the hub replaced (#161); every other row maps to a public leaf.
+    assert.ok(leaf||['removed','--help'].includes(command),'Missing command/equivalent '+path+': '+command);
     operations.push({path,category,command,mode:mode.trim(),upstreamAccess:access.trim(),scope:scope.trim(),effect:effect.trim(),
       factoryPermission:leaf?.permission??'Factory builtin',requestId:Boolean(leaf?.options?.some(option=>option.flags.startsWith('--request-id ')))});
   }

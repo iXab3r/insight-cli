@@ -6,6 +6,11 @@ checks that all 210 mappings resolve to the actual command tree and that the eig
 remain accounted for. Keep the table format intact when editing. This structural check is separate
 from behavioral acceptance, and no generic raw-MCP passthrough satisfies this ledger.
 
+Rows marked `removed` were served by the per-profile owned Ghidra Server and its projects; the hub
+replaces them ([hub design](HUB.md), #161). Commands whose features depended on the previous contexts
+(debugger, GUI, version tracking, archive and similar) keep their names and report `not_available`
+until they return in a later wave.
+
 The command tree also has surfaces beyond the 210 pinned operations: bounded native replacements
 for the upstream `/find_dead_code` and `/detect_crypto_constants` stubs, VT/FID/BSim, DB differences,
 byte/assembly/context editing, formats, GDT, namespaces, typed IR, live/trace operations, managed SDK
@@ -18,7 +23,7 @@ They do not change the 210 mappings or the eight controls.
 210 operation mappings. Its V1 contract is exact-target x86-64 E8 rel32, RIP LEA/GPR MOV and
 FF /2 pointer-slot candidates with native decode, explicit widths/boundary evidence, bounded
 coverage and stateless continuation. It does not broaden stored-xref or control-flow claims.
-See [candidate semantics](../skills/ghidra-coordinator/references/sparse-navigation.md).
+See candidate semantics.
 
 ## Source baseline
 
@@ -243,9 +248,9 @@ explicit intent/permissions; automatic cleanup is confined to verified owned res
 
 | Source operation | Facade action | Mode | Access | Scope | Effect/outcome class |
 | --- | --- | --- | --- | --- | --- |
-| `/close_project` | `ghidra projects close` | headless | DESTRUCTIVE | P | lifecycle |
-| `/create_project` | `ghidra projects create` | headless | WRITE | P | lifecycle |
-| `/open_project` | `ghidra projects open` | gui + headless | WRITE | P | lifecycle |
+| `/close_project` | `removed (#161: the hub replaces the owned server)` | headless | DESTRUCTIVE | P | lifecycle |
+| `/create_project` | `removed (#161: the hub replaces the owned server)` | headless | WRITE | P | lifecycle |
+| `/open_project` | `removed (#161: the hub replaces the owned server)` | gui + headless | WRITE | P | lifecycle |
 
 ### listing
 
@@ -293,7 +298,7 @@ explicit intent/permissions; automatic cleanup is confined to verified owned res
 | `/import_file` | `ghidra open` | gui + headless | WRITE | C | lifecycle |
 | `/list_bookmarks` | `ghidra program list-bookmarks` | gui + headless | READ_ONLY | C | query |
 | `/list_open_programs` | `sessions status (explicit session; targets list inventories inputs)` | gui + headless | READ_ONLY | C | lifecycle |
-| `/list_project_files` | `ghidra projects files` | gui + headless | READ_ONLY | P | query |
+| `/list_project_files` | `removed (#161: the hub replaces the owned server)` | gui + headless | READ_ONLY | P | query |
 | `/list_properties` | `ghidra program list-properties` | gui + headless | READ_ONLY | C | query |
 | `/list_scripts` | `ghidra scripts list` | gui + headless | READ_ONLY | C | query |
 | `/open_program` | `ghidra open` | gui + headless | WRITE | C | lifecycle |
@@ -316,40 +321,40 @@ explicit intent/permissions; automatic cleanup is confined to verified owned res
 
 | Source operation | Facade action | Mode | Access | Scope | Effect/outcome class |
 | --- | --- | --- | --- | --- | --- |
-| `/archive_project` | `ghidra projects archive` | gui + headless | WRITE | P | project/files |
-| `/create_folder` | `ghidra projects create-folder` | gui + headless | WRITE | P | project/files |
-| `/delete_file` | `ghidra projects delete-file` | gui + headless | DESTRUCTIVE | P | project/files |
-| `/delete_project` | `ghidra projects delete` | headless | DESTRUCTIVE | P | lifecycle |
+| `/archive_project` | `removed (#161: the hub replaces the owned server)` | gui + headless | WRITE | P | project/files |
+| `/create_folder` | `removed (#161: the hub replaces the owned server)` | gui + headless | WRITE | P | project/files |
+| `/delete_file` | `removed (#161: the hub replaces the owned server)` | gui + headless | DESTRUCTIVE | P | project/files |
+| `/delete_project` | `removed (#161: the hub replaces the owned server)` | headless | DESTRUCTIVE | P | lifecycle |
 | `/export_program` | `ghidra program export` | gui + headless | WRITE | C | project/files |
-| `/get_project_info` | `ghidra projects info` | gui + headless | READ_ONLY | P | query |
-| `/import_program` | `ghidra program import` | gui + headless | WRITE | P | project/files |
-| `/list_projects` | `ghidra projects list` | headless | READ_ONLY | P | lifecycle |
-| `/move_file` | `ghidra projects move-file` | gui + headless | WRITE | P | project/files |
-| `/move_folder` | `ghidra projects move-folder` | gui + headless | WRITE | P | project/files |
-| `/restore_project` | `ghidra projects restore` | gui + headless | WRITE | P | project/files |
+| `/get_project_info` | `removed (#161: the hub replaces the owned server)` | gui + headless | READ_ONLY | P | query |
+| `/import_program` | `removed (#161: the hub replaces the owned server)` | gui + headless | WRITE | P | project/files |
+| `/list_projects` | `removed (#161: the hub replaces the owned server)` | headless | READ_ONLY | P | lifecycle |
+| `/move_file` | `removed (#161: the hub replaces the owned server)` | gui + headless | WRITE | P | project/files |
+| `/move_folder` | `removed (#161: the hub replaces the owned server)` | gui + headless | WRITE | P | project/files |
+| `/restore_project` | `removed (#161: the hub replaces the owned server)` | gui + headless | WRITE | P | project/files |
 
 ### server
 
 | Source operation | Facade action | Mode | Access | Scope | Effect/outcome class |
 | --- | --- | --- | --- | --- | --- |
 | `/checkin_program` | `ghidra merge` | gui + headless | WRITE | C | lifecycle |
-| `/server/admin/set_permissions` | `ghidra server admin set-permissions` | gui + headless | WRITE | P | server |
-| `/server/admin/terminate_all_checkouts` | `ghidra server admin terminate-all-checkouts` | gui + headless | DESTRUCTIVE | P | server |
-| `/server/admin/terminate_checkout` | `ghidra server admin terminate-checkout` | gui + headless | DESTRUCTIVE | P | server |
-| `/server/admin/users` | `ghidra server admin users` | gui + headless | READ_ONLY | P | query |
-| `/server/authenticate` | `auth login (Factory profile secrets)` | gui + headless | WRITE | P | lifecycle |
-| `/server/checkouts` | `ghidra server checkouts` | gui + headless | READ_ONLY | P | query |
-| `/server/connect` | `ghidra server connect` | gui + headless | WRITE | P | server |
-| `/server/disconnect` | `ghidra server disconnect` | gui + headless | WRITE | P | server |
-| `/server/repositories` | `ghidra server repositories list` | gui + headless | READ_ONLY | P | query |
-| `/server/repository/create` | `ghidra server repositories create` | gui + headless | WRITE | P | server |
-| `/server/repository/file` | `ghidra server repositories file` | gui + headless | READ_ONLY | P | query |
-| `/server/repository/files` | `ghidra server repositories files` | gui + headless | READ_ONLY | P | query |
-| `/server/status` | `ghidra server status` | gui + headless | READ_ONLY | P | query |
+| `/server/admin/set_permissions` | `removed (#161: the hub replaces the owned server)` | gui + headless | WRITE | P | server |
+| `/server/admin/terminate_all_checkouts` | `removed (#161: the hub replaces the owned server)` | gui + headless | DESTRUCTIVE | P | server |
+| `/server/admin/terminate_checkout` | `removed (#161: the hub replaces the owned server)` | gui + headless | DESTRUCTIVE | P | server |
+| `/server/admin/users` | `removed (#161: the hub replaces the owned server)` | gui + headless | READ_ONLY | P | query |
+| `/server/authenticate` | `removed (#161: the hub replaces the owned server)` | gui + headless | WRITE | P | lifecycle |
+| `/server/checkouts` | `removed (#161: the hub replaces the owned server)` | gui + headless | READ_ONLY | P | query |
+| `/server/connect` | `removed (#161: the hub replaces the owned server)` | gui + headless | WRITE | P | server |
+| `/server/disconnect` | `removed (#161: the hub replaces the owned server)` | gui + headless | WRITE | P | server |
+| `/server/repositories` | `removed (#161: the hub replaces the owned server)` | gui + headless | READ_ONLY | P | query |
+| `/server/repository/create` | `removed (#161: the hub replaces the owned server)` | gui + headless | WRITE | P | server |
+| `/server/repository/file` | `removed (#161: the hub replaces the owned server)` | gui + headless | READ_ONLY | P | query |
+| `/server/repository/files` | `removed (#161: the hub replaces the owned server)` | gui + headless | READ_ONLY | P | query |
+| `/server/status` | `removed (#161: the hub replaces the owned server)` | gui + headless | READ_ONLY | P | query |
 | `/server/version_control/add` | `ghidra open (automatic canonical registration)` | gui + headless | WRITE | P | lifecycle |
 | `/server/version_control/checkout` | `ghidra open (private context; shared writer is internal)` | gui + headless | WRITE | C | lifecycle |
 | `/server/version_control/undo_checkout` | `ghidra changes discard (explicit local intent)` | gui + headless | DESTRUCTIVE | C | lifecycle |
-| `/server/version_history` | `ghidra server history` | gui + headless | READ_ONLY | P | query |
+| `/server/version_history` | `removed (#161: the hub replaces the owned server)` | gui + headless | READ_ONLY | P | query |
 
 ### symbol
 

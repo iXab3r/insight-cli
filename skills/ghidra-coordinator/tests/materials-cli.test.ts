@@ -8,7 +8,7 @@ import {packageVersion} from '../src/package-version.js';
 
 test('packaged entry and RE skills are discoverable without profile, authentication or Ghidra state',async t=>{
   const f=await createCliFixture(t,{applicationId:'insight-cli'});
-  const app=f.createApplication(runtime=>createInsightCli({runtime,backend:()=>{throw Error('Must not start Ghidra');}}));
+  const app=f.createApplication(runtime=>createInsightCli({runtime,native:()=>{throw Error('Must not start Ghidra');}}));
   const original=await f.json(app,['skill']) as {name:string;path:string;version:string;skills:string[]};
   assert.equal(original.name,'insight-cli');assert.equal(original.version,packageVersion);
   assert.deepEqual(original.skills,['insight-cli','insight-re','insight-ghidra','insight-ilspy','insight-artifacts','insight-sevenzip','insight-llvm','insight-dotnet-dump','insight-dotnet-stack','insight-dotnet-trace','insight-die','insight-lldb','insight-frida','insight-windbg','insight-strace','insight-procmon','insight-dnspy','insight-tshark','insight-mitmproxy','insight-managed-metadata','insight-managed-heap','insight-binary','insight-interop','insight-capture','insight-overview']);
@@ -22,7 +22,7 @@ test('packaged entry and RE skills are discoverable without profile, authenticat
 
 test('public artifact save is permission gated and works through CLI and RPC without native configuration',async t=>{
   const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default'},{name:'other',permissions:['ReadOnly','Update']}]});
-  const app=f.createApplication(runtime=>createInsightCli({runtime,backend:()=>{throw Error('Must not start Ghidra');}}));
+  const app=f.createApplication(runtime=>createInsightCli({runtime,native:()=>{throw Error('Must not start Ghidra');}}));
   const denied=await f.run(app,['artifacts','save','missing-file','--json']);
   assert.notEqual(denied.exitCode,0);assert.match(denied.stderr,/permission/i);
   await assert.rejects(stat(join(f.appArguments.AppDataDirectory,'materials')));

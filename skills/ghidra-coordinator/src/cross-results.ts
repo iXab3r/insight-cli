@@ -1,5 +1,5 @@
 import {object,fail} from './model.js';
-import type {Scope} from './workspace.js';
+import type {Scope} from './core/coordinator.js';
 const count=(value:unknown)=>{if(!Number.isSafeInteger(value)||Number(value)<0)fail('partial','Cross-target result has an invalid count.');return Number(value);};
 const scores=(value:unknown)=>{if(typeof value!=='number'||!Number.isFinite(value)||value<0||value>1)fail('partial','Cross-target result has an invalid similarity score.');};
 /** Domain contracts for the pinned comparison leaves, independent of backend acknowledgment. */

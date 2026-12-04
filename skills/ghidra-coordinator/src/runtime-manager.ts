@@ -1,4 +1,3 @@
-import {ownedDirectory} from './directory-identity.js';
 import {runTool} from './tool-runtime/run.js';
 import {analysisDirectory} from './analysis-storage.js';
 import {type CommandContext,type CommandDefinition} from '@eyeauras/cli-factory';
@@ -10,7 +9,6 @@ import {runtimeRoot,runtimeSelection,runtimeValues,type RuntimeSelection} from '
 import {runtimeCatalog,type RuntimeArtifact} from './runtime-catalog.js';
 import {cacheArtifact,extractArchive,consumeArchive} from './tool-runtime/archives.js';
 import {nativeInputs,nativeHelpers,nativeJvmDirectories,pinnedMcpJar,type NativeInputs} from './native-inputs.js';
-import {GhidraServer,stopLocalServer} from './server.js';
 import {fail,text,digest,object} from './model.js';
 import {atomicWrite,installationStage,removeInstallation,withToolLock,assertUnused} from './tool-runtime/store.js';
 import {lifecycleCommands as sharedLifecycle} from './tool-runtime/definition.js';
@@ -46,7 +44,6 @@ export async function runtimeProcesses(directory:string,control=directory){
   }}
  }
  await walk(join(directory,'workspace','ghidra-native'));
- try{const s=object(JSON.parse(await readFile(join(directory,'workspace/server/local.json'),'utf8')));if(live(s.pid)&&!await supervisorEnded(control,s,'server',join(directory,'workspace'),'serverDirectory'))items.push({kind:'server',pid:s.pid});}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
  return items;
 }
 export async function externalGhidra(path:string){
@@ -84,11 +81,11 @@ export class RuntimeManager {
   try{for(const name of (await readdir(join(this.root,'installations'))).slice(0,100)){if(!/^[a-f0-9]{64}$/.test(name))continue;const path=join(this.root,'installations',name);
    if(existsSync(join(path,'ready.json'))){const ready=object(JSON.parse(await readFile(join(path,'ready.json'),'utf8')));installations.push({id:name,selected:name===selected?.id,ghidraVersion:ready.ghidraVersion,verifiedAt:ready.verifiedAt});}}}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
   try{stages=(await readdir(join(this.root,'stages'))).slice(0,100);}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
-  const processes=await runtimeProcesses(this.directory),server=processes.find(p=>p.kind==='server');
+  const processes=await runtimeProcesses(this.directory);
   return {state:missing.length?'not_ready':'installed',mode:selected?.mode??(home||java?'external':'unconfigured'),recommended:'managed',ghidraVersion:version,java,ghidraHome:home,
    ...(selected?{installation:selected.id,fingerprint:selected.fingerprint}:{}),missing,capabilities:{headless:!missing.length,decompiler:!missing.length,gui:!missing.length,
    debugger:managedGhidraDebugger()?{backend:'managed-lldb',runtime:await ghidraDebuggerInstaller(this.c).status(),requires:'OS debugger authorization',checkedBy:'ghidra doctor'}:process.platform==='darwin'?{backend:'system-lldb',requires:'Apple developer tools and OS debugger authorization',checkedBy:'ghidra doctor'}:{backend:'host-debugger',checkedBy:'ghidra doctor'}},
-   server:{mode:this.c.profile.values.server?'external':'local',state:this.c.profile.values.server?'configured':server?'running':'stopped',...(server?{pid:server.pid}:{})},processes,installations,retainedStages:stages,lastCheck:lastCheck?{...lastCheck,appliesToSelection:lastCheck.fingerprint===selected?.fingerprint&&!selected?.uninstalledAt}:undefined,
+   processes,installations,retainedStages:stages,lastCheck:lastCheck?{...lastCheck,appliesToSelection:lastCheck.fingerprint===selected?.fingerprint&&!selected?.uninstalledAt}:undefined,
    storage:{runtime:this.root,research:join(this.directory,'workspace'),materials:join(this.directory,'materials')}};
  }
  async download(offline=false){
@@ -102,23 +99,8 @@ export class RuntimeManager {
   return consumeArchive(resolve(this.c.cwd,text(provided,4096)),join(this.root,'cache'),artifact,checksum===undefined?undefined:text(checksum,64),this.c.signal);
  }
 
- private async cleanupProbes(){
-  // A killed owner may leave a disposable validation server alive. Its authenticated
-  // receipt, not PID existence, authorizes recovery; no research repository is touched.
-  for(const parent of ['stages','checks']){
-   let names:string[];try{names=await readdir(join(this.root,parent));}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')continue;throw error;}
-   for(const name of names){if(!/^[a-f0-9-]{36}$/.test(name))continue;
-    const root=join(analysisDirectory(this.c),'runtime',parent,name,...(parent==='stages'?['validation']:[]));
-    if(existsSync(join(root,'server/local.json'))){
-     if(!ownedDirectory(root,analysisDirectory(this.c),['runtime',parent,name,...(parent==='stages'?['validation']:[])]))fail('binding','Retained runtime probe moved outside its owned storage.');
-     await stopLocalServer(root,this.c);
-    }
-   }
-  }
- }
  async install(o:Record<string,unknown>){return withToolLock(this.directory,'ghidra',async()=>{
   await assertUnused(this.directory,'ghidra');
-  await this.cleanupProbes();
   if(o.executable&&o.archive)fail('invalid','Choose --executable or --archive.');
   if(o.archiveSha256&&!o.archive||o.javaArchiveSha256&&!o.javaArchive)fail('invalid','Archive checksum requires its archive path.');
   if(o.debuggerArchiveSha256&&!o.debuggerArchive)fail('invalid','Debugger archive checksum requires its archive path.');
@@ -150,7 +132,7 @@ export class RuntimeManager {
     await this.probe(inputs,join(temporary,'validation'));
     await rm(join(temporary,'validation'),{recursive:true,force:true});
     const receipt={schema:1,id:identity,ghidraVersion:inputs.ghidraVersion,fingerprint:inputs.fingerprint,java:java??join(installation,'jdk/bin/java'+suffix),ghidraHome:external??join(installation,'ghidra'),
-     archives:[...(nativeOverlay?[{sha256:nativeOverlay.sha256,source:nativeOverlay.url}]:[]),...(ghidra?[{sha256:ghidra.artifact.sha256,source:o.archive?'local':catalog.ghidra.url}]:[]),...(jdk?[{sha256:jdk.artifact.sha256,source:o.javaArchive?'local':catalog.java.url}]:[])],verifiedAt:new Date().toISOString(),checks:['jdk','native-decompiler','local-server-reader-publisher-authority']};
+     archives:[...(nativeOverlay?[{sha256:nativeOverlay.sha256,source:nativeOverlay.url}]:[]),...(ghidra?[{sha256:ghidra.artifact.sha256,source:o.archive?'local':catalog.ghidra.url}]:[]),...(jdk?[{sha256:jdk.artifact.sha256,source:o.javaArchive?'local':catalog.java.url}]:[])],verifiedAt:new Date().toISOString(),checks:['jdk','native-decompiler']};
     return receipt;
   },async receipt=>{
    const inputs=await nativeInputs({...this.c.profile.values,java:receipt.java,ghidraHome:receipt.ghidraHome},undefined,this.c);
@@ -163,7 +145,6 @@ export class RuntimeManager {
 
  async uninstall(purgeCache=false){return withToolLock(this.directory,'ghidra',async()=>{
   await assertUnused(this.directory,'ghidra');
-  await this.cleanupProbes();
   const selected=runtimeSelection(this.directory,analysisDirectory(this.c));if(!selected)fail('configuration','No managed selection exists; externally configured profile paths are never removed.');
   if(purgeCache&&selected.id){const receipt=object(JSON.parse(await readFile(join(this.root,'installations',selected.id,'ready.json'),'utf8')));
    for(const a of Array.isArray(receipt.archives)?receipt.archives:[]){const sha=String(object(a).sha256);if(!/^[a-f0-9]{64}$/.test(sha))fail('binding','Invalid cached component identity.');for(const ext of ['zip','tgz'])await rm(join(this.root,'cache',sha+'.'+ext),{force:true});}}
@@ -180,15 +161,9 @@ export class RuntimeManager {
     cwd:root,environment:{PATH:dirname(inputs.java),HOME:root,TMPDIR:root},timeoutMs:90000,maxOutputBytes:1024*1024});}
   catch(error){await runtimeWrite(log,{failure:String((error as {stderr?:string}).stderr??error)});fail('configuration','Native decompiler probe failed; the diagnostic stage is retained.',{diagnostics:log});}
   const value=object(JSON.parse(output.stdout));if(value.state!=='ready'||value.decompiler!==true||value.expectedReturn!==42)fail('partial','Native decompiler probe did not verify its expected result.');
-  const probeContext={...this.c,profile:{...this.c.profile,values:{...this.c.profile.values,server:undefined}}};
-  const server=new GhidraServer(root,inputs,probeContext);
-  try{const result=await server.administration('connect',{});if(result.connected!==true||result.mode!=='local')fail('partial','Owned server probe did not connect.');
-   const checked=await server.administration('status',{});if(checked.connected!==true)fail('partial','Owned server identity/authority probe failed.');
-  }finally{await server.stop();}
   return value;
  }
  async doctor(){
-  await this.cleanupProbes();
   const root=join(analysisDirectory(this.c),'runtime/checks',randomUUID()),values=runtimeValues(this.directory,this.c.profile.values,analysisDirectory(this.c));
   const inputs=await nativeInputs(values,undefined,this.c),native=await this.probe(inputs,root);let debuggerCheck:Record<string,unknown>={state:'host_specific'};
   if(managedGhidraDebugger())try{const selected=await ghidraDebuggerInstaller(this.c).selected();debuggerCheck={...(await ghidraDebuggerInstaller(this.c).doctor()),backend:'managed-lldb',installation:selected.id};}
@@ -196,8 +171,8 @@ export class RuntimeManager {
   else if(process.platform==='darwin')try{const checked=await runTool(this.c,{tool:'ghidra',role:'debugger-doctor',executable:'/usr/bin/lldb',arguments:['--no-lldbinit','--batch','-o','script import lldb,sys; print("INSIGHT_LLDB_PYTHON_OK")'],environment:{PATH:'/usr/bin:/bin',HOME:root,TMPDIR:root},timeoutMs:30000,maxOutputBytes:65536});
    debuggerCheck={state:checked.stdout.includes('INSIGHT_LLDB_PYTHON_OK')?'ready':'missing',backend:'system-lldb'};
   }catch{debuggerCheck={state:'missing',backend:'system-lldb',reason:'Apple developer tools or debugger authorization is unavailable'};}
-  const result={state:'verified',fingerprint:inputs.fingerprint,ghidraVersion:inputs.ghidraVersion,checkedAt:new Date().toISOString(),headless:native.headless,decompiler:native.decompiler,server:true,debugger:debuggerCheck,diagnostics:root};
-  await runtimeWrite(join(this.root,'last-check.json'),result);if(debuggerCheck.state==='missing')fail('partial','Static analysis and local server passed; the host debugger is unavailable.',{...result,state:'partial'});return result;
+  const result={state:'verified',fingerprint:inputs.fingerprint,ghidraVersion:inputs.ghidraVersion,checkedAt:new Date().toISOString(),headless:native.headless,decompiler:native.decompiler,debugger:debuggerCheck,diagnostics:root};
+  await runtimeWrite(join(this.root,'last-check.json'),result);if(debuggerCheck.state==='missing')fail('partial','Static analysis passed; the host debugger is unavailable.',{...result,state:'partial'});return result;
  }
 }
 function runtimeValuesForStatus(selection:RuntimeSelection,values:Record<string,unknown>){return {...values,java:selection.java,ghidraHome:selection.ghidraHome};}
