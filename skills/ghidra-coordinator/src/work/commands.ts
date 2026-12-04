@@ -15,7 +15,7 @@ import {ledgerDigest} from '../hub/ledger-store.js';
 import {type Attachment,type DiscoverScope,type Snapshot,array,discoverLimits,discoverScope,fail,identifier,integer,object,parseLease,rva,sha,string} from './model.js';
 import {packageVersion} from '../package-version.js';
 import {saveDashboard} from './dashboard.js';
-import {LedgerClient,fileSha256,hubProjectName,openLedger} from './client.js';
+import {LedgerClient,fileSha256,findLedger,hubProjectName,openLedger,readLedger} from './client.js';
 import {legacyRows} from './legacy.js';
 
 type Access=<T>(c:CommandContext,action:(workspace:Workspace)=>Promise<T>)=>Promise<T>;
@@ -145,7 +145,8 @@ async function importLegacy(ledger:LedgerClient,directory:string,dryRun:boolean,
 
 /** `connect` is the hub seam; production uses connectHub. The workspace keeps dashboards and the legacy profile ledger. */
 export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<HubClient>=connectHub) {
-  const call=<T=any>(c:CommandContext,operation:string,body:Record<string,unknown>)=>openLedger(c,connect).then(l=>l.call<T>(operation,body));
+  // Reads use an existing hub project only: creating one needs Ghidra Server, which a read must never require.
+  const call=<T=any>(c:CommandContext,operation:string,body:Record<string,unknown>)=>readLedger(c,connect).then(l=>l.call<T>(operation,body));
   const read=(name:string,description:string,options:OptionDefinition[],body:(o:Record<string,unknown>)=>Record<string,unknown>)=>
     command(name,description,({options:o},c)=>call(c,name,body(o)),{permission:Permission.ReadOnly,options});
   const changing=(name:string,description:string,options:OptionDefinition[],prepare:(l:LedgerClient,o:Record<string,unknown>,c:CommandContext)=>Promise<{project?:string;body:Record<string,unknown>}>,operation=name)=>
@@ -164,11 +165,15 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
       ({options:o},c)=>call(c,'timing',{project:identifier(o.project),tasks:o.tasks===undefined?undefined:String(o.tasks).split(',')}),
       {permission:Permission.ReadOnly,options:[project,{flags:'--tasks <ids>',description:'Comma-separated reconstruction IDs; default latest ten'}]}),
     command('context','Identify the CLI, profile, hub project and selected work project',async({options:o},c)=>{
-      const ledger=await openLedger(c,connect);
-      return {cliVersion:packageVersion,profile:c.profile.name,hub:ledger.url,client:ledger.client,hubProject:{id:ledger.project.id,name:ledger.project.name},workSchema:3,
-        project:await ledger.call('context',{project:o.project===undefined?undefined:identifier(o.project)}),registrationOrder:['import','plan','claim'],atomicAssignment:'next'};
+      const {hub,ledger}=await findLedger(c,connect),selected=o.project===undefined?undefined:identifier(o.project);
+      if(!ledger&&selected!==undefined)fail('notFound',`Hub project ${hubProjectName(c)} does not exist yet, so work project ${selected} does not either.`);
+      // Before the first work create the hub project may not exist: hubProject.id is then null.
+      return {cliVersion:packageVersion,profile:c.profile.name,hub:hub.url,client:hub.client,hubProject:{id:ledger?.project.id??null,name:ledger?.project.name??hubProjectName(c)},workSchema:3,
+        project:ledger?await ledger.call('context',{project:selected}):null,registrationOrder:['import','plan','claim'],atomicAssignment:'next'};
     },{permission:Permission.ReadOnly,options:[{...project,required:false}]}),
-    command('projects','List work projects in the profile hub project',async(_,c)=>({projects:await call(c,'projects',{})}),{permission:Permission.ReadOnly}),
+    command('projects','List work projects in the profile hub project',async(_,c)=>{
+      const {ledger}=await findLedger(c,connect);return {projects:ledger?await ledger.call('projects',{}):[]};
+    },{permission:Permission.ReadOnly}),
     changing('create','Bind a work project to a hub target',[project,{flags:'--target <id>',required:true,description:'Hub target id (ghidra targets list)'},
       {flags:'--name <name>',required:true,description:'Display name'}],async(l,o)=>({project:identifier(o.project),body:{project:o.project,target:o.target,name:o.name}})),
     changing('import','Add bounded function definitions; never promote unwind regions',[project,file,epoch],async(l,o,c)=>
@@ -220,7 +225,7 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
     changing('cancel','Cancel an outstanding task and fence it off before replanning',[task,revision,epoch,{flags:'--reason <text>',description:'Retained cancellation reason',required:true}],
       async(l,o)=>({body:{task:o.task,expectRevision:o.expectRevision,reason:o.reason,epoch:o.epoch}})),
     command('handoff','Exact assigned versions, evidence and lease for a subagent; --materialize writes files and a manifest skeleton',async({options:o},c)=>{
-      const ledger=await openLedger(c,connect),result=await ledger.call('handoff',{task:o.lease!==undefined?parseLease(o.lease).task:identifier(o.task)});
+      const ledger=await readLedger(c,connect),result=await ledger.call('handoff',{task:o.lease!==undefined?parseLease(o.lease).task:identifier(o.task)});
       if(o.materialize===undefined)return result;
       return {...result,materialized:await materialize(ledger,result,resolve(c.cwd,string(o.materialize,4096)))};
     },{permission:Permission.ReadOnly,options:[{...task,required:false},leaseOption,
@@ -258,7 +263,8 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
       const digest=sha(o.sha256),size=integer(o.size,1,4*1024*1024*1024);
       const path=localPaths(analysisDirectory(c),c.appArguments.RoamingAppDataDirectory).blobCache(digest);
       const cached=await stat(path).then(s=>s.isFile()&&s.size===size&&fileSha256(path).then(h=>h===digest),()=>false);
-      if(!cached){const ledger=await openLedger(c,connect);await ledger.download({sha256:digest},path);
+      // Blobs belong to the hub, not to a project: no hub project is needed (or created) to download one.
+      if(!cached){const {hub}=await findLedger(c,connect);await hub.getBlob(digest,path);
         if((await stat(path)).size!==size)fail('binding','Retained attachment size differs from --size.');}
       return {sha256:digest,size,path,hubProject:hubProjectName(c)};
     },{permission:Permission.ReadOnly,options:[{flags:'--sha256 <sha>',description:'Retained attachment hash',required:true},{flags:'--size <bytes>',description:'Retained attachment size',required:true}]}),

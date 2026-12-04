@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {HUB_API_VERSION,defaultHubSettings,ghidraBasePort,hubPaths} from '../src/core/layout.js';
 import {Hub,type HubOptions} from '../src/hub/server.js';
 import {GhidraChild,type GhidraChildOptions} from '../src/hub/ghidra.js';
+import {hubError} from '../src/hub/settings.js';
 import {HttpHubClient,compareVersions,connect,restartForUpgrade} from '../src/hub/client.js';
 import {hubLogger} from '../src/hub/commands.js';
 import {request as httpRequest} from 'node:http';
@@ -22,7 +23,7 @@ class FakeGhidra extends GhidraChild {
   constructor(o:GhidraChildOptions){super(o);}
   override get running(){return this.up;}
   override get pid(){return this.up?1234:undefined;}
-  override async ensure(){this.touch();if(!this.runtime)throw Object.assign(new Error('no runtime'),{code:'hub.runtime_mismatch'});if(!this.up){this.up=true;this.started++;}}
+  override async ensure(){this.touch();if(!this.runtime)throw hubError('hub.runtime_missing','no runtime');if(!this.up){this.up=true;this.started++;}}
   override async createRepository(name:string){await this.ensure();if(!this.repositories.includes(name))this.repositories.push(name);}
   override async stop(){if(this.up){this.up=false;this.stopped++;}}
 }
@@ -95,12 +96,30 @@ test('hub HTTP API: status, projects, idempotent targets and verified blobs',asy
 test('hub without a runtime adopts one offered by a loopback client only while Ghidra Server is stopped',async()=>{
   const h=await startHub(23202,{runtime:undefined});
   try{
-    assert.equal(await code(h.client.ensureGhidra('fp-9')),'hub.runtime_mismatch');
+    assert.equal(await code(h.client.ensureGhidra('fp-9')),'hub.runtime_missing','a remote-style offer without paths cannot be adopted');
     const local=new HttpHubClient('http://127.0.0.1:23202',{java:'/j',ghidraHome:'/g',fingerprint:'fp-9'});
     assert.equal((await local.ensureGhidra('fp-9')).runtimeFingerprint,'fp-9');
     assert.equal((await h.client.status()).ghidra.runtimeFingerprint,'fp-9');
     const other=new HttpHubClient('http://127.0.0.1:23202',{java:'/j2',ghidraHome:'/g2',fingerprint:'fp-8'});
     assert.equal(await code(other.ensureGhidra('fp-8')),'hub.runtime_mismatch','a running server keeps its runtime');
+  }finally{await h.close();}
+});
+
+test('a project on a hub without a runtime: lookups need no Ghidra, creation adopts a local runtime or says to install one',async()=>{
+  const h=await startHub(23211,{runtime:undefined});
+  try{
+    assert.equal(await h.client.existingProject('demo'),undefined,'a lookup never creates the project');
+    const refused=await h.client.project('demo').catch((e:Error&{code?:string})=>e);
+    assert.equal((refused as {code?:string}).code,'hub.runtime_missing');
+    assert.match((refused as Error).message,/demo does not exist yet.*insight-cli ghidra install/);
+    assert.deepEqual(await h.client.projects(),[],'nothing is created without Ghidra Server');
+    assert.equal(h.fake.started,0);
+    const local=new HttpHubClient('http://127.0.0.1:23211',{java:'/j',ghidraHome:'/g',fingerprint:'fp-9'},'tester.HOST');
+    const project=await local.project('demo');
+    assert.equal((await h.client.status()).ghidra.runtimeFingerprint,'fp-9','the local client runtime is adopted');
+    assert.deepEqual(h.fake.repositories,[project.repository]);
+    assert.deepEqual(await h.client.existingProject('demo'),project);
+    assert.deepEqual(await h.client.project('demo'),project,'an existing project needs no runtime on the client');
   }finally{await h.close();}
 });
 

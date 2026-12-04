@@ -1,9 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {join} from 'node:path';
-import {writeFile,readFile,stat} from 'node:fs/promises';
+import {mkdir,mkdtemp,writeFile,readFile,rm,stat} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {createCliFixture} from '@eyeauras/cli-factory/testing';
 import {type Snapshot} from '../src/work/model.js';
-import {cliFixture} from './ledger-fixture.js';
+import {Hub} from '../src/hub/server.js';
+import {createInsightCli} from '../src/cli.js';
+import {cliFixture,sha} from './ledger-fixture.js';
 
 test('work is permission gated before input I/O and the hub',async t=>{
   const {f,app}=await cliFixture(t,24410,[{name:'default'}]);
@@ -57,4 +61,29 @@ test('CLI and Factory RPC share hub state, retain immutable source on the hub an
   await f.profileStore.setPermissions('default',['ReadOnly']);
   assert.notEqual((await f.run(app,['work','cancel','--task',task.id,'--expect-revision',String(after.project.revision),'--reason','fixture','--json'])).exitCode,0);
   assert.equal((await f.json(app,['work','brief','--project','demo']) as Snapshot).accepted1to1,0);
+});
+
+test('a fresh hub without a Ghidra runtime: work reads need no hub project, work create says to install the runtime',async t=>{
+  const dataRoot=await mkdtemp(join(tmpdir(),'insight-work-fresh-hub-'));
+  // The real Ghidra Server child: without a runtime it refuses before starting anything.
+  const hub=await Hub.start({dataRoot,listen:'127.0.0.1',port:24412,version:'1.0.0-test',log:()=>{},autostartRegistered:async()=>false});
+  t.after(async()=>{await hub.shutdown();await rm(dataRoot,{recursive:true,force:true});});
+  const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']}]});
+  const roaming=f.appArguments.RoamingAppDataDirectory;await mkdir(roaming,{recursive:true});
+  await writeFile(join(roaming,'hub.json'),JSON.stringify({schema:1,hub:'remote',remote:'127.0.0.1:24412',listen:'127.0.0.1',port:13100}));
+  const app=f.createApplication(runtime=>createInsightCli({runtime,native:()=>{throw Error('No native tools');}}));
+  const context=await f.json(app,['work','context']) as any;
+  assert.equal(context.profile,'default');assert.equal(context.project,null);assert.deepEqual(context.hubProject,{id:null,name:'default'});
+  assert.deepEqual((await f.json(app,['work','projects']) as any).projects,[]);
+  for(const args of [['work','context','--project','demo'],['work','brief','--project','demo']]){
+    const missing=await f.run(app,[...args,'--json']);assert.notEqual(missing.exitCode,0);assert.match(missing.stderr,/work\.notFound/);assert.match(missing.stderr,/does not exist yet/);
+  }
+  const content='Synthetic blob, not a binary.',digest=sha(content),file=join(f.root,'blob.txt');await writeFile(file,content);
+  const evidence=await f.run(app,['work','evidence','--sha256',digest,'--size',String(content.length),'--json']);
+  assert.notEqual(evidence.exitCode,0);assert.match(evidence.stderr,/hub\.not_found.*is not on the hub/,'a missing blob is reported, not a missing runtime');
+  const create=await f.run(app,['work','create','--project','demo','--target','t_'+'0'.repeat(32),'--name','Demo','--json']);
+  assert.notEqual(create.exitCode,0);
+  assert.match(create.stderr,/hub\.runtime_?[mM]issing/);assert.match(create.stderr,/insight-cli ghidra install/);assert.doesNotMatch(create.stderr,/mismatch/i);
+  assert.deepEqual(await hub.store.projects(),[],'no hub project and no repository were created');
+  assert.equal(hub.ghidra.running,false);
 });

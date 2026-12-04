@@ -3,6 +3,7 @@
 import {mkdir,readFile,rm,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {GhidraChild,type GhidraChildOptions} from '../src/hub/ghidra.js';
+import {hubError} from '../src/hub/settings.js';
 import {repositoryDirectory,scanRepository} from '../src/hub/repository.js';
 
 export class DiskGhidra extends GhidraChild {
@@ -10,7 +11,7 @@ export class DiskGhidra extends GhidraChild {
   constructor(private readonly options:GhidraChildOptions){super(options);for(const r of options.frozen?.()??[])this.frozen.add(r);}
   override get running(){return this.up;}
   override get pid(){return this.up?4321:undefined;}
-  override async ensure(){this.touch();if(!this.runtime)throw Object.assign(new Error('no runtime'),{code:'hub.runtime_mismatch'});this.up=true;}
+  override async ensure(){this.touch();if(!this.runtime)throw hubError('hub.runtime_missing','no runtime');this.up=true;}
   override async stop(){this.up=false;}
   override async call(op:string,args:{repository:string}&Record<string,unknown>):Promise<Record<string,unknown>>{
     await this.ensure();this.history.push(op+' '+args.repository+(args.path?' '+String(args.path):'')+(args.version!==undefined?' v'+String(args.version):''));

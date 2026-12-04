@@ -115,7 +115,11 @@ registration or a version restart. A hub without one adopts the runtime of the f
 client with another runtime is refused with `hub.runtime_mismatch` naming both; the hub never
 switches silently. `hub config set --runtime profile` on the hub machine switches it to the selected
 profile's runtime while no Ghidra client is connected. A recorded runtime whose Java is gone is
-dropped, so the next local client provides one.
+dropped, so the next local client provides one. Creating a project needs Ghidra Server (its
+repository is created with the row). When neither the hub nor the local client has a runtime, or
+only a remote client offers one, creation fails with `hub.runtime_missing`, which says to run
+`insight-cli ghidra install` or to start Ghidra on the hub machine. Lookups never create a project, so
+they need no runtime.
 
 ## Storage and garbage collection
 

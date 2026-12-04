@@ -17,7 +17,7 @@ import {autostartName,hubCommandLine,platformAutostart,type Autostart} from './a
 import type {HubRuntime} from './ghidra.js';
 import {hubError,hubUrl,readHubSettings} from './settings.js';
 
-const codes=['hub.unavailable','hub.incompatible','hub.not_found','hub.invalid','hub.runtime_mismatch','hub.frozen','hub.moved'];
+const codes=['hub.unavailable','hub.incompatible','hub.not_found','hub.invalid','hub.runtime_mismatch','hub.runtime_missing','hub.frozen','hub.moved'];
 
 export class HttpHubClient implements HubClient {
   constructor(readonly url:string,readonly runtime?:HubRuntime,readonly client=clientUserName(),private readonly timeoutMs=30_000){}
@@ -40,14 +40,24 @@ export class HttpHubClient implements HubClient {
     return this.json<GhidraEndpoint>('POST','/ghidra/ensure',{runtimeFingerprint,...offer},300_000);
   }
   projects(){return this.json<HubProject[]>('GET','/projects');}
+  /**
+   * The project, created when absent. A new project needs Ghidra Server for its repository: a local hub without a
+   * runtime adopts this client's one first; without a runtime on either side the error says to install one.
+   */
   async project(name:string){
     try{return await this.json<HubProject>('POST','/projects',{name},300_000);}
     catch(error){
-      // A new project needs Ghidra Server; a local hub without a runtime adopts this client's one first.
-      if((error as {code?:string}).code!=='hub.runtime_mismatch'||!this.runtime)throw error;
+      const code=(error as {code?:string}).code;
+      // Creating a project fails on the runtime only when the hub has none (an older hub of this API calls that a mismatch).
+      if(code!=='hub.runtime_missing'&&code!=='hub.runtime_mismatch')throw error;
+      if(!this.runtime){
+        throw hubError('hub.runtime_missing',`Hub project ${name} does not exist yet, and creating it needs Ghidra Server. The hub has no Ghidra runtime and this profile has none installed: run \`insight-cli ghidra install\`, then retry.`);
+      }
       await this.ensureGhidra(this.runtime.fingerprint);return this.json<HubProject>('POST','/projects',{name},300_000);
     }
   }
+  /** The project when it exists; never creates it, so it needs no Ghidra Server. */
+  async existingProject(name:string):Promise<HubProject|undefined>{return (await this.projects()).find(p=>p.name===name);}
   targets(projectId:string){return this.json<HubTarget[]>('GET',`/projects/${encodeURIComponent(projectId)}/targets`);}
   target(projectId:string,targetId:string){return this.json<HubTarget>('GET',`/projects/${encodeURIComponent(projectId)}/targets/${encodeURIComponent(targetId)}`);}
   registerTarget(projectId:string,input:{sha256:string;name:string;size:number}){

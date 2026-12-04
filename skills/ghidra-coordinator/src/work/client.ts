@@ -9,7 +9,7 @@ import type {HubClient,HubErrorCode,HubProject} from '../hub/contract.js';
 import {hubError} from '../hub/settings.js';
 import {type Attachment,fail} from './model.js';
 
-const hubCodes=['hub.unavailable','hub.incompatible','hub.not_found','hub.invalid','hub.runtime_mismatch'];
+const hubCodes=['hub.unavailable','hub.incompatible','hub.not_found','hub.invalid','hub.runtime_mismatch','hub.runtime_missing'];
 export const fileSha256=async(path:string)=>{const hash=createHash('sha256');for await(const chunk of createReadStream(path))hash.update(chunk);return hash.digest('hex');};
 
 export class LedgerClient {
@@ -46,8 +46,23 @@ export class LedgerClient {
 /** The hub project of this profile: profile setting `project`, default the profile name. */
 export const hubProjectName=(c:CommandContext)=>typeof c.profile.values.project==='string'&&c.profile.values.project?c.profile.values.project:c.profile.name;
 
-export async function openLedger(c:CommandContext,connect:(c:CommandContext)=>Promise<HubClient>):Promise<LedgerClient>{
+async function httpHub(c:CommandContext,connect:(c:CommandContext)=>Promise<HubClient>):Promise<HttpHubClient>{
   const hub=await connect(c);
   if(!(hub instanceof HttpHubClient))throw hubError('hub.incompatible','The work ledger needs an HTTP hub client.');
+  return hub;
+}
+/** The ledger of the profile hub project, creating the hub project when absent (that needs Ghidra Server). For changes only. */
+export async function openLedger(c:CommandContext,connect:(c:CommandContext)=>Promise<HubClient>):Promise<LedgerClient>{
+  const hub=await httpHub(c,connect);
   return new LedgerClient(hub,hub.url,hub.client,await hub.project(hubProjectName(c)));
+}
+/** The hub and, when the profile hub project exists, its ledger. Reads never create a hub project or start Ghidra Server. */
+export async function findLedger(c:CommandContext,connect:(c:CommandContext)=>Promise<HubClient>):Promise<{hub:HttpHubClient;ledger?:LedgerClient}>{
+  const hub=await httpHub(c,connect),project=await hub.existingProject(hubProjectName(c));
+  return {hub,...(project?{ledger:new LedgerClient(hub,hub.url,hub.client,project)}:{})};
+}
+/** The ledger of an existing profile hub project; work.notFound when there is none yet. */
+export async function readLedger(c:CommandContext,connect:(c:CommandContext)=>Promise<HubClient>):Promise<LedgerClient>{
+  const {ledger}=await findLedger(c,connect);
+  return ledger??fail('notFound',`Hub project ${hubProjectName(c)} does not exist yet, so it has no work projects; work create starts one.`);
 }

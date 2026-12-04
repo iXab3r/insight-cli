@@ -72,7 +72,7 @@ export class GhidraChild {
   ensure():Promise<void>{
     this.touch();
     if(this.running)return Promise.resolve();
-    if(!this.runtime)return Promise.reject(hubError('hub.runtime_mismatch','The hub has no Ghidra runtime; start it from a CLI with an installed Ghidra runtime.'));
+    if(!this.runtime)return Promise.reject(hubError('hub.runtime_missing','The hub has no Ghidra runtime; start it from a CLI with an installed Ghidra runtime.'));
     return this.starting??=this.start(this.runtime,this.generation).finally(()=>{this.starting=undefined;});
   }
 

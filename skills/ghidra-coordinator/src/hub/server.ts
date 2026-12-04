@@ -35,7 +35,7 @@ export interface HubOptions {
 }
 
 /** Contract codes plus 'hub.frozen' (project frozen for a move) and 'hub.moved' (project tombstone). */
-const statusOf:Record<HubErrorCode|'hub.frozen'|'hub.moved',number>={'hub.invalid':400,'hub.not_found':404,'hub.runtime_mismatch':409,'hub.incompatible':409,'hub.unavailable':503,
+const statusOf:Record<HubErrorCode|'hub.frozen'|'hub.moved',number>={'hub.invalid':400,'hub.not_found':404,'hub.runtime_mismatch':409,'hub.runtime_missing':409,'hub.incompatible':409,'hub.unavailable':503,
   'hub.frozen':409,'hub.moved':410};
 const loopback=(address:string|undefined)=>!!address&&/^(?:127\.|::1$|::ffff:127\.)/.test(address);
 /** Addresses a hub on `listen` binds: the configured one and the loopback of its family, where local clients dial (settings.ts localDialHost). */
@@ -182,7 +182,7 @@ export class Hub {
     if(!current){
       // A hub without a runtime adopts the one a local client offers; paths of remote machines mean nothing here.
       const offered=typeof body.java==='string'&&!!body.java&&typeof body.ghidraHome==='string'&&!!body.ghidraHome&&loopback(remote);
-      if(!offered)throw hubError('hub.runtime_mismatch',`The hub has no Ghidra runtime yet and the client runtime ${fingerprint} cannot be used remotely; run an insight-cli Ghidra command on the hub machine first.`);
+      if(!offered)throw hubError('hub.runtime_missing',`The hub has no Ghidra runtime yet and the client runtime ${fingerprint} cannot be used remotely; run an insight-cli Ghidra command on the hub machine first.`);
       this.adopt({java:String(body.java),ghidraHome:String(body.ghidraHome),fingerprint:fingerprint as string});
     }
     await this.ghidra.ensure();

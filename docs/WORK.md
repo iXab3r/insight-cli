@@ -19,7 +19,11 @@ agent or free-form research, ordinary files plus `insight-cli artifacts save` ar
 ## Scope
 
 - **Hub project.** The profile setting `project` (default: the profile name) selects the hub
-  project, as for Ghidra targets. Ledger data of one hub project is invisible to another.
+  project, as for Ghidra targets. Ledger data of one hub project is invisible to another. Read
+  commands never create it: before the first project exists, `work context` reports
+  `hubProject.id: null`, `work projects` is empty and other reads fail with `work.notFound`. A
+  changing command creates the hub project, and with it the Ghidra repository, so it needs a Ghidra
+  runtime on the hub or on the local client.
 - **Work project.** `--project <id>` names a reconstruction inside it, bound to one hub target
   (`work create --target <hub target id>`, see `ghidra targets list`).
 - **Files.** Inputs, sources, passports, review notes and reports are uploaded to the hub as
