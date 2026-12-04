@@ -59,6 +59,9 @@ export const programPath=(targetId:string)=>'/'+targetId+'.bin';
  * other characters become '-'. Every Ghidra JVM started by insight-cli gets -Duser.name=<this>.
  */
 export function clientUserName(user=userInfo().username,machine=hostname()):string {
+  // Explicit override, e.g. several simulated machines on one host in tests.
+  const override=process.env.INSIGHT_CLIENT_USER;
+  if(override&&/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(override))return override;
   const clean=(value:string)=>value.replace(/[^A-Za-z0-9._-]/g,'-').replace(/^[^A-Za-z0-9]+/,'')||'x';
   return clean(user)+'.'+clean(machine.split('.')[0]??machine);
 }
