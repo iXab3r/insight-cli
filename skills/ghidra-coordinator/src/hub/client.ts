@@ -1,9 +1,9 @@
 // HubClient over HTTP and connectHub (docs/HUB.md, On-demand start and Upgrade).
 import {spawn} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
-import {createReadStream,createWriteStream} from 'node:fs';
+import {closeSync,createReadStream,createWriteStream,mkdirSync,openSync} from 'node:fs';
 import {mkdir,rename,rm} from 'node:fs/promises';
-import {dirname} from 'node:path';
+import {dirname,join} from 'node:path';
 import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 import type {CommandContext} from '@eyeauras/cli-factory';
@@ -81,18 +81,44 @@ export function profileRuntime(c:CommandContext):HubRuntime|undefined{
   try{const s=runtimeSelection(c.appArguments.AppDataDirectory,analysisDirectory(c));
     return s&&!s.uninstalledAt?{java:s.java,ghidraHome:s.ghidraHome,fingerprint:s.fingerprint}:undefined;}catch{return;}
 }
+/** The configured hub data root, else the default below the installation storage base. A broken storage default is an error, never a different, empty hub. */
 export function hubDataRoot(c:Pick<CommandContext,'appArguments'>,settings:HubSettings):string{
   if(settings.dataRoot)return settings.dataRoot;
-  let base:string|undefined;try{base=storageDefault(c as CommandContext)?.base;}catch{}
-  return defaultHubDataRoot(c.appArguments.RoamingAppDataDirectory,base,c.appArguments.AppName);
+  return defaultHubDataRoot(c.appArguments.RoamingAppDataDirectory,storageDefault(c as CommandContext)?.base,c.appArguments.AppName);
+}
+/** Log of a hub started detached or by the OS (stdout/stderr and the hub's own log lines). */
+export const hubLogPath=(dataRoot:string)=>join(dataRoot,'hub.log');
+
+/** -1, 0 or 1 by semantic version precedence; undefined when either is not `major.minor.patch[-pre]`. */
+export function compareVersions(a:string,b:string):number|undefined{
+  const parse=(v:string)=>/^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$/.exec(v.trim());
+  const x=parse(a),y=parse(b);if(!x||!y)return;
+  for(let i=1;i<=3;i++){const d=Number(x[i])-Number(y[i]);if(d)return Math.sign(d);}
+  if(!x[4]||!y[4])return x[4]?-1:y[4]?1:0;
+  const p=x[4].split('.'),q=y[4].split('.');
+  for(let i=0;i<Math.max(p.length,q.length);i++){
+    if(p[i]===undefined)return -1;if(q[i]===undefined)return 1;
+    const m=/^\d+$/.test(p[i]!),n=/^\d+$/.test(q[i]!);
+    if(m&&n){const d=Number(p[i])-Number(q[i]);if(d)return Math.sign(d);}
+    else if(m!==n)return m?-1:1;
+    else if(p[i]!==q[i])return p[i]!<q[i]!?-1:1;
+  }
+  return 0;
 }
 /** `hub run` arguments that pin a started hub to these settings and runtime. */
 export function hubRunArguments(settings:HubSettings,dataRoot:string,runtime?:HubRuntime):string[]{
-  return ['--data-root',dataRoot,'--listen',settings.listen,'--port',String(settings.port),
-    ...(runtime?['--java',runtime.java,'--ghidra-home',runtime.ghidraHome,'--fingerprint',runtime.fingerprint]:[])];
+  return ['--data-root',dataRoot,'--listen',settings.listen,'--port',String(settings.port),...runtimeArguments(runtime)];
 }
+/** `hub run` flags of an initial runtime (used only by a hub that has none recorded). */
+export const runtimeArguments=(runtime?:HubRuntime)=>runtime?['--java',runtime.java,'--ghidra-home',runtime.ghidraHome,'--fingerprint',runtime.fingerprint]:[];
 
 const connectedClients=(s:HubStatus)=>s.ghidra.running?Number((s.ghidra as {clients?:unknown}).clients??1):0;
+/**
+ * A local hub is restarted for this CLI only when this CLI is newer (never back and forth between two installations)
+ * and nothing uses it: no Ghidra clients and no other request in progress.
+ */
+export const restartForUpgrade=(s:HubStatus,version:string)=>compareVersions(version,s.version)===1&&connectedClients(s)===0&&
+  Number((s as {activeRequests?:unknown}).activeRequests??0)===0;
 const delay=(ms:number)=>new Promise(r=>setTimeout(r,ms));
 
 export interface ConnectOptions {
@@ -101,14 +127,16 @@ export interface ConnectOptions {
   runtime?:HubRuntime;
   version?:string;
   autostart?:Autostart;
-  /** Starts a detached `hub run`; replaced in tests. */
-  spawnHub?:(args:string[])=>void;
+  /** Starts a detached `hub run` with these arguments and data root; replaced in tests. */
+  spawnHub?:(args:string[],dataRoot:string)=>void;
   startTimeoutMs?:number;
 }
-export function spawnDetachedHub(args:string[]){
+/** Starts `hub run` detached in its data root; its stdout and stderr go to hub.log there. */
+export function spawnDetachedHub(args:string[],dataRoot:string){
   const {executable,arguments:base}=hubCommandLine();
-  const child=spawn(executable,[...base,...args],{detached:true,stdio:'ignore',windowsHide:true});
-  child.on('error',()=>{});child.unref();
+  mkdirSync(dataRoot,{recursive:true});const log=openSync(hubLogPath(dataRoot),'a');
+  try{const child=spawn(executable,[...base,...args],{detached:true,cwd:dataRoot,stdio:['ignore',log,log],windowsHide:true});child.on('error',()=>{});child.unref();}
+  finally{closeSync(log);}
 }
 
 async function waitFor(client:HttpHubClient,until:(s:HubStatus|undefined)=>boolean,timeoutMs:number){
@@ -127,7 +155,7 @@ export async function connect(o:ConnectOptions):Promise<HttpHubClient>{
     if(status.apiVersion!==HUB_API_VERSION)throw incompatible(client.url,status,version);
     return client;
   }
-  if(status&&status.version!==version&&connectedClients(status)===0){
+  if(status&&restartForUpgrade(status,version)){
     // Restart a local hub of another version while nobody uses it; the new one runs this CLI.
     await client.shutdown();
     if(!await waitFor(client,s=>!s,30_000))throw hubError('hub.unavailable','The local hub of version '+status.version+' did not stop for the upgrade.');
@@ -136,9 +164,9 @@ export async function connect(o:ConnectOptions):Promise<HttpHubClient>{
   if(!status){
     const autostart=o.autostart??platformAutostart(autostartName());
     if((await autostart.probe().catch(()=>({installed:false}))).installed)await autostart.start();
-    else (o.spawnHub??spawnDetachedHub)(hubRunArguments(o.settings,o.dataRoot,o.runtime));
+    else (o.spawnHub??spawnDetachedHub)(hubRunArguments(o.settings,o.dataRoot,o.runtime),o.dataRoot);
     status=(await waitFor(client,s=>!!s,o.startTimeoutMs??60_000))?.status;
-    if(!status)throw hubError('hub.unavailable',`The local hub did not answer on ${client.url} after it was started.`);
+    if(!status)throw hubError('hub.unavailable',`The local hub did not answer on ${client.url} after it was started; see ${hubLogPath(o.dataRoot)}.`);
   }
   if(status.apiVersion!==HUB_API_VERSION)throw incompatible(client.url,status,version);
   return client;

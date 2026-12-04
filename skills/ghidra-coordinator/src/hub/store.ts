@@ -39,6 +39,17 @@ export class HubStore {
     this.hubId=String(this.db.prepare('SELECT value FROM meta WHERE key=?').get('hubId')!.value);
   }
   close(){this.db.close();}
+  /** The Ghidra runtime this hub runs Ghidra Server with, kept across restarts (`meta.runtime`). */
+  runtime():{java:string;ghidraHome:string;fingerprint:string}|undefined{
+    const row=this.db.prepare('SELECT value FROM meta WHERE key=?').get('runtime');if(!row)return;
+    try{const v=JSON.parse(String(row.value)) as Record<string,unknown>;
+      if(typeof v.java==='string'&&typeof v.ghidraHome==='string'&&typeof v.fingerprint==='string')return {java:v.java,ghidraHome:v.ghidraHome,fingerprint:v.fingerprint};}catch{}
+    return;
+  }
+  setRuntime(runtime:{java:string;ghidraHome:string;fingerprint:string}){
+    this.db.prepare('INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+      .run('runtime',JSON.stringify({java:runtime.java,ghidraHome:runtime.ghidraHome,fingerprint:runtime.fingerprint}));
+  }
   projects(){return this.db.prepare('SELECT * FROM projects ORDER BY created_at,name').all().map(project);}
   projectByName(name:string){const r=this.db.prepare('SELECT * FROM projects WHERE name=?').get(name);return r?project(r):undefined;}
   project(id:string){const r=this.db.prepare('SELECT * FROM projects WHERE id=?').get(id);if(!r)throw hubError('hub.not_found','Project '+id+' does not exist on this hub.');return project(r);}

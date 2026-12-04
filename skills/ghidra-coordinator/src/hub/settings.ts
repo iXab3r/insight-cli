@@ -1,6 +1,7 @@
 // Installation hub settings (docs/HUB.md, Configuration).
 import {CliError} from '@eyeauras/cli-factory';
 import {readFile} from 'node:fs/promises';
+import {isIP} from 'node:net';
 import {isAbsolute,resolve} from 'node:path';
 import {defaultHubSettings,hubSettingsPath,type HubSettings} from '../core/layout.js';
 import {atomicWrite} from '../tool-runtime/store.js';
@@ -16,19 +17,37 @@ export function hubError(code:HubErrorCode,message:string):CliError{
 }
 export function invalid(message:string):never{throw hubError('hub.invalid',message);}
 
+/** A host name or IP address; IPv6 may be bracketed. Returns it unbracketed. */
 const host=(value:unknown,name:string)=>{
-  if(typeof value!=='string'||!/^(?:[A-Za-z0-9.-]{1,253}|\[?[0-9A-Fa-f:.]{2,45}\]?)$/.test(value))invalid(name+' must be a host name or IP address.');
-  return value as string;
+  const text=typeof value==='string'?value:'',bare=/^\[.*\]$/.test(text)?text.slice(1,-1):text;
+  if(!(isIP(bare)===6||(bare===text&&(isIP(text)===4||/^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$/.test(text)))))
+    invalid(name+' must be a host name or IP address.');
+  return bare;
 };
+/** True for an all-zero (wildcard) IPv4 or IPv6 address. */
+export const isWildcard=(address:string)=>{const a=address.replace(/^\[|\]$/g,'');return isIP(a)!==0&&!/[1-9a-fA-F]/.test(a.replace(/^::ffff:/i,''));};
+/**
+ * The hub listen address: a concrete host. Ghidra Server advertises the address it binds to its clients, so a wildcard
+ * (0.0.0.0, ::) would be handed to remote machines as an address to dial; it is refused.
+ */
+export const listenAddress=(value:unknown)=>{
+  const address=host(value,'Listen address');
+  if(isWildcard(address))invalid(`Listen address ${address} is a wildcard; use a concrete address: 127.0.0.1 for this machine only, or this machine's address on the shared network (e.g. its Tailscale IP).`);
+  return address;
+};
+/** `host` for use in a URL: IPv6 is bracketed. */
+export const urlHost=(address:string)=>isIP(address)===6?'['+address+']':address;
 export const port=(value:unknown,name='port')=>{
   const n=typeof value==='string'&&/^\d+$/.test(value)?Number(value):value;
   if(typeof n!=='number'||!Number.isInteger(n)||n<1||n>65532)invalid(name+' must be an integer from 1 to 65532 (Ghidra uses the next three ports).');
   return n as number;
 };
+/** `host:port` of a remote hub; an IPv6 host is bracketed (`[fd7a::1]:13100`). */
 export const remoteAddress=(value:unknown)=>{
-  const text=String(value??''),at=text.lastIndexOf(':');
+  const text=String(value??''),at=text.lastIndexOf(':'),hostPart=text.slice(0,at);
   if(at<1)invalid('Remote hub must be host:port.');
-  host(text.slice(0,at),'Remote host');port(text.slice(at+1),'Remote port');return text;
+  if(hostPart.includes(':')&&!/^\[.*\]$/.test(hostPart))invalid('Remote hub must be host:port with an IPv6 host in brackets, e.g. [fd7a::1]:13100.');
+  host(hostPart,'Remote host');port(text.slice(at+1),'Remote port');return text;
 };
 
 export function validateHubSettings(value:unknown):HubSettings{
@@ -36,7 +55,7 @@ export function validateHubSettings(value:unknown):HubSettings{
   const v=value as Record<string,unknown>;
   if(v.schema!==1)invalid('Hub settings schema must be 1.');
   if(v.hub!=='local'&&v.hub!=='remote')invalid("Hub mode must be 'local' or 'remote'.");
-  const settings:HubSettings={schema:1,hub:v.hub as HubSettings['hub'],listen:host(v.listen,'Listen address'),port:port(v.port)};
+  const settings:HubSettings={schema:1,hub:v.hub as HubSettings['hub'],listen:listenAddress(v.listen),port:port(v.port)};
   if(v.hub==='remote')settings.remote=remoteAddress(v.remote);
   else if(v.remote!==undefined)settings.remote=remoteAddress(v.remote);
   if(v.dataRoot!==undefined){if(typeof v.dataRoot!=='string'||!isAbsolute(v.dataRoot))invalid('Hub data root must be an absolute path.');settings.dataRoot=resolve(v.dataRoot as string);}
@@ -52,8 +71,13 @@ export async function readHubSettings(roaming:string):Promise<HubSettings>{
 }
 export async function writeHubSettings(roaming:string,settings:HubSettings){const valid=validateHubSettings(settings);await atomicWrite(hubSettingsPath(roaming),valid);return valid;}
 
-/** Address a local client uses for its own hub: loopback unless the hub listens only on IPv6 loopback. */
-export const localHubUrl=(s:HubSettings)=>s.listen==='::1'?`http://[::1]:${s.port}`:`http://127.0.0.1:${s.port}`;
+/**
+ * Loopback address of an own hub listening on `listen`. The hub always binds the loopback of its address family next to
+ * the configured address (server.ts hubAddresses), so local clients, `hub status` and `hub stop` dial this.
+ */
+export const localDialHost=(listen:string)=>isIP(listen.replace(/^\[|\]$/g,''))===6?'::1':'127.0.0.1';
+/** Address a local client uses for its own hub: the loopback of the listen address's family. */
+export const localHubUrl=(s:Pick<HubSettings,'listen'|'port'>)=>`http://${urlHost(localDialHost(s.listen))}:${s.port}`;
 export const hubUrl=(s:HubSettings)=>s.hub==='remote'?'http://'+s.remote:localHubUrl(s);
 /** Fields whose change needs a restart of a running hub. */
 export const restartFields=['hub','listen','port','dataRoot'] as const;

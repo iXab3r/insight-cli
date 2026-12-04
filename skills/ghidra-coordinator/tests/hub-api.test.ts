@@ -1,13 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {mkdtemp,readFile,rm,stat,writeFile} from 'node:fs/promises';
+import {mkdtemp,readFile,rm,stat,utimes,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {HUB_API_VERSION,defaultHubSettings,ghidraBasePort,hubPaths} from '../src/core/layout.js';
 import {Hub,type HubOptions} from '../src/hub/server.js';
 import {GhidraChild,type GhidraChildOptions} from '../src/hub/ghidra.js';
-import {HttpHubClient,connect} from '../src/hub/client.js';
+import {HttpHubClient,compareVersions,connect,restartForUpgrade} from '../src/hub/client.js';
+import {hubLogger} from '../src/hub/commands.js';
+import {request as httpRequest} from 'node:http';
+import type {HubStatus} from '../src/hub/contract.js';
 import {acquireHubLock,lockPid} from '../src/hub/lock.js';
 import type {Autostart} from '../src/hub/autostart.js';
 
@@ -168,6 +171,10 @@ test('connect starts a local hub through the OS registration or detached, restar
     (hubs[2]!.ghidra as FakeGhidra).up=true;hubs[2]!.ghidra.clients=2;
     const kept=await connect({settings,dataRoot:'/data',version:'9.9.9',autostart:autostart(false,log),spawnHub:()=>assert.fail('must not start'),startTimeoutMs:5000});
     assert.equal((await kept.status()).version,'1.1.0');
+    // An older CLI never restarts a newer hub (no flapping between two installations); it uses the compatible API.
+    (hubs[2]!.ghidra as FakeGhidra).up=false;hubs[2]!.ghidra.clients=0;
+    const older=await connect({settings,dataRoot:'/data',version:'1.0.9',autostart:autostart(false,log),spawnHub:()=>assert.fail('must not start'),startTimeoutMs:5000});
+    assert.equal((await older.status()).version,'1.1.0');
 
     assert.equal(await code(connect({settings:{...settings,hub:'remote',remote:'127.0.0.1:23299'},dataRoot:'/unused'})),'hub.unavailable');
     assert.equal((await (await connect({settings:{...settings,hub:'remote',remote:'127.0.0.1:23206'},dataRoot:'/unused',spawnHub:()=>assert.fail('remote never starts')})).status()).version,'1.1.0');
@@ -182,5 +189,105 @@ test('blob store leaves no partial file after a refused upload',async()=>{
     await assert.rejects(stat(hubPaths(h.dataRoot).blob(hash)));
     const incoming=join(hubPaths(h.dataRoot).blobs,'.incoming');
     assert.deepEqual(await import('node:fs/promises').then(f=>f.readdir(incoming)),[]);
+  }finally{await h.close();}
+});
+
+test('version restarts: only a newer CLI, only while no Ghidra client and no other request is active',()=>{
+  assert.equal(compareVersions('1.10.0','1.9.9'),1);assert.equal(compareVersions('1.0.0','1.0.0-rc.1'),1);
+  assert.equal(compareVersions('1.0.0-rc.2','1.0.0-rc.10'),-1);assert.equal(compareVersions('2.0.0','2.0.0'),0);
+  assert.equal(compareVersions('1.0.0-test','1.0.0-alpha'),1);assert.equal(compareVersions('dev','1.0.0'),undefined);
+  const status=(version:string,extra:{clients?:number;running?:boolean;activeRequests?:number}={})=>({version,activeRequests:extra.activeRequests??0,
+    ghidra:{running:extra.running??false,clients:extra.clients??0}}) as unknown as HubStatus;
+  assert.equal(restartForUpgrade(status('1.0.0'),'1.1.0'),true);
+  assert.equal(restartForUpgrade(status('1.1.0'),'1.0.0'),false);
+  assert.equal(restartForUpgrade(status('1.0.0'),'dev'),false);
+  assert.equal(restartForUpgrade(status('1.0.0',{running:true,clients:1}),'1.1.0'),false);
+  assert.equal(restartForUpgrade(status('1.0.0',{activeRequests:1}),'1.1.0'),false);
+});
+
+test('the hub records its Ghidra runtime, keeps it across restarts and never switches it silently',async()=>{
+  const dataRoot=await mkdtemp(join(tmpdir(),'insight-hub-runtime-')),url='http://127.0.0.1:23208';
+  const start=(runtime?:{java:string;ghidraHome:string;fingerprint:string},javaExists:HubOptions['javaExists']=false)=>Hub.start({dataRoot,listen:'127.0.0.1',port:23208,
+    version:'1.0.0-test',log:()=>{},autostartRegistered:async()=>false,runtime,javaExists,ghidraChild:o=>new FakeGhidra(o)});
+  const fp=async()=>(await new HttpHubClient(url).status()).ghidra.runtimeFingerprint;
+  let hub=await start();
+  try{
+    assert.equal(await fp(),null);
+    await new HttpHubClient(url,{java:'/j1',ghidraHome:'/g1',fingerprint:'fp-1'}).ensureGhidra('fp-1');
+    assert.equal(await fp(),'fp-1');
+    await hub.ghidra.stop();
+    const refused=await new HttpHubClient(url,{java:'/j2',ghidraHome:'/g2',fingerprint:'fp-2'}).ensureGhidra('fp-2').catch((e:Error&{code?:string})=>e);
+    assert.equal((refused as {code?:string}).code,'hub.runtime_mismatch');assert.match((refused as Error).message,/fp-1.*fp-2/);
+    assert.equal(await fp(),'fp-1','a stopped Ghidra Server does not switch either');
+    await hub.shutdown();
+    hub=await start();assert.equal(await fp(),'fp-1','a hub started without flags (OS registration, version restart) uses the recorded runtime');
+    await hub.shutdown();
+    hub=await start({java:'/j3',ghidraHome:'/g3',fingerprint:'fp-3'});assert.equal(await fp(),'fp-1','initial flags do not replace a recorded runtime');
+    // Explicit replacement from this machine; refused while Ghidra Server has clients.
+    (hub.ghidra as FakeGhidra).up=true;hub.ghidra.clients=1;
+    assert.equal(await code(new HttpHubClient(url).admin('runtime',{java:'/j2',ghidraHome:'/g2',fingerprint:'fp-2'})),'hub.unavailable');
+    hub.ghidra.clients=0;
+    const replaced=await new HttpHubClient(url).admin('runtime',{java:'/j2',ghidraHome:'/g2',fingerprint:'fp-2'});
+    assert.deepEqual([replaced.previous,replaced.changed,(hub.ghidra as FakeGhidra).up],['fp-1',true,false]);
+    await hub.shutdown();
+    hub=await start();assert.equal(await fp(),'fp-2');
+    await hub.shutdown();
+    hub=await start(undefined,()=>false);assert.equal(await fp(),null,'a recorded runtime whose Java is gone no longer binds the hub');
+  }finally{await hub.shutdown();await rm(dataRoot,{recursive:true,force:true});}
+});
+
+test('idle exit waits for requests in progress, such as a long upload',async()=>{
+  const h=await startHub(23209,{idleExitMs:60_000});
+  try{
+    const content='slow upload',hash=sha(content);
+    const upload=httpRequest({host:'127.0.0.1',port:23209,method:'PUT',path:'/blobs/'+hash});
+    const answered=new Promise<number>(resolve=>upload.once('response',r=>{r.resume();resolve(r.statusCode??0);}));
+    upload.write(content.slice(0,4));
+    for(let i=0;i<100&&Number((await h.client.status() as {activeRequests?:number}).activeRequests)!==1;i++)await new Promise(r=>setTimeout(r,20));
+    assert.equal((await h.client.status() as {activeRequests?:number}).activeRequests,1);
+    await h.hub.tick(Date.now()+10*60_000);
+    assert.ok(await h.client.status(),'a request in progress keeps the hub');
+    upload.end(content.slice(4));assert.equal(await answered,200);
+    await h.hub.tick(Date.now()+10*60_000);
+    await h.hub.done;
+  }finally{await h.close();}
+});
+
+test('stopping Ghidra Server while its wrapper is prepared cancels the start: no late JVM',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'insight-hub-cancel-'));
+  try{
+    let release!:()=>void;const gate=new Promise<void>(r=>{release=r;});
+    const child=new GhidraChild({dataRoot:root,host:'127.0.0.1',port:23291,log:()=>{},prepare:async()=>{await gate;return {jars:[],classes:root};}});
+    child.runtime={java:join(root,'no-such-java'),ghidraHome:root,fingerprint:'fp'};
+    const starting=child.ensure();const stopping=child.stop();release();
+    await stopping;
+    await assert.rejects(starting,/cancelled/);
+    assert.equal(child.pid,undefined);
+  }finally{await rm(root,{recursive:true,force:true});}
+});
+
+test('hub log keeps one previous file once it exceeds its limit',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'insight-hub-log-')),path=join(root,'hub.log');
+  try{
+    const log=hubLogger(path,200,false);
+    for(let i=0;i<10;i++)log('line '+i+' '+'x'.repeat(40));
+    const current=await readFile(path,'utf8'),previous=await readFile(path+'.1','utf8');
+    assert.ok(current.length<=200&&previous.length<=200);assert.match(current,/line 9/);assert.match(previous,/line \d/);
+  }finally{await rm(root,{recursive:true,force:true});}
+});
+
+test('hub gc keeps blobs referenced by extension data (Work ledger attachments)',async()=>{
+  const h=await startHub(23210);
+  try{
+    const project=await h.client.project('demo'),dir=await mkdtemp(join(tmpdir(),'insight-hub-gc-'));
+    try{
+      const kept='ledger attachment',orphan='nobody refers to this',file=join(dir,'f');
+      for(const content of [kept,orphan]){await writeFile(file,content);await h.client.putBlob(sha(content),file);
+        const old=new Date(Date.now()-2*3_600_000);await utimes(hubPaths(h.dataRoot).blob(sha(content)),old,old);}
+      h.hub.store.db.prepare('INSERT INTO ledger_projects(scope,id,data) VALUES(?,?,?)').run(project.id,'p1',JSON.stringify({inventory:{sources:[{sha256:sha(kept),size:17,name:'a.json'}]}}));
+      const gc=await h.client.admin('gc',{}) as {blobs:{sha256:string}[]};
+      assert.deepEqual(gc.blobs.map(b=>b.sha256),[sha(orphan)]);
+      assert.equal(await h.client.hasBlob(sha(kept)),true);assert.equal(await h.client.hasBlob(sha(orphan)),false);
+    }finally{await rm(dir,{recursive:true,force:true});}
   }finally{await h.close();}
 });

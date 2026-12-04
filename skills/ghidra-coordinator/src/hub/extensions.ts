@@ -21,6 +21,8 @@ export interface HubExtension {
   exportProject?(projectId:string,directory:string):Promise<void>;
   /** Reads data written by exportProject into the destination hub; ids are preserved. */
   importProject?(projectId:string,directory:string):Promise<void>;
+  /** Hub blobs (sha256) this extension's data refers to; `hub gc` keeps them. */
+  referencedBlobs?():Iterable<string>|Promise<Iterable<string>>;
   close?():void;
 }
 export interface HubExtensionContext {db:DatabaseSync;dataRoot:string}

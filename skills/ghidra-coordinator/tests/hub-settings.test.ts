@@ -4,7 +4,8 @@ import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {defaultHubSettings,hubSettingsPath} from '../src/core/layout.js';
-import {hubUrl,readHubSettings,validateHubSettings,writeHubSettings} from '../src/hub/settings.js';
+import {hubUrl,localHubUrl,readHubSettings,remoteAddress,validateHubSettings,writeHubSettings} from '../src/hub/settings.js';
+import {hubAddresses} from '../src/hub/server.js';
 import {LaunchdAutostart,SystemdAutostart,WindowsAutostart,launchdPlist,systemdUnit,windowsTaskXml,type Exec} from '../src/hub/autostart.js';
 import {hubRunArguments} from '../src/hub/client.js';
 
@@ -29,6 +30,24 @@ test('hub settings: defaults when absent, validated round trip, URLs per mode',a
     await assert.rejects(readHubSettings(roaming),(e:{code?:string})=>e.code==='hub.invalid');
     assert.deepEqual(hubRunArguments(shared,'/root'),['--data-root','/root','--listen','100.64.1.2','--port','23250']);
   }finally{await rm(roaming,{recursive:true,force:true});}
+});
+
+test('hub listen addresses: wildcards are refused, IPv6 is dialled and bound on its own loopback, remote IPv6 is bracketed',()=>{
+  const base=defaultHubSettings();
+  for(const listen of ['0.0.0.0','::','[::]','::0'])assert.equal(code(()=>validateHubSettings({...base,listen})),'hub.invalid',listen);
+  assert.throws(()=>validateHubSettings({...base,listen:'0.0.0.0'}),/wildcard/);
+  assert.equal(validateHubSettings({...base,listen:'[fd7a:115c::5]'}).listen,'fd7a:115c::5','brackets are dropped from a listen address');
+  assert.equal(localHubUrl({listen:'fd7a:115c::5',port:23250}),'http://[::1]:23250');
+  assert.equal(localHubUrl({listen:'::1',port:23250}),'http://[::1]:23250');
+  assert.equal(localHubUrl({listen:'100.64.1.2',port:23250}),'http://127.0.0.1:23250');
+  assert.equal(localHubUrl({listen:'localhost',port:23250}),'http://127.0.0.1:23250');
+  assert.deepEqual(hubAddresses('fd7a:115c::5'),['fd7a:115c::5','::1']);
+  assert.deepEqual(hubAddresses('::1'),['::1']);
+  assert.deepEqual(hubAddresses('localhost'),['127.0.0.1']);
+  assert.deepEqual(hubAddresses('100.64.1.2'),['100.64.1.2','127.0.0.1']);
+  assert.equal(remoteAddress('[fd7a:115c::5]:13100'),'[fd7a:115c::5]:13100');
+  assert.equal(hubUrl({...base,hub:'remote',remote:'[fd7a:115c::5]:13100'}),'http://[fd7a:115c::5]:13100');
+  for(const bad of ['fd7a:115c::5:13100','[fd7a::5:13100','[not-ip]:13100','host:99999'])assert.equal(code(()=>remoteAddress(bad)),'hub.invalid',bad);
 });
 
 const command={executable:'C:\\Program Files\\nodejs\\node.exe',arguments:['C:\\pkg dir\\dist\\src\\bin.js','hub','run']};
@@ -69,7 +88,7 @@ test('Windows registration is read from, written to and removed from Task Schedu
   assert.ok(!absent.calls.some(c=>c.includes('/Delete')),'nothing to remove');
   const present=recorder({'schtasks.exe /Query':{code:0,stdout:'<Task><Triggers><BootTrigger/></Triggers></Task>'}});
   const p=new WindowsAutostart('insight-cli-hub-test',present.exec,()=>command);
-  assert.equal((await p.install('boot')).at,'boot');
+  assert.equal((await p.install('boot',['--java','/j'])).at,'boot');
   assert.match(present.calls.find(c=>c.includes('/Create'))!,/^schtasks.exe \/Create \/TN insight-cli-hub-test \/XML \S+\.xml \/F$/);
   await p.start();assert.ok(present.calls.includes('schtasks.exe /Run /TN insight-cli-hub-test'));
   const denied=recorder({'schtasks.exe /Create':{code:1}});

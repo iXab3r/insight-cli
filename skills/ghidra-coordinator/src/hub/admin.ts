@@ -185,7 +185,10 @@ export async function collectGarbage(hub:Hub,body:Record<string,unknown>,now=Dat
       if(drop.length){versions.push({project:p.name,path:item.path,versions:drop});for(const version of drop)calls.push({repository:p.repository,op:'deleteVersion',path:item.path,version});}
     }
   }
-  const referenced=hub.store.referencedBlobs(),blobs=(await hub.blobs.list()).filter(b=>!referenced.has(b.sha256)&&now-b.modified>=BLOB_GRACE_MS);
+  // Targets and extension data (e.g. Work ledger attachments) reference blobs.
+  const referenced=hub.store.referencedBlobs();
+  for(const e of hub.extensions)if(e.referencedBlobs)for(const sha256 of await e.referencedBlobs())referenced.add(sha256);
+  const blobs=(await hub.blobs.list()).filter(b=>!referenced.has(b.sha256)&&now-b.modified>=BLOB_GRACE_MS);
   if(!dryRun){
     for(const c of calls)await hub.ghidra.call(c.op,{repository:c.repository,path:c.path,...(c.version===undefined?{}:{version:c.version})});
     for(const b of blobs)await hub.blobs.remove(b.sha256);
@@ -205,6 +208,7 @@ export async function adminRoute(hub:Hub,operation:string,body:Record<string,unk
     case 'checkouts':return listCheckouts(hub,body);
     case 'release':return releaseCheckout(hub,body);
     case 'gc':return collectGarbage(hub,body);
+    case 'runtime':needsLocal('config set --runtime');return hub.replaceRuntime(body);
   }
   throw hubError('hub.not_found','No admin operation '+operation+'.');
 }

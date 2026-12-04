@@ -1,7 +1,7 @@
 // The hub process (`hub run`): HTTP API from contract.ts over hub.db, blobs/ and a Ghidra Server child.
 import {createServer,type IncomingMessage,type Server,type ServerResponse} from 'node:http';
+import {existsSync} from 'node:fs';
 import {mkdir} from 'node:fs/promises';
-import {isIP} from 'node:net';
 import {CliError} from '@eyeauras/cli-factory';
 import {GHIDRA_IDLE_STOP_MS,HUB_API_VERSION,HUB_IDLE_EXIT_MS,ghidraBasePort,hubPaths} from '../core/layout.js';
 import {packageVersion} from '../package-version.js';
@@ -9,7 +9,7 @@ import type {GhidraEndpoint,HubErrorCode,HubProject,HubStatus} from './contract.
 import {acquireHubLock,type HubLock} from './lock.js';
 import {BlobStore,HubStore,isSha256,projectName} from './store.js';
 import {GhidraChild,type GhidraChildOptions,type HubRuntime} from './ghidra.js';
-import {hubError,invalid} from './settings.js';
+import {hubError,invalid,listenAddress,localDialHost} from './settings.js';
 import {hubExtensionFactories,type HubExtension} from './extensions.js';
 import {adminRoute,gate} from './admin.js';
 
@@ -17,6 +17,10 @@ export interface HubOptions {
   dataRoot:string;
   listen:string;
   port:number;
+  /**
+   * Initial Ghidra runtime: used only when the hub has none recorded in hub.db. A hub keeps its runtime across restarts;
+   * a different one is taken only explicitly (admin `runtime`, `hub config set --runtime profile`).
+   */
   runtime?:HubRuntime;
   version?:string;
   idleExitMs?:number;
@@ -26,13 +30,19 @@ export interface HubOptions {
   log?:(message:string)=>void;
   /** Offline test seam for the Ghidra Server child. */
   ghidraChild?:(o:GhidraChildOptions)=>GhidraChild;
+  /** Test seam: whether a recorded runtime's Java still exists (default: the file exists); false skips the check. */
+  javaExists?:((path:string)=>boolean)|false;
 }
 
 /** Contract codes plus 'hub.frozen' (project frozen for a move) and 'hub.moved' (project tombstone). */
 const statusOf:Record<HubErrorCode|'hub.frozen'|'hub.moved',number>={'hub.invalid':400,'hub.not_found':404,'hub.runtime_mismatch':409,'hub.incompatible':409,'hub.unavailable':503,
   'hub.frozen':409,'hub.moved':410};
 const loopback=(address:string|undefined)=>!!address&&/^(?:127\.|::1$|::ffff:127\.)/.test(address);
-const wildcard=(address:string)=>address==='0.0.0.0'||address==='::';
+/** Addresses a hub on `listen` binds: the configured one and the loopback of its family, where local clients dial (settings.ts localDialHost). */
+export function hubAddresses(listen:string):string[]{
+  const local=localDialHost(listen);
+  return listen==='localhost'||listen===local?[local]:[listen,local];
+}
 
 export class Hub {
   readonly store:HubStore;
@@ -42,6 +52,8 @@ export class Hub {
   waitingForAddress=false;
   private servers:Server[]=[];
   private lastRequest=Date.now();
+  /** Requests in progress (a long blob transfer counts until its response closes). */
+  private active=0;
   private timer?:NodeJS.Timeout;
   private bindTimer?:NodeJS.Timeout;
   private stopped?:Promise<void>;
@@ -58,11 +70,30 @@ export class Hub {
     const child:GhidraChildOptions={dataRoot:o.dataRoot,host:o.listen,port:ghidraBasePort(o.port),log:this.log,
       frozen:()=>this.store.projects().filter(p=>this.store.projectState(p.id).state!=='active').map(p=>p.repository)};
     this.ghidra=o.ghidraChild?.(child)??new GhidraChild(child);
-    this.ghidra.runtime=o.runtime;
+    const recorded=this.store.runtime();
+    // A recorded runtime whose Java is gone (uninstalled) no longer binds the hub; the next local client offers its own.
+    if(recorded&&o.javaExists!==false&&!(o.javaExists??existsSync)(recorded.java))this.log(`Recorded Ghidra runtime ${recorded.fingerprint.slice(0,12)} is no longer installed (${recorded.java}).`);
+    else if(recorded)this.ghidra.runtime=recorded;
+    if(!this.ghidra.runtime&&o.runtime)this.adopt(o.runtime);
+  }
+  /** Records the runtime the hub runs Ghidra Server with; only while it has none, or on an explicit replacement. */
+  private adopt(runtime:HubRuntime){
+    this.ghidra.runtime={java:runtime.java,ghidraHome:runtime.ghidraHome,fingerprint:runtime.fingerprint};this.store.setRuntime(this.ghidra.runtime);
+    this.log(`Ghidra runtime ${runtime.fingerprint.slice(0,12)} (${runtime.ghidraHome}).`);
+  }
+  /** Explicit runtime replacement from a local caller (`hub config set --runtime profile`): Ghidra Server must be free. */
+  async replaceRuntime(body:Record<string,unknown>){
+    const value=(name:string)=>{const v=body[name];if(typeof v!=='string'||!v)invalid(name+' is required.');return v as string;};
+    const next={java:value('java'),ghidraHome:value('ghidraHome'),fingerprint:value('fingerprint')},previous=this.ghidra.runtime?.fingerprint??null;
+    if(previous===next.fingerprint&&this.ghidra.runtime?.java===next.java&&this.ghidra.runtime.ghidraHome===next.ghidraHome)return {runtime:next,previous,changed:false};
+    if(this.ghidra.running&&this.ghidra.clients>0)throw hubError('hub.unavailable',`Ghidra Server has ${this.ghidra.clients} connected client(s); switch the runtime when they are done.`);
+    await this.ghidra.stop();this.adopt(next);
+    return {runtime:next,previous,changed:true};
   }
 
   /** Takes hub.lock and starts serving; fails when another hub owns the data root. */
   static async start(o:HubOptions):Promise<Hub>{
+    o={...o,listen:listenAddress(o.listen)};
     await mkdir(o.dataRoot,{recursive:true});
     const lock=await acquireHubLock(hubPaths(o.dataRoot).lock);
     if(!lock)throw hubError('hub.unavailable','Another hub already runs on data root '+o.dataRoot+'.');
@@ -76,8 +107,7 @@ export class Hub {
   }
   get version(){return this.o.version??packageVersion;}
 
-  /** The configured address, plus loopback when that address is neither loopback nor wildcard. */
-  private addresses(){const a=this.o.listen;return wildcard(a)||loopback(a)||a==='localhost'?[a]:[a,isIP(a)===6?'::1':'127.0.0.1'];}
+  private addresses(){return hubAddresses(this.o.listen);}
   private listenOn(address:string){
     return new Promise<Server>((resolve,reject)=>{
       const server=createServer((q,s)=>void this.handle(q,s));
@@ -107,6 +137,8 @@ export class Hub {
     const r=this.ghidra.runtime;
     return {hubId:this.store.hubId,version:this.version,apiVersion:HUB_API_VERSION,dataRoot:this.o.dataRoot,pid:process.pid,listen:this.o.listen,port:this.o.port,
       waitingForAddress:this.waitingForAddress,
+      // Not in HubStatus: other requests in progress besides the asking one; a version restart waits for none.
+      ...{activeRequests:Math.max(0,this.active-1)},
       ghidra:{running:this.ghidra.running,host:this.o.listen,port:ghidraBasePort(this.o.port),runtimeFingerprint:r?.fingerprint??null,
         // Not in HubStatus: connected Ghidra clients, used by clients to decide whether a version restart is safe.
         ...{clients:this.ghidra.clients}}};
@@ -118,6 +150,8 @@ export class Hub {
     if(this.ghidra.running&&this.ghidra.clients===0&&now-this.ghidra.lastActive>=(this.o.ghidraIdleStopMs??GHIDRA_IDLE_STOP_MS)){
       this.log('Ghidra Server idle; stopping it.');await this.ghidra.stop();
     }
+    // Idle means no request in progress and none for the idle period.
+    if(this.active>0){this.lastRequest=now;return;}
     if(this.ghidra.running||this.ghidra.pid!==undefined||now-this.lastRequest<(this.o.idleExitMs??HUB_IDLE_EXIT_MS))return;
     if(await this.o.autostartRegistered()){this.lastRequest=now;return;}
     this.log('Hub idle and not registered for autostart; exiting.');
@@ -140,13 +174,15 @@ export class Hub {
     if(typeof fingerprint!=='string'||!fingerprint)invalid('runtimeFingerprint is required.');
     if(this.waitingForAddress)throw hubError('hub.unavailable',`Listen address ${this.o.listen} is not available yet; Ghidra Server cannot bind it.`);
     const current=this.ghidra.runtime;
-    if(current?.fingerprint!==fingerprint){
-      // A local client may supply its runtime while Ghidra Server is stopped; paths of remote machines mean nothing here.
-      const offered=typeof body.java==='string'&&typeof body.ghidraHome==='string'&&loopback(remote);
-      if(!offered||this.ghidra.running||this.ghidra.pid!==undefined)
-        throw hubError('hub.runtime_mismatch',current?`Hub Ghidra runtime ${current.fingerprint} differs from the client runtime ${fingerprint}.`:
-          `The hub has no Ghidra runtime and the client runtime ${fingerprint} cannot be used remotely.`);
-      this.ghidra.runtime={java:String(body.java),ghidraHome:String(body.ghidraHome),fingerprint:fingerprint as string};
+    if(current&&current.fingerprint!==fingerprint)
+      // Never switched silently: other machines work against this runtime.
+      throw hubError('hub.runtime_mismatch',`Hub Ghidra runtime ${current.fingerprint} differs from the client runtime ${fingerprint}. `+
+        'Use the hub runtime on this machine, or switch the hub on its own machine with `insight-cli hub config set --runtime profile`.');
+    if(!current){
+      // A hub without a runtime adopts the one a local client offers; paths of remote machines mean nothing here.
+      const offered=typeof body.java==='string'&&!!body.java&&typeof body.ghidraHome==='string'&&!!body.ghidraHome&&loopback(remote);
+      if(!offered)throw hubError('hub.runtime_mismatch',`The hub has no Ghidra runtime yet and the client runtime ${fingerprint} cannot be used remotely; run an insight-cli Ghidra command on the hub machine first.`);
+      this.adopt({java:String(body.java),ghidraHome:String(body.ghidraHome),fingerprint:fingerprint as string});
     }
     await this.ghidra.ensure();
     return {host:this.o.listen,port:ghidraBasePort(this.o.port),runtimeFingerprint:fingerprint as string};
@@ -171,7 +207,8 @@ export class Hub {
   }
 
   private async handle(q:IncomingMessage,s:ServerResponse){
-    this.lastRequest=Date.now();
+    this.lastRequest=Date.now();this.active++;
+    s.once('close',()=>{this.active--;this.lastRequest=Date.now();});
     const send=(status:number,value:unknown)=>{const body=Buffer.from(JSON.stringify(value));s.writeHead(status,{'content-type':'application/json','content-length':body.length});s.end(body);};
     try{
       const url=new URL(q.url??'/','http://hub'),parts=url.pathname.split('/').filter(Boolean).map(decodeURIComponent),method=q.method??'GET';

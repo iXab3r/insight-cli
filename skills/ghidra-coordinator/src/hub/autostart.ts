@@ -13,7 +13,8 @@ export interface AutostartState {installed:boolean;at?:AutostartAt;name:string;m
 export interface Autostart {
   readonly name:string;
   probe():Promise<AutostartState>;
-  install(at:AutostartAt):Promise<AutostartState>;
+  /** `args` are appended to `hub run` (e.g. the initial runtime). */
+  install(at:AutostartAt,args?:string[]):Promise<AutostartState>;
   uninstall():Promise<AutostartState>;
   /** Asks the OS to start the registered hub now. */
   start():Promise<void>;
@@ -100,8 +101,8 @@ export class WindowsAutostart implements Autostart {
     if(r.code!==0)return {installed:false,name:this.name,mechanism:this.mechanism};
     return {installed:true,at:/<BootTrigger/.test(r.stdout)?'boot':'logon',name:this.name,mechanism:this.mechanism};
   }
-  async install(at:AutostartAt){
-    const user=(process.env.USERDOMAIN?process.env.USERDOMAIN+'\\':'')+userInfo().username,{executable,arguments:args}=this.command();
+  async install(at:AutostartAt,extra:string[]=[]){
+    const user=(process.env.USERDOMAIN?process.env.USERDOMAIN+'\\':'')+userInfo().username,{executable,arguments:base}=this.command(),args=[...base,...extra];
     const file=join(tmpdir(),'insight-hub-task-'+randomUUID()+'.xml');
     await writeFile(file,Buffer.concat([Buffer.from([0xff,0xfe]),Buffer.from(windowsTaskXml({at,user,executable,arguments:args}),'utf16le')]));
     try{const r=await this.run('schtasks.exe',['/Create','/TN',this.name,'/XML',file,'/F']);
@@ -127,8 +128,9 @@ export class SystemdAutostart implements Autostart {
     const linger=await this.run('loginctl',['show-user',userInfo().username,'--property=Linger','--value']);
     return {installed:true,at:linger.stdout.trim()==='yes'?'boot':'logon',name:this.name,mechanism:this.mechanism};
   }
-  async install(at:AutostartAt){
-    await mkdir(dirname(this.file),{recursive:true});await writeFile(this.file,systemdUnit(this.command()));
+  async install(at:AutostartAt,extra:string[]=[]){
+    const {executable,arguments:args}=this.command();
+    await mkdir(dirname(this.file),{recursive:true});await writeFile(this.file,systemdUnit({executable,arguments:[...args,...extra]}));
     for(const args of [['--user','daemon-reload'],['--user','enable',this.unit]]){const r=await this.run('systemctl',args);if(r.code!==0)throw failed('systemctl '+args.join(' '),r);}
     if(at==='boot'){const r=await this.run('loginctl',['enable-linger',userInfo().username]);if(r.code!==0)throw failed('loginctl enable-linger',r);}
     return this.probe();
@@ -149,9 +151,10 @@ export class LaunchdAutostart implements Autostart {
     const present=await stat(this.file).then(s=>s.isFile(),()=>false);
     return present?{installed:true,at:'logon',name:this.name,mechanism:this.mechanism}:{installed:false,name:this.name,mechanism:this.mechanism};
   }
-  async install(at:AutostartAt){
+  async install(at:AutostartAt,extra:string[]=[]){
     if(at==='boot')throw hubError('hub.invalid','macOS supports only --at logon (a LaunchAgent).');
-    await mkdir(dirname(this.file),{recursive:true});await writeFile(this.file,launchdPlist({label:this.label,...this.command()}));
+    const {executable,arguments:args}=this.command();
+    await mkdir(dirname(this.file),{recursive:true});await writeFile(this.file,launchdPlist({label:this.label,executable,arguments:[...args,...extra]}));
     await this.run('launchctl',['bootout',`gui/${this.uid}/${this.label}`]);
     const r=await this.run('launchctl',['bootstrap',`gui/${this.uid}`,this.file]);if(r.code!==0)throw failed('launchctl bootstrap',r);
     return this.probe();

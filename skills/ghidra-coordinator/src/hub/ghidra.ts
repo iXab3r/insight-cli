@@ -10,6 +10,7 @@ import {promisify} from 'node:util';
 import {moduleJars,nativeJvmDirectories} from '../native-inputs.js';
 import {javaClasspathArguments} from '../tool-runtime/java-arguments.js';
 import {hubPaths} from '../core/layout.js';
+import {jvmEnvironment} from '../native/jvm.js';
 import {hubError} from './settings.js';
 
 const run=promisify(execFile);
@@ -38,6 +39,8 @@ export interface GhidraChildOptions {
   dataRoot:string;host:string;port:number;log:(message:string)=>void;
   /** Repositories that start frozen (read-only for every client). */
   frozen?:()=>string[];
+  /** Test seam: module jars and the compiled wrapper classes of a runtime (default: Ghidra's jars, javac). */
+  prepare?:(runtime:HubRuntime)=>Promise<{jars:string[];classes:string}>;
 }
 /** What Ghidra Server holds for one item (InsightHubServer `inspect`). */
 export interface GhidraItem {
@@ -58,6 +61,8 @@ export class GhidraChild {
   private tail:string[]=[];
   private calls=new Map<number,{resolve:(v:Record<string,unknown>)=>void;reject:(e:Error)=>void}>();
   private nextCall=1;
+  /** Bumped by stop(): a start still compiling the wrapper sees it and never spawns a late JVM. */
+  private generation=0;
   constructor(private readonly o:GhidraChildOptions){}
   get running(){return this.ready&&!!this.child;}
   get pid(){return this.child?.pid;}
@@ -68,17 +73,20 @@ export class GhidraChild {
     this.touch();
     if(this.running)return Promise.resolve();
     if(!this.runtime)return Promise.reject(hubError('hub.runtime_mismatch','The hub has no Ghidra runtime; start it from a CLI with an installed Ghidra runtime.'));
-    return this.starting??=this.start(this.runtime).finally(()=>{this.starting=undefined;});
+    return this.starting??=this.start(this.runtime,this.generation).finally(()=>{this.starting=undefined;});
   }
 
-  private async start(runtime:HubRuntime){
+  private async start(runtime:HubRuntime,generation:number){
     this.stopping=false;this.ready=false;this.tail=[];
-    const jars=await moduleJars(runtime.ghidraHome),classes=await compileWrapper(this.o.dataRoot,runtime,jars);
+    const {jars,classes}=await (this.o.prepare??(async(r:HubRuntime)=>{const jars=await moduleJars(r.ghidraHome);return {jars,classes:await compileWrapper(this.o.dataRoot,r,jars)};}))(runtime);
     const home=join(hubRuntimeRoot(this.o.dataRoot),'jvm');await rm(home,{recursive:true,force:true});await mkdir(home,{recursive:true});
     const repositories=hubPaths(this.o.dataRoot).ghidra;await mkdir(repositories,{recursive:true});
     const args=['-Djava.awt.headless=true','-Dghidra.home='+runtime.ghidraHome,...nativeJvmDirectories(home),'-cp',classes+delimiter+jars.join(delimiter),
       'ghidra.server.InsightHubServer',repositories,String(this.o.port),this.o.host,...this.o.frozen?.()??[]];
-    const child=spawn(runtime.java,await javaClasspathArguments(home,'ghidra',runtime.java,args),{cwd:home,stdio:['pipe','pipe','pipe'],windowsHide:true});
+    const argv=await javaClasspathArguments(home,'ghidra',runtime.java,args);
+    if(generation!==this.generation)throw hubError('hub.unavailable','Ghidra Server start was cancelled: the hub stopped it.');
+    // Only what the JVM needs (private home and temp directories, platform essentials), never the hub's own environment.
+    const child=spawn(runtime.java,argv,{cwd:home,stdio:['pipe','pipe','pipe'],windowsHide:true,env:jvmEnvironment(home)});
     this.child=child;this.startedAt=Date.now();
     child.stdin!.on('error',()=>{});
     const ready=new Promise<void>((resolve,reject)=>{
@@ -123,6 +131,9 @@ export class GhidraChild {
   async inspect(repository:string):Promise<GhidraItem[]>{return (await this.call('inspect',{repository})).items as GhidraItem[];}
 
   async stop(){
+    this.generation++;
+    // A start that has not spawned its JVM yet (wrapper compile) is cancelled; wait for it to give up.
+    const pending=this.starting;if(pending&&!this.child)await pending.catch(()=>{});
     const child=this.child;if(!child)return;
     this.stopping=true;
     const exited=new Promise(resolve=>child.once('exit',resolve));

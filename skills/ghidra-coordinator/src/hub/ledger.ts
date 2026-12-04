@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {hubPaths} from '../core/layout.js';
 import type {HubExtension,HubExtensionContext} from './extensions.js';
 import {hubError} from './settings.js';
-import {LedgerStore,ledgerDigest,ledgerSchema,readRows,rowCounts,writeRows,type LedgerRows} from './ledger-store.js';
+import {LedgerStore,ledgerDigest,ledgerSchema,ledgerTables,readRows,rowCounts,writeRows,type LedgerRows} from './ledger-store.js';
 import {type Attachment,type TaskKind,array,discoverLimits,discoverScope,fail,identifier,integer,object,passport,rva,sha,string} from '../work/model.js';
 
 type Body=Record<string,unknown>;
@@ -121,6 +121,13 @@ export function createLedgerExtension({db,dataRoot}:HubExtensionContext,clock:()
     },
     async exportProject(projectId,directory){
       await writeFile(bundleFile(directory),JSON.stringify({schema:1,kind:'insight-ledger',tables:readRows(db,projectId)}),{flag:'wx'});
+    },
+    /** Attachments are hub blobs named by sha256 inside ledger rows; every 64-hex value in row data is kept (over-keeping is safe). */
+    referencedBlobs(){
+      const found=new Set<string>();
+      for(const [table,columns] of Object.entries(ledgerTables))if((columns as readonly string[]).includes('data'))
+        for(const row of db.prepare(`SELECT data FROM ledger_${table}`).all())for(const m of String(row.data).matchAll(/(?<![a-f0-9])[a-f0-9]{64}(?![a-f0-9])/g))found.add(m[0]);
+      return found;
     },
     async importProject(projectId,directory){
       let text:string;
