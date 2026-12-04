@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdir,readdir,readFile,stat,writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
+import {dirname,join} from 'node:path';
 import {createCliFixture} from '@eyeauras/cli-factory/testing';
 import {createInsightCli} from '../src/cli.js';
-import {unavailableLeaves} from '../src/unavailable.js';
 import {FakeHub,fakeFile} from './hub-fakes.js';
 import {FeatureNative,scriptArgs,scriptClass} from './wave2-fakes.js';
+import {parseHelperReply} from '../src/native/jvm.js';
+import {loaderRequest} from '../src/native/ghidra.js';
+import {debuggerEnvironment} from '../src/native/worker.js';
 
 type App=Parameters<Awaited<ReturnType<typeof createCliFixture>>['json']>[0];
 async function world(t:Parameters<typeof createCliFixture>[0]) {
@@ -118,7 +120,7 @@ test('research routes facade-owned queries and inline-script leaves through fixe
   assert.equal(ran.value.script_name,'installation:Features/Base/HelloScript.java');assert.equal(ran.value.script_path,undefined);
   assert.equal((await w.failure(['ghidra','scripts','run',...a.selected,'--script-name','../../evil.java'])).code,'coordinator.invalid');
   w.native.extensionRoots=[join(w.f.root,'module')];
-  await w.json(['ghidra','analysis','configure-analyzer',...a.selected,'--name','Stack','--enabled','true']).catch(()=>undefined);
+  await w.json(['ghidra','analysis','configure-analyzer',...a.selected,'--name','Stack','--enabled','true']);
   assert.ok(w.native.requests.some(r=>r.path==='/run_script_inline'&&scriptClass(r.parameters)==='InsightAnalyzerOptions'),'managed analyzer options are registered first');
   const archive=join(w.f.root,'types.gdt');await writeFile(archive,'gdt');
   const imported=await w.json(['ghidra','types','archive-import',...a.selected,'--input',archive,'--types','["/T"]']);
@@ -178,8 +180,41 @@ test('version tracking correlates two working copies and keeps its native sessio
   assert.deepEqual(await readdir(parent),[created.tracking],'nothing is left from the refused create');
 });
 
-test('archive and sync-policy are gone; only the debugger remains not available',async t=>{
+test('archive and sync-policy are gone',async t=>{
   const w=await world(t);
-  assert.ok(unavailableLeaves.every(path=>path.startsWith('debugger ')));
   for(const args of [['ghidra','archive','ingest-program'],['ghidra','sync-policy','get']]){const r=await w.f.run(w.app,[...args,'--session','s_1','--target','t_1']);assert.notEqual(r.exitCode,0);assert.match(r.stderr,/unknown (command|option)/i);}
+});
+
+test('the debugger runs in the GUI worker and launches the hub binary staged inside the working copy',async t=>{
+  const w=await world(t),a=await w.open('a.exe'),original=await readFile(join(w.f.root,'a.exe'));
+  let connected=false;
+  w.native.replies.set('/debugger/status',()=>connected?{debugger_active:true,trace_active:true,open_traces:1,target_connected:true,module_count:1,execution_state:'STOPPED',snap:'1'}:{debugger_active:true,trace_active:false,open_traces:0});
+  w.native.replies.set('/debugger/launch',p=>{connected=true;return {status:'launched',offer_title:'dbgeng',trace_name:'image.exe',executable_path:p.executable_path,program:p.program};});
+  w.native.replies.set('/debugger/registers',()=>({rax:'0x1',rip:'0x401000'}));
+  assert.equal((await w.failure(['ghidra','debugger','resume',...a.selected])).code,'coordinator.disconnected');
+  const launched=await w.json(['ghidra','debugger','launch',...a.selected,'--offer','dbgeng']);
+  assert.equal(launched.state,'applied');assert.equal(launched.value.trace_name,'image.exe');assert.equal(launched.value.executable_path,undefined);
+  const launch=w.native.requests.find(r=>r.path==='/debugger/launch')!;
+  assert.equal(launch.mode,'gui');assert.equal(launch.parameters.offer,'dbgeng');assert.equal(launch.parameters.program,'/'+a.target+'.bin');
+  const executable=String(launch.parameters.executable_path);
+  assert.ok(executable.includes(join('contexts',a.session,a.target,'debugger-run')),executable);
+  assert.deepEqual(await readFile(executable),original);
+  assert.deepEqual(w.native.traces.at(-1),{operation:'bind_new',name:'image.exe',target:a.target,context:a.session+'/'+a.target,owned_root:dirname(dirname(dirname(executable)))});
+  assert.equal((await w.failure(['ghidra','debugger','launch',...a.selected])).code,'coordinator.busy');
+  assert.deepEqual((await w.json(['ghidra','debugger','registers',...a.selected])).value,{rax:'0x1',rip:'0x401000'});
+  w.native.replies.set('/debugger/registers',()=>({rax:'one'}));
+  assert.equal((await w.failure(['ghidra','debugger','registers',...a.selected])).code,'coordinator.partial');
+  assert.equal((await w.failure(['ghidra','debugger','write-memory',...a.selected,'--address','0x401000','--expect-hex','00','--bytes-hex','0000'])).code,'coordinator.invalid');
+  assert.equal((await w.failure(['ghidra','debugger','step',...a.selected,'--kind','sideways'])).code,'coordinator.invalid');
+});
+
+test('native wave 2 arguments: helper replies, loader requests and GUI debugger environment',async()=>{
+  assert.deepEqual(parseHelperReply('InsightSdkFiles','log line\n{"value":{"items":[1]}}\n',''),{items:[1]});
+  assert.throws(()=>parseHelperReply('InsightSdkFiles','{"error":"native_sdk_file_failed"}','INFO noise\njava.lang.IllegalArgumentException: Unknown loader/exporter option\n\tat X'),
+    (e:{code?:string;message:string})=>e.code==='native.invalid'&&/Unknown loader\/exporter option/.test(e.message));
+  assert.throws(()=>parseHelperReply('InsightVersionTracking','','INFO only'),(e:{code?:string})=>e.code==='native.failed');
+  assert.deepEqual(loaderRequest(undefined),{});
+  assert.deepEqual(loaderRequest({language:'x86:LE:32:default',imageBase:'400000',loaderOptions:{a:true}}),{language:'x86:LE:32:default',imageBase:'400000',loaderOptions:{a:true}});
+  const runtime={java:'/jdk/bin/java',ghidraHome:'/ghidra',classpath:'/c',jvm:[],user:'u',temp:'/t'};
+  assert.deepEqual(await debuggerEnvironment(runtime,'/t/w'),{},'without the pinned agent wheels a GUI worker gets no debugger Python');
 });

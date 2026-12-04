@@ -19,6 +19,7 @@ export class FeatureNative implements NativeGhidra {
   readonly helpers:{main:string;request:Record<string,unknown>}[]=[];
   readonly exported:{repository:string;programPath:string;version:number;output:string}[]=[];
   readonly loaders:unknown[]=[];
+  readonly traces:Record<string,unknown>[]=[];
   readonly replies=new Map<string,Reply>();
   extensionRoots:string[]=[];
   helperReply:(main:string,request:Record<string,unknown>)=>unknown=(_main,request)=>request.output?{state:'exported'}:{items:[]};
@@ -46,6 +47,8 @@ export class FeatureNative implements NativeGhidra {
     if(name==='InsightPlugins')return {success:true,console_output:'INSIGHT_PLUGINS:'+JSON.stringify({items:[],request:scriptArgs(p)})};
     if(name==='InsightAnalyzerOptions')return {success:true,console_output:'INSIGHT_ANALYZER_OPTIONS_READY'};
     if(name==='InsightCopyType'||name==='InsightApplyDocumentation')return {success:true,console_output:name};
+    if(name==='InsightStartDebugger')return {success:true,console_output:'INSIGHT_DEBUGGER_READY'};
+    if(name==='InsightTraceState'){const request=scriptArgs(p);this.traces.push(request);return {success:true,console_output:'INSIGHT_TRACE_STATE '+JSON.stringify({items:[],...request})};}
     return {success:true,console_output:'INSIGHT_QUERY:'+JSON.stringify({value:{helper:name,...scriptArgs(p)}})};
   }
   async startWorker(r:RepositoryRef,copy:WorkingCopy,mode:'headless'|'gui'):Promise<NativeWorker>{

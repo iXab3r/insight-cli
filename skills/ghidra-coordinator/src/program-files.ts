@@ -54,7 +54,7 @@ export class ProgramFiles {
   async write(s:Scope,operation:'export'|'archive-export'|'fid-build'|'bsim-build',parameters:Record<string,unknown>,directory:string){
     return this.output(directory,()=>this.snapshot(s,async gzf=>{
       const main=operation.endsWith('-build')?'InsightFunctionDatabases':'InsightSdkFiles';
-      const name=operation==='archive-export'?'types.gdt':operation==='fid-build'?'database.fidb':operation==='bsim-build'?'database':'program.out';
+      const name=operation==='archive-export'?'types.gdt':operation==='fid-build'?'database.fidb':operation==='bsim-build'?'database.mv.db':'program.out';
       const value=await this.helper(main,{...parameters,operation,snapshot:gzf,output:join(directory,name)});
       if(value.state!=='exported')fail('partial','The native helper did not report a completed export.');
       return {...s,state:'exported',outputDirectory:directory,files:await files(directory),value};

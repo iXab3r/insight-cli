@@ -140,7 +140,7 @@ test('hub unavailable: running workers keep reading; anything that needs the hub
   assert.deepEqual(await restarted.merge(s),{...s,state:'published',version:2});
 });
 
-test('CLI wires open, targets, status, research routing, merge and not-available leaves to the core',async t=>{
+test('CLI wires open, targets, status, research routing and merge to the core',async t=>{
   const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update','Destructive']}]});
   const hub=new FakeHub(),native=new FakeNative();
   const app=f.createApplication(runtime=>createInsightCli({runtime,hub:async()=>hub,native:async()=>({native,runtimeFingerprint:'fp-1'})}));
@@ -156,8 +156,6 @@ test('CLI wires open, targets, status, research routing, merge and not-available
   assert.equal((await f.json(app,['ghidra','merge',...selected]) as {state:string}).state,'unchanged');
   const sessions=await f.json(app,['sessions','list']) as {items:{session:string;targets:string[]}[]};
   assert.deepEqual(sessions.items,[{session:opened.session,targets:[opened.target]}]);
-  const unavailable=await f.run(app,['ghidra','debugger','status',...selected,'--json']);
-  assert.notEqual(unavailable.exitCode,0);assert.equal(JSON.parse(unavailable.stderr).error.code,'coordinator.notAvailable');
   const missing=await f.run(app,['ghidra','strings','search','--session','s_none','--target',opened.target,'--contains','x','--json']);
   assert.equal(JSON.parse(missing.stderr).error.code,'coordinator.notFound');
   hub.available=false;

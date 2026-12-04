@@ -18,6 +18,8 @@ export interface NativeRuntime {
   heap?:string;
   /** Managed extension module roots (script inventory). */
   extensionRoots?:string[];
+  /** Pure Python wheels of Ghidra's trace RMI agents, extracted for GUI workers (debugger). */
+  debuggerWheels?:string[];
 }
 
 export type NativeCode='busy'|'not_found'|'modified'|'invalid'|'unavailable'|'failed'|'remote'|'timeout';
@@ -59,7 +61,7 @@ export class Tail {
 }
 
 /** Runs a JVM to completion; returns its output tails. */
-async function runJvm(r:NativeRuntime,temp:string,main:string,args:string[],stdin:string|undefined,timeoutMs:number,signal?:AbortSignal){
+export async function runJvm(r:NativeRuntime,temp:string,main:string,args:string[],stdin:string|undefined,timeoutMs:number,signal?:AbortSignal){
   const child=spawn(r.java,await javaClasspathArguments(temp,'ghidra',r.java,jvmArguments(r,temp,main,{args})),{cwd:temp,windowsHide:true,stdio:['pipe','pipe','pipe'],env:jvmEnvironment(temp)});
   // A helper's single answer line can be large (exporter options, inventories).
   const stdout=new Tail(16*1024*1024),stderr=new Tail();child.stdout.on('data',c=>stdout.push(c));child.stderr.on('data',c=>stderr.push(c));

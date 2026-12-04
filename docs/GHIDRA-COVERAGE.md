@@ -8,10 +8,10 @@ from behavioral acceptance, and no generic raw-MCP passthrough satisfies this le
 
 Rows marked `removed` were served by the per-profile owned Ghidra Server and its projects, which the
 hub replaces ([hub design](HUB.md), #161), or by the external archive service, whose stored tokens the
-hub model does not keep. GUI, program export, formats, libraries, version tracking, plugins and
-`changes compare` run on the working copies again; `changes compare` without `--other-target` compares
-the working copy with the version it is based on. The `debugger` commands keep their names and report
-`not_available` until they return.
+hub model does not keep. GUI, debugger, program export, formats, libraries, version tracking, plugins
+and `changes compare` run on the working copies; `changes compare` without `--other-target` compares
+the working copy with the version it is based on. GUI and debugger commands switch the context's
+worker to GUI mode; the debugger launches the target's original binary from the hub blob cache.
 
 The command tree also has surfaces beyond the 210 pinned operations: bounded native replacements
 for the upstream `/find_dead_code` and `/detect_crypto_constants` stubs, VT/FID/BSim, DB differences,

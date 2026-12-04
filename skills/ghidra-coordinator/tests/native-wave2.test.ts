@@ -8,6 +8,7 @@ import {JvmNativeGhidra,nativeRuntime} from '../src/native/index.js';
 import {Coordinator} from '../src/core/coordinator.js';
 import {Research} from '../src/research.js';
 import {ProgramFiles} from '../src/program-files.js';
+import {Debugger} from '../src/debugger.js';
 import {FakeHub} from './hub-fakes.js';
 import {compileTestServer,startTestServer,tinyPe,type TestServer} from './native-wc-fixture.js';
 
@@ -64,6 +65,12 @@ test('loader inputs, export, helpers and changes compare work on a native workin
     const info=await core.request(s,'GET','/mcp/instance_info',{}) as Record<string,unknown>;
     assert.ok(info&&typeof info==='object',JSON.stringify(info));
     assert.equal((await research.function(s,'10001010')).name,'alpha');
+    // Ghidra's Debugger tool starts in the same GUI worker with its Python agents prepared.
+    const debug=new Debugger(core);
+    const status=await debug.read(s,'status',{}) as {value:Record<string,unknown>};
+    assert.equal(status.value.debugger_active,true);
+    const offers=await debug.read(s,'launch_offers',{limit:100,offset:0}) as {value:{items:{title:string}[]}};
+    assert.ok(offers.value.items.length>0,JSON.stringify(offers.value));
     // Opening the program in a GUI tool writes tool/program state into the copy, so it is released with force.
     await core.close(s,{release:true,force:true});return;
   }

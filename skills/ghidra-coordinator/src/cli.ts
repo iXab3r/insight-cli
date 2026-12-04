@@ -47,7 +47,7 @@ import {connectHub,hubCommands} from './hub/index.js';
 import {createNativeGhidra} from './native/index.js';
 import type {HubClient} from './hub/contract.js';
 import type {NativeGhidra} from './native/contract.js';
-import {unavailableCommands} from './unavailable.js';
+import {Debugger,debuggerCommands} from './debugger.js';
 import {ProgramFiles,programFileCommands} from './program-files.js';
 import {UserInterface,uiCommands} from './ui.js';
 import {VersionTracking,trackingCommands} from './version-tracking.js';
@@ -83,6 +83,7 @@ class Owner {
   files(c:CommandContext){return new ProgramFiles(this.core(c));}
   ui(c:CommandContext){return new UserInterface(this.core(c));}
   tracking(c:CommandContext){return new VersionTracking(this.core(c));}
+  debugger(c:CommandContext){return new Debugger(this.core(c),c.profile.values);}
   /** Local target and artifact store of the non-Ghidra tools and the Work ledger. */
   workspace(c:CommandContext){const profile=this.profile(c);return profile.workspace??=new Workspace(join(analysisDirectory(c),'workspace'),c.profile.name);}
   async runtime<T>(c:CommandContext,action:()=>Promise<T>,quiescent=true):Promise<T>{
@@ -309,7 +310,7 @@ export function createDefinition(options: Options = {}): CliDefinition {
   const research=(c:CommandContext)=>owner.research(c),workspace=(c:CommandContext)=>owner.workspace(c);
   const ghidra=extendQueries(extendQueries(extendQueries([...coreCommands(owner,options),...researchCommands(owner)],queryCommands(research)),mutationCommands(research)),
     [...codeReferenceCommands(research),...stringAnchorCommands(research),...contextDiagnosticCommands(research),...sdkCommands(research),...crossCommands(research),
-      ...extensionCommands(c=>new Extensions(join(analysisDirectory(c),'workspace'))),...programFileCommands(c=>owner.files(c)),...uiCommands(c=>owner.ui(c)),...trackingCommands(c=>owner.tracking(c)),...utilityCommands(),...runtimeCommands((c,action,quiescent)=>owner.runtime(c,action,quiescent))]);
+      ...extensionCommands(c=>new Extensions(join(analysisDirectory(c),'workspace'))),...programFileCommands(c=>owner.files(c)),...uiCommands(c=>owner.ui(c)),...trackingCommands(c=>owner.tracking(c)),...debuggerCommands(c=>owner.debugger(c)),...utilityCommands(),...runtimeCommands((c,action,quiescent)=>owner.runtime(c,action,quiescent))]);
   const definition:CliDefinition={
     name:'insight-cli',applicationId:'insight-cli',version:packageVersion,description:'Reverse-engineering toolbox with shared Ghidra analysis through a hub',
     resources:[owner],permissions:{categories:[{name:'Destructive',description:'Explicit deletion or replacement of retained research data',enabledByDefault:false}]},...(options.runtime?{runtime:options.runtime}:{}),
@@ -354,7 +355,7 @@ export function createDefinition(options: Options = {}): CliDefinition {
         },{permission:Permission.ReadOnly}),
       ]),
       hubCommands(),
-      command('ghidra','Shared Ghidra analysis: one working copy per session and target',extendQueries(ghidra,unavailableCommands(ghidra))),
+      command('ghidra','Shared Ghidra analysis: one working copy per session and target',ghidra),
     ],
   };
   const audit=new ActivityAudit();
