@@ -46,8 +46,15 @@ version, data root and PID.
 1. Connect to the configured address. If it answers, use it.
 2. If an autostart registration exists, ask the OS to start it; otherwise start `hub run`
    detached. Wait until `/status` answers.
-3. A hub started on demand exits after 30 minutes without requests and without a running Ghidra
-   Server. A hub started by autostart keeps running.
+3. Idle exit: after 30 minutes without requests and without a running Ghidra Server the hub
+   checks the OS for an autostart registration of this installation. Registered: it keeps
+   running. Not registered: it exits.
+
+The decision is made at the moment of exit from the OS registration, not from a launch flag or a
+mode stored in the process. So `hub service install` while an on-demand hub works keeps that hub
+alive without a restart or handover, and `hub service uninstall` (or someone else removing the
+registration) lets a running hub exit after its next idle period. There is nothing to keep in
+sync.
 
 **Ghidra Server only while used.** The hub process itself is light (Node, tens of MB, no CPU when
 idle). Ghidra Server is not: an idle Ghidra Server 12.1.2 JVM measured 170–200 MB working set
