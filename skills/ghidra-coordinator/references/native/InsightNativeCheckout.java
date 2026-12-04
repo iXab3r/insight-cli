@@ -317,8 +317,8 @@ public final class InsightNativeCheckout {
             require(bound!=null&&bound.getName().equals(repository.getName())&&bound.getServerInfo().equals(repository.getServerInfo()),"Saved native repository binding changed");
             // A saved project's connection can be inactive under load; it reconnects once to its own, verified repository.
             if(!bound.isConnected())try{bound.connect();}catch(Exception reconnect){reconnect.printStackTrace(System.err);}
-            if(!bound.isConnected())poisoned=true;
-            require(bound.isConnected(),"Saved native repository is not connected");
+            // One observation decides both: Ghidra's event thread can disconnect the adapter between two checks.
+            if(!bound.isConnected()){poisoned=true;throw new IllegalStateException("Saved native repository is not connected");}
             DomainFile file=project.getProjectData().getFile(path);require(file!=null,"Native file missing");
             if(operation.equals("create")&&!file.isCheckedOut()){
                 String projectPath=ghidra.framework.store.ItemCheckoutStatus.getProjectPath(locator.toString(),false);
