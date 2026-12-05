@@ -54,10 +54,8 @@ class InsightSdkFiles {
             return Map.of("supported",rows,"all_loader_names",LoaderService.getAllLoaderNames());
         }
     }
-    static void phase(TaskMonitor monitor,String phase)throws Exception{if(monitor instanceof InsightImportProgress progress)progress.phase(phase);}
     static Object importProgram(JsonObject p) throws Exception {return importProgram(p,TaskMonitor.DUMMY);}
     static Object importProgram(JsonObject p,TaskMonitor monitor) throws Exception {
-        phase(monitor,"import");
         String selected=text(p,"loader");Object consumer=new Object();Loader loader=null;
         if(selected.isEmpty()){
             Language language=text(p,"language").isEmpty()?null:DefaultLanguageService.getLanguageService().getLanguage(new LanguageID(text(p,"language")));
@@ -91,7 +89,7 @@ class InsightSdkFiles {
     }
     static Object saveImport(Program program,JsonObject p,String loader,TaskMonitor monitor)throws Exception{
         boolean analyze=p.has("auto_analyze")&&p.get("auto_analyze").getAsBoolean();
-        if(analyze){phase(monitor,"analysis");ghidra.app.script.GhidraScriptUtil.acquireBundleHostReference();int tx=program.startTransaction("Initial analysis");boolean success=false;
+        if(analyze){ghidra.app.script.GhidraScriptUtil.acquireBundleHostReference();int tx=program.startTransaction("Initial analysis");boolean success=false;
             try{AutoAnalysisManager analysis=AutoAnalysisManager.getAnalysisManager(program);analysis.initializeOptions();analysis.reAnalyzeAll(null);analysis.startAnalysis(monitor);monitor.checkCancelled();success=true;}
             finally{program.endTransaction(tx,success);ghidra.app.script.GhidraScriptUtil.releaseBundleHostReference();}}
         if(p.has("image_base")){int tx=program.startTransaction("Initial image base");boolean success=false;
@@ -101,7 +99,7 @@ class InsightSdkFiles {
             int tx=program.startTransaction("Native publication protocol");
             try{program.getOptions("Insight").setString("Publication Engine","native-checkout-v1");}finally{program.endTransaction(tx,true);}
         }
-        phase(monitor,"save");program.saveToPackedFile(Path.of(text(p,"output")).toFile(),monitor);monitor.checkCancelled();
+        program.saveToPackedFile(Path.of(text(p,"output")).toFile(),monitor);monitor.checkCancelled();
         return Map.of("state","imported","loader",loader,"language",program.getLanguageID().toString(),"base_address",program.getImageBase().toString(),
             "compiler",program.getCompilerSpec().getCompilerSpecID().toString(),"sha256",program.getExecutableSHA256(),"auto_analyzed",analyze);
     }

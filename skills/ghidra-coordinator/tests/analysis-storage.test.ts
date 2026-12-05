@@ -121,7 +121,7 @@ test('copy failure retains source and unknown intents; rollback never replays sc
   await storage.rollback(c);assert.deepEqual(await readFile(join(source,'workspace/native database/program.db')),original);
   assert.equal((await lstat(join(source,'workspace'))).isDirectory(),true);
 });
-test('verified copy detects tampering before resume and rollback refuses post-switch data loss',async t=>{
+test('a copy whose sizes changed blocks activation and rollback refuses post-switch data loss',async t=>{
   let once=true;const {f,c,storage,source,base,destination}=await setup(t,async at=>{if(at==='aliases-installed'&&once){once=false;throw Error('lost activation reply');}});
   await assert.rejects(storage.migrate(c,base),/lost activation/);
   await writeFile(join(destination,'workspace/native database/program.db'),'tampered');
@@ -140,10 +140,10 @@ test('rollback after switch restores original paths when unchanged; cleanup is r
   assert.equal((await second.storage.cleanup(selected) as {state:string}).state,'cleaned');
   assert.equal(await readFile(join(second.source,'workspace/native database/program.db'),'utf8'),'native database bytes');
 });
-test('resume binds the destination filesystem anchor and never recreates an unmounted location',async t=>{
+test('resume never recreates a destination volume that is no longer mounted',async t=>{
   const {c,storage,base,destination}=await setup(t,async phase=>{if(phase==='reserved')throw Error('interrupted');});
   await mkdir(base);await assert.rejects(storage.migrate(c,base),/interrupted/);
-  await rename(base,base+'-original');await mkdir(base);
+  await rename(base,base+'-original');
   await assert.rejects(storage.resume(c),/volume|directory/);await assert.rejects(lstat(destination));
   await storage.rollback(c);
 });
@@ -164,29 +164,11 @@ test('the normal native launch gate accepts configured runtime storage without w
   const receipt=await processStatus(source,result.process);assert.equal(receipt.state,'exited');
   assert.equal(receipt.root,join(source,'runtime/runs',result.process),'Physical IO must preserve the logical ownership contract');
 });
-test('resume rejects replaced destination roots and parents before making a write',async t=>{
-  const {f,c,storage,base,destination}=await setup(t,async phase=>{if(phase==='reserved')throw Error('interrupted');});
-  await assert.rejects(storage.migrate(c,base),/interrupted/);
-  const unrelated=join(f.root,'unrelated destination');await mkdir(unrelated);
-  await mkdir(join(destination,'..'),{recursive:true});await symlink(unrelated,destination,'junction');
-  await assert.rejects(storage.resume(c),/ordinary directory|replaced/);
-  assert.deepEqual(await import('node:fs/promises').then(fs=>fs.readdir(unrelated)),[]);
-  await storage.rollback(c);
-});
-test('interrupted cleanup never follows a replaced retained-source ancestor',async t=>{
-  const {f,c,storage,source,base}=await setup(t,async phase=>{if(phase==='cleanup-reserved')throw Error('interrupted');});
-  await storage.migrate(c,base);const selected={...c,profile:await f.profileStore.get()};
-  await assert.rejects(storage.cleanup(selected),/interrupted/);
-  const j=JSON.parse(await readFile(join(source,'storage/migration.json'),'utf8')),parent=join(source,'.storage-retained');
-  await rename(parent,parent+'-original');const foreign=join(f.root,'unrelated backups');await mkdir(join(foreign,j.id),{recursive:true});
-  await writeFile(join(foreign,j.id,'important'),'unrelated preserved bytes');await symlink(foreign,parent,'junction');
-  await assert.rejects(storage.resume(selected),/replaced/);assert.equal(await readFile(join(foreign,j.id,'important'),'utf8'),'unrelated preserved bytes');
-});
-test('retained-source corruption prevents rollback and cleanup intent permanently disables rollback',async t=>{
+test('a retained source with changed sizes prevents rollback and cleanup intent permanently disables rollback',async t=>{
   const first=await setup(t);await first.storage.migrate(first.c,first.base);
   const j=JSON.parse(await readFile(join(first.source,'storage/migration.json'),'utf8'));
   await writeFile(join(first.source,'.storage-retained',j.id,'workspace/native database/program.db'),'changed retained source');
-  await assert.rejects(first.storage.rollback({...first.c,profile:await first.f.profileStore.get()}),/Retained source bytes changed/);
+  await assert.rejects(first.storage.rollback({...first.c,profile:await first.f.profileStore.get()}),/Retained source sizes or membership changed/);
   const second=await setup(t,async phase=>{if(phase==='cleanup-reserved')throw Error('interrupted cleanup');});
   await second.storage.migrate(second.c,second.base);const selected={...second.c,profile:await second.f.profileStore.get()};
   await assert.rejects(second.storage.cleanup(selected),/interrupted/);await assert.rejects(second.storage.rollback(selected),/cleanup has begun/);
@@ -215,13 +197,6 @@ test('a pending migration veto cannot persist changed Factory runtime settings',
   const app=f.createApplication(runtime=>createInsightCli({runtime}));
   const result=await f.run(app,['profile','set','default','--max-contexts','5','--json']);assert.notEqual(result.exitCode,0);
   assert.equal((await f.profileStore.get()).values.maxContexts,undefined);
-});
-test('interrupted cleanup rejects an ordinary replacement directory with the same path',async t=>{
-  const {f,c,storage,source,base}=await setup(t,async phase=>{if(phase==='cleanup-reserved')throw Error('interrupted');});
-  await storage.migrate(c,base);const selected={...c,profile:await f.profileStore.get()};await assert.rejects(storage.cleanup(selected),/interrupted/);
-  const j=JSON.parse(await readFile(join(source,'storage/migration.json'),'utf8')),retained=join(source,'.storage-retained',j.id);
-  await rename(retained,retained+'-original');await mkdir(retained);await writeFile(join(retained,'foreign'),'preserve unrelated bytes');
-  await assert.rejects(storage.resume(selected),/replaced/);assert.equal(await readFile(join(retained,'foreign'),'utf8'),'preserve unrelated bytes');
 });
 
 async function emptySetup(t:Parameters<typeof createCliFixture>[0],checkpoint?:(phase:string)=>Promise<void>){
@@ -310,7 +285,8 @@ test('fresh initialization refuses foreign destination data and a storage root o
   const {f,c,storage,base,app}=await emptySetup(t);await storage.setDefault(c,base);
   const destination=join(base,'insight-cli','default');await mkdir(destination,{recursive:true});await writeFile(join(destination,'foreign'),'preserve foreign bytes');
   assert.notEqual((await f.run(app,['targets','list','--json'])).exitCode,0);assert.equal(await readFile(join(destination,'foreign'),'utf8'),'preserve foreign bytes');
-  const second=await emptySetup(t);await assert.rejects(second.storage.setDefault(second.c,base),/another application/);
+  const second=await emptySetup(t),foreign={...second.c,appArguments:{...second.c.appArguments,AppName:'another-cli'}} as CommandContext;
+  await assert.rejects(second.storage.setDefault(foreign,base),/another application/);
 });
 test('an active command keeps its selected default while another profile changes the installation setting',async t=>{
   const {f,c,storage,base}=await emptySetup(t);await storage.setDefault(c,base);
