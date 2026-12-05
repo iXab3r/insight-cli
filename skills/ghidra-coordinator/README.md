@@ -21,7 +21,11 @@ insight-cli permissions grant Update
 insight-cli ghidra install
 ```
 
-The last command downloads and verifies compatible Ghidra and JDK runtimes. No source
+If `insight-cli` is then "command not found", npm's global folder is not on your `PATH`:
+add `$(npm config get prefix)/bin` to `PATH` (Windows: the folder `npm config get prefix` prints),
+or point npm at a folder that is, e.g. `npm config set prefix ~/.local`, and install again.
+
+The last command downloads compatible Ghidra and JDK runtimes. No source
 checkout or separate Java installation is needed. `insight-cli ghidra install --help` covers
 existing installations and offline setup.
 
