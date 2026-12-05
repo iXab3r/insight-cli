@@ -1,5 +1,5 @@
 import {type ChildProcess} from 'node:child_process';
-import {mkdir,writeFile} from 'node:fs/promises';
+import {writeFile} from 'node:fs/promises';
 import {join,isAbsolute} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
@@ -77,7 +77,7 @@ export async function runTool(c:RunContext,spec:RunSpec):Promise<RunResult>{
   if((record as ToolProcess&{launchError?:string}).launchError)outcome='launch_failed';
   let exitCode=child.exitCode;
   if(spec.nativeDeadline&&process.platform==='win32'&&!outcome){
-   try{const job=await windowsJobResult(root,id);exitCode=job.childExitCode;Object.assign(record,{windowsJob:job});if(job.phase!=='completed')outcome=job.phase;}catch{outcome='job_result_unverified';}
+   try{const job=await windowsJobResult(root);exitCode=job.childExitCode;Object.assign(record,{windowsJob:job});if(job.phase!=='completed')outcome=job.phase;}catch{outcome='job_result_unverified';}
   }
   if(!outcome&&spec.nativeDeadline&&child.signalCode==='SIGALRM')outcome='timeout';
   if(!outcome&&(exitCode===null||!(spec.acceptedCodes??[0]).includes(exitCode)))outcome='exit_code';

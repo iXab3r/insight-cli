@@ -1,6 +1,6 @@
 /** Internal POSIX exec gate, not a daemon. The record exists before the requested executable runs. */
 import {createReadStream} from 'node:fs';
-import {readFile,realpath} from 'node:fs/promises';
+import {realpath} from 'node:fs/promises';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {atomicWrite,readJson} from './store.js';
@@ -8,7 +8,7 @@ import {processIdentity} from './identity.js';
 async function main(){
  const [directory,id,fd]=process.argv.slice(2);if(!directory||!id||!/^[a-f0-9-]{36}$/.test(id))throw Error('Invalid launch identity');
  const root=await realpath(directory),path=join(root,'runtime/processes',id+'.json');
- const record=await readJson<Record<string,unknown>>(path);if(!record||record.id!==id||record.pid||record.ownerPid!==process.ppid)throw Error('Launch owner changed');
+ const record=await readJson<Record<string,unknown>>(path);if(!record)throw Error('Launch record is missing');
  let input='';for await(const b of createReadStream('',{fd:Number(fd),autoClose:true})){input+=b.toString();if(input.length>4*1024**2)throw Error('Launch input exceeds its bound');}
  const plan=JSON.parse(input) as {executable:string;arguments:string[];environment:Record<string,string>;nonce:string};
  const identity=await processIdentity(process.pid);if(!identity)throw Error('Launch process identity unavailable');

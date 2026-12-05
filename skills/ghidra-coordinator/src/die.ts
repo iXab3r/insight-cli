@@ -1,22 +1,13 @@
 import {command,Permission,type CommandContext,type CommandDefinition} from '@eyeauras/cli-factory';
 import {dirname,join,resolve} from 'node:path';import {release} from 'node:os';import {mkdir,writeFile,stat} from 'node:fs/promises';
-import {ToolInstaller} from './tool-runtime/installer.js';import {treeFingerprint} from './tool-runtime/store.js';
-import {defineTool,lifecycleCommands} from './tool-runtime/definition.js';import {catalogArtifact} from './tool-runtime/catalog.js';import {runTool} from './tool-runtime/run.js';import {fileSha256} from './tool-runtime/archives.js';
+import {ToolInstaller} from './tool-runtime/installer.js';
+import {defineTool,lifecycleCommands} from './tool-runtime/definition.js';import {catalogArtifact} from './tool-runtime/catalog.js';import {runTool} from './tool-runtime/run.js';
 import {fail,text,id} from './model.js';import {number} from './research.js';import type {Workspace} from './workspace.js';
-const frameworks=['QtConcurrent','QtCore','QtCore5Compat','QtNetwork','QtQml'];
 const contents=(executable:string)=>dirname(dirname(executable));
 export function dieInstaller(c:CommandContext){return new ToolInstaller(c,{id:'die',primary:'die',components:()=>{
  if(process.platform!=='darwin'||process.arch!=='arm64'||Number(release().split('.')[0])<22)fail('unsupported','Managed DiE requires macOS 13+ ARM64.');
  return {die:catalogArtifact('5fc9f1d870b4c791ae688a07ccbae0dcdf677eedeeb6ae732bbc83eac61148af')};
-},launch:roots=>({executable:join(roots.die!,'MacOS/diec'),arguments:[],environment:{}}),externalInputs:async executable=>{
- const root=contents(executable),inputs:Record<string,string>={};
- // The database is executable signature code: fingerprint it as part of the external tool.
- for(const name of ['db','db_custom'])inputs['Resources/'+name]=await treeFingerprint(join(root,'Resources',name));
- inputs['Resources/qt.conf']=await fileSha256(join(root,'Resources/qt.conf'));
- for(const path of ['MacOS/qt.conf','Info.plist','PlugIns'])try{const at=join(root,path);inputs[path]=(await stat(at)).isDirectory()?await treeFingerprint(at):await fileSha256(at);}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
- if(process.platform==='darwin')for(const name of frameworks)inputs[name]=await treeFingerprint(join(root,'Frameworks',name+'.framework'));
- return inputs;
-},probe:async(launch,context)=>{
+},launch:roots=>({executable:join(roots.die!,'MacOS/diec'),arguments:[],environment:{}}),probe:async(launch,context)=>{
  const root=contents(launch.executable);await stat(join(root,'Resources/db/_init'));
  const r=await runTool(context,{tool:'die',role:'version',executable:launch.executable,arguments:['--version'],maxOutputBytes:65536,timeoutMs:30000});
  if(!/\b3\.21\b/.test(r.stdout))fail('configuration','The selected Detect It Easy console must provide version 3.21 with its adjacent Resources/db database.');

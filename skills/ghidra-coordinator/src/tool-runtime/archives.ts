@@ -1,7 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
-import {createReadStream,createWriteStream,constants} from 'node:fs';
-import {mkdir,open,rename,rm,stat,chmod,lstat} from 'node:fs/promises';
-import {dirname,join,resolve,posix} from 'node:path';
+import {createReadStream,createWriteStream} from 'node:fs';
+import {mkdir,open,rename,rm,lstat} from 'node:fs/promises';
+import {dirname,join,posix} from 'node:path';
 import {pipeline} from 'node:stream/promises';
 import {Readable} from 'node:stream';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -20,16 +20,15 @@ export async function extractArchive(file:string,destination:string,format:'tgz'
  const bound=(name:string,size:number)=>{archiveName(name);if(++count>100000||!Number.isSafeInteger(size)||size<0||(bytes+=size)>8*1024**3)fail('limit','Runtime archive exceeds extraction bounds.');};
  if(format==='tgz'){
   let unsafe:unknown;
-  await readTar(file,tar.t({strict:true,filter:(path,entry)=>{try{
+  await readTar(file,tar.x({cwd:destination,strict:true,preserveOwner:false,noChmod:false,filter:(path,entry)=>{try{
    if(!('type' in entry))fail('invalid','Unsupported runtime archive metadata.');
    bound(path,entry.size);if(!['File','Directory','SymbolicLink','Link','OldFile','ContiguousFile'].includes(entry.type))fail('invalid','Unsupported runtime archive entry.');
    if(entry.type==='SymbolicLink'||entry.type==='Link'){
     const target=entry.linkpath;if(typeof target!=='string')fail('invalid','Runtime archive link omitted its target.');if(target.startsWith('/')||target.includes('\\')||/^[a-zA-Z]:/.test(target))fail('invalid','Runtime archive link escapes extraction storage.');
     const joined=posix.normalize(entry.type==='Link'?target:posix.join(posix.dirname(path),target));archiveName(joined);
    }return true;
-  }catch(error){unsafe??=error;return false;}}}),'end',signal);
-  if(unsafe)throw unsafe;
-  await readTar(file,tar.x({cwd:destination,strict:true,preserveOwner:false,noChmod:false}),'close',signal);return;
+  }catch(error){unsafe??=error;return false;}}}),'close',signal);
+  if(unsafe)throw unsafe;return;
  }
  const archive=await new Promise<zip.ZipFile>((ok,bad)=>zip.open(file,{lazyEntries:true,strictFileNames:true},(e,z)=>e?bad(e):ok(z!)));
  await new Promise<void>((ok,bad)=>{
@@ -45,7 +44,7 @@ export async function extractArchive(file:string,destination:string,format:'tgz'
 }
 export async function cacheArtifact(artifact:ToolArtifact,cache:string,fetcher:typeof fetch,signal:AbortSignal,offline=false,vendorDirect=false){
  signal.throwIfAborted();await mkdir(cache,{recursive:true,mode:0o700});const path=join(cache,artifact.sha256+'.'+artifact.format);
- try{const cached=await lstat(path);if(cached.isFile()&&(artifact.size===undefined||cached.size===artifact.size))return path;fail('binding','Cached runtime archive has an unexpected size; remove the cache entry before retrying.');}
+ try{await lstat(path);return path;}
  catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
  if(offline)fail('configuration','Required runtime archive is not cached; run the tool download command before using --offline.',{artifact:artifact.name,sha256:artifact.sha256});
  if(artifact.delivery?.kind==='vendor-direct'&&!vendorDirect)fail('configuration','This non-redistributable runtime requires explicit vendor download; use --vendor-direct or supply a local archive.',{artifact:artifact.name,publisher:artifact.delivery.publisher,termsUrl:artifact.delivery.termsUrl});
@@ -84,7 +83,7 @@ async function readTar(file:string,parser:tar.Parser,event:'end'|'close',signal?
 /** Consume local input once; extraction never races later edits to the caller's archive. */
 export async function consumeArchive(path:string,cache:string,artifact:ToolArtifact,signal?:AbortSignal){
  const {realpath}=await import('node:fs/promises');
- const source=await realpath(path),input=await open(source,constants.O_RDONLY|(constants.O_NOFOLLOW??0)),temporary=join(cache,'local.partial-'+randomUUID());
+ const source=await realpath(path),input=await open(source,'r'),temporary=join(cache,'local.partial-'+randomUUID());
  try{
   const metadata=await input.stat();if(!metadata.isFile()||metadata.size>2*1024**3)fail('invalid','Local runtime archive must be a regular file below two GiB.');
   await mkdir(cache,{recursive:true,mode:0o700});

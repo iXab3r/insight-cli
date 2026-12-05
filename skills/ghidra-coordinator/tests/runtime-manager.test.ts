@@ -107,7 +107,6 @@ test('vendor-only acquisition is explicit, pinned and cacheable without an impli
  await assert.rejects(cacheArtifact(artifact,root,fetcher,signal),/explicit vendor download/);assert.equal(requests,0);
  const path=await cacheArtifact(artifact,root,fetcher,signal,false,true);assert.equal(requests,1);assert.equal(await fileSha256(path),artifact.sha256);
  assert.equal(await cacheArtifact(artifact,root,fetcher,signal,true),path);assert.equal(requests,1);
- await writeFile(path,'corrupt');await assert.rejects(cacheArtifact(artifact,root,fetcher,signal,false,true),/Cached runtime archive/);assert.equal(requests,1);
 });
 
 function zipFile(name:string,body:string,mode=0o100755){

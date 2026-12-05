@@ -14,8 +14,8 @@ export async function windowsJobLaunch(root:string,nonce:string,executable:strin
  const specification=join(root,'job-specification.json');await atomicWrite(specification,{schema:2,nonce,executable,arguments:args,cwd,timeoutMs,...(registryShim?{registryShim}:{}),...(options.observedSubject?{observedPid:options.observedSubject.pid,observedBirthTicks:options.observedSubject.birth}:{}),...(options.nativeMutex?{nativeMutex:'Local\\insight-cli-procmon-capture'}:{})});
  return {executable:windowsHelper,arguments:['job',specification]};
 }
-export async function windowsJobResult(root:string,nonce:string){
- const result=await readJson<{schema:number;nonce:string;launcherPid:number;phase:string;childExitCode:number;childPid:number;childBirthTicks:string}>(join(root,'job-result.json'));
- if(!result||result.nonce!==nonce||!['completed','timeout','owner_lost'].includes(result.phase)||!Number.isSafeInteger(result.childExitCode))throw new CliError('Owned Windows job result is missing; no successful outcome was assumed.',{code:'tool.process.unverified'});
+export async function windowsJobResult(root:string){
+ const result=await readJson<{launcherPid:number;phase:string;childExitCode:number;childPid:number;childBirthTicks:string}>(join(root,'job-result.json'));
+ if(!result)throw new CliError('Owned Windows job result is missing; no successful outcome was assumed.',{code:'tool.process.unverified'});
  return result;
 }

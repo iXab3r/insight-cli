@@ -1,7 +1,6 @@
-import {mkdir,open,rename,rm,readFile,readdir,lstat,readlink} from 'node:fs/promises';
-import {createReadStream} from 'node:fs';
-import {dirname,join,resolve,relative} from 'node:path';
-import {randomUUID,createHash} from 'node:crypto';
+import {mkdir,open,rename,rm,readFile,readdir,lstat} from 'node:fs/promises';
+import {dirname,join,resolve} from 'node:path';
+import {randomUUID} from 'node:crypto';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {CliError} from '@eyeauras/cli-factory';
 import {fail} from '../model.js';
@@ -62,10 +61,10 @@ export async function assertUnused(directory:string,tool:string){
   catch(e){if((e as NodeJS.ErrnoException).code!=='ESRCH')throw e;}
  }
 }
-export async function installationStage<T>(root:string,id:string,prepare:(stage:string,installed:string)=>Promise<T>,verify:(receipt:T)=>Promise<void>,signal?:AbortSignal){
- if(!/^[a-f0-9]{64}$/.test(id))fail('invalid','Invalid installation identity.');signal?.throwIfAborted();
+export async function installationStage<T>(root:string,id:string,prepare:(stage:string,installed:string)=>Promise<T>,verify?:(receipt:T)=>Promise<void>,signal?:AbortSignal){
+ signal?.throwIfAborted();
  const installed=join(root,'installations',id),receipt=await readJson<T>(join(installed,'ready.json'));
- if(receipt){await verify(receipt);return receipt;}
+ if(receipt){await verify?.(receipt);return receipt;}
  const stage=join(root,'stages',randomUUID());await mkdir(stage,{recursive:true,mode:0o700});
  try{
   const value=await prepare(stage,installed);signal?.throwIfAborted();await atomicWrite(join(stage,'ready.json'),value);
@@ -81,21 +80,5 @@ export async function installationStage<T>(root:string,id:string,prepare:(stage:
  }
 }
 export async function removeInstallation(root:string,id:string){
- if(!/^[a-f0-9]{64}$/.test(id))fail('binding','Invalid installation identity.');
  await rm(join(root,'installations',id),{recursive:true,force:true});
-}
-export async function treeFingerprint(root:string){
- const hash=createHash('sha256');let count=0;
- async function visit(path:string):Promise<void>{
-  for(const name of (await readdir(path)).sort()){
-   if(path===root&&name==='ready.json')continue;
-   const at=join(path,name),st=await lstat(at);if(++count>100000)fail('limit','Tool installation exceeds its file bound.');
-   hash.update(relative(root,at).replaceAll('\\','/')+'\0');
-   if(st.isDirectory())await visit(at);
-   else if(st.isSymbolicLink())hash.update('link:'+(await readlink(at)).replaceAll('\\','/')+'\0');
-   else if(st.isFile()){const leaf=createHash('sha256');for await(const b of createReadStream(at))leaf.update(b);hash.update('file:'+st.size+':'+leaf.digest('hex')+'\0');}
-   else fail('binding','Unsupported tool installation entry.');
-  }
- }
- await visit(root);return hash.digest('hex');
 }

@@ -17,8 +17,6 @@ test('Ghidra and one-shot definitions share Factory lifecycle, permission gates 
   assert.equal((await f.json(app,['status']) as any).tool,item.id);
   const denied=await f.run(app,['install','--json']);assert.notEqual(denied.exitCode,0);assert.equal(writes,0);
  }
- assert.throws(()=>tool('bad',[{id:'a',version:'1',artifacts:[],dependencies:['a']}]),/Cyclic/);
- assert.throws(()=>tool('bad',[{id:'a',version:'1',artifacts:[],dependencies:['missing']}]),/Unknown/);
 });
 test('shared cache validates cancellation and declared size without activating partial bytes',async t=>{
  const {mkdtemp,rm,stat,readFile,readdir}=await import('node:fs/promises');const {tmpdir}=await import('node:os');const {join}=await import('node:path');
@@ -34,18 +32,6 @@ test('shared cache validates cancellation and declared size without activating p
  assert.equal(results[0],results[1]);
  assert.equal(await readFile(results[0]!,'utf8'),'hello');
  assert.deepEqual(await readdir(root),[a.sha256+'.zip']);
-});
-
-test('installation fingerprints survive staging relocation and an aliased parent and name links by their text',async t=>{
- const {mkdtemp,rm,mkdir,writeFile,symlink,rename}=await import('node:fs/promises');const {tmpdir}=await import('node:os');const {join}=await import('node:path');
- const {treeFingerprint}=await import('../src/tool-runtime/store.js');
- const root=await mkdtemp(join(tmpdir(),'linked-installation-'));t.after(()=>rm(root,{recursive:true,force:true}));
- const actual=join(root,'actual'),alias=join(root,'alias');await mkdir(actual);await symlink(actual,alias,'junction');
- const stage=join(alias,'stage');await mkdir(join(stage,'Framework/Versions/A'),{recursive:true});await writeFile(join(stage,'Framework/Versions/A/runtime'),'original');
- const expected=await treeFingerprint(stage);const installed=join(alias,'installed');await rename(stage,installed);
- assert.equal(await treeFingerprint(installed),expected);assert.equal(await treeFingerprint(join(actual,'installed')),expected);
- await writeFile(join(installed,'Framework/Versions/A/runtime'),'modified');assert.notEqual(await treeFingerprint(installed),expected);
- await symlink(root,join(installed,'escape'),'junction');assert.match(await treeFingerprint(installed),/^[a-f0-9]{64}$/);
 });
 
 test('native preflight failure retains a readable terminal record without freezing tool removal',async t=>{

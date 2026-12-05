@@ -1,15 +1,14 @@
 import {spawn,type ChildProcess,type SpawnOptions} from 'node:child_process';
-import {mkdir,readdir} from 'node:fs/promises';
-import {join,isAbsolute,resolve} from 'node:path';
+import {readdir} from 'node:fs/promises';
+import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import {Writable} from 'node:stream';
 import {setTimeout as delay} from 'node:timers/promises';
 import {CliError} from '@eyeauras/cli-factory';
-import {atomicWrite,readJson,toolRoot,prepareRunRoot} from './store.js';
+import {atomicWrite,readJson,prepareRunRoot} from './store.js';
 import {processIdentity,birthChanged} from './identity.js';
 import {javaClasspathArguments} from './java-arguments.js';
-import {digest} from '../model.js';
 import type {ToolProcess} from './definition.js';
 export interface ProcessRecord extends ToolProcess {
  root:string;ownerPid:number;phase?:string;strongIdentity?:boolean;processGroup?:number;gated:boolean;
@@ -30,23 +29,21 @@ function heldByThisOwner(id:string){
 async function nativeChildren(record:ProcessRecord){
  if(record.metadata?.nativeChildDeadlines!==true)return [];
  let names:string[];try{names=await readdir(join(record.root,'native-deadlines'));}catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')return [];throw e;}
- if(names.length>100)throw new CliError('Native helper receipt count exceeds its bound.',{code:'tool.process.unverified'});
  return Promise.all(names.map(async name=>{
-  const value=await readJson<{protocol:number;pid:number;parentPid:number;birthSeconds:number;birthMicroseconds:number;deadlineUnixSeconds:number}>(join(record.root,'native-deadlines',name));
-  if(!/^\d+\.json$/.test(name)||!value||value.protocol!==1||!Number.isSafeInteger(value.pid)||value.pid<1||value.pid>2147483647||name!==value.pid+'.json'||!Number.isSafeInteger(value.parentPid)||value.parentPid<1||!Number.isSafeInteger(value.birthSeconds)||value.birthSeconds<1||!Number.isSafeInteger(value.birthMicroseconds)||value.birthMicroseconds<0||value.birthMicroseconds>=1000000||!Number.isSafeInteger(value.deadlineUnixSeconds)||value.deadlineUnixSeconds<=0)throw new CliError('Native helper receipt is invalid; no cleanup was assumed.',{code:'tool.process.unverified'});
-  const receiptDigest=digest(value),acknowledgment=join(record.root,'native-deadline-exits',name),previous=await readJson<{receiptDigest:string}>(acknowledgment);
-  if(previous?.receiptDigest===receiptDigest)return {...value,state:'exited'};
+  const value=(await readJson<{pid:number;parentPid:number;birthSeconds:number;birthMicroseconds:number;deadlineUnixSeconds:number}>(join(record.root,'native-deadlines',name)))!;
+  const acknowledgment=join(record.root,'native-deadline-exits',name);
+  if(await readJson(acknowledgment))return {...value,state:'exited'};
   const identity=await processIdentity(value.pid),seconds=identity&&process.platform==='darwin'?Date.parse(identity.birth+' GMT')/1000:NaN;
   // A different observable birth proves reuse, without granting permission to signal that PID.
   const exited=!identity||Number.isFinite(seconds)&&seconds!==value.birthSeconds;
-  if(exited)await atomicWrite(acknowledgment,{receiptDigest,observedAt:new Date().toISOString()});
+  if(exited)await atomicWrite(acknowledgment,{observedAt:new Date().toISOString()});
   return {...value,state:exited?'exited':'pending'};
  }));
 }
 export async function launchProcess(directory:string,spec:ProcessSpec,executable:string,args:string[],options:SpawnOptions={},control:{id?:string;finalize?:boolean;onSpawn?:(child:TrackedChild)=>void|Promise<void>;signal?:AbortSignal}={}):Promise<TrackedChild>{
  // No per-tool lock: launches run in parallel. Installation changes see a launch through its process record,
  // written (phase reserved) before the executable is touched.
- control.signal?.throwIfAborted();toolRoot(directory,spec.tool);if(!isAbsolute(executable))throw new CliError('Tool executable must be absolute.',{code:'tool.configuration'});
+ control.signal?.throwIfAborted();
  const id=control.id??randomUUID();if(!/^[a-f0-9-]{36}$/.test(id))throw Error('Invalid process identity');
  const root=join(directory,'runtime/runs',id),path=join(directory,'runtime/processes',id+'.json');await prepareRunRoot(directory,id);
  const gated=process.platform!=='win32'&&typeof process.execve==='function';
@@ -164,12 +161,11 @@ export async function terminateProcess(directory:string,id:string,force:boolean,
  if(!['exited','failed'].includes(current.state)){
   if(current.state!=='running'||current.pid!==record.pid)throw new CliError('Process identity changed during stop.',{code:'tool.process.unverified'});
   current.requestedStop=force?'kill':'stop';await atomicWrite(path,current);
-  const identity=await processIdentity(record.pid);if(!identity||identity.birth!==record.identity)throw new CliError('Process identity changed before signalling.',{code:'tool.process.unverified'});
-  try{if(process.platform!=='win32'&&record.processGroup===record.pid&&identity.group===record.pid)process.kill(-record.pid,force?'SIGKILL':'SIGTERM');else process.kill(record.pid,force?'SIGKILL':'SIGTERM');}
+  try{if(process.platform!=='win32'&&record.processGroup===record.pid)process.kill(-record.pid,force?'SIGKILL':'SIGTERM');else process.kill(record.pid,force?'SIGKILL':'SIGTERM');}
   catch(error){if((error as NodeJS.ErrnoException).code!=='ESRCH')throw error;}
   // Time-bounded: termination latency, not probe latency, decides how long a signalled process may take to exit.
-  for(const deadline=Date.now()+30000;Date.now()<deadline;await delay(50))if(!await processIdentity(record.pid))break;
-  if(await processIdentity(record.pid))throw new CliError('Owned process did not stop; its record is retained.',{code:'tool.process.busy'});
+  let stopped=false;for(const deadline=Date.now()+30000;Date.now()<deadline;await delay(50))if(!await processIdentity(record.pid)){stopped=true;break;}
+  if(!stopped)throw new CliError('Owned process did not stop; its record is retained.',{code:'tool.process.busy'});
  }
  await owned.get(ownedKey(directory,id))?.closed;
  current={...(await readJson<ProcessRecord>(path)??record),state:'exited',outcome:force?'killed':'stopped',endedAt:new Date().toISOString()};await atomicWrite(path,current);

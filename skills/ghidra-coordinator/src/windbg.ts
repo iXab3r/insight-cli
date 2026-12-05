@@ -1,6 +1,6 @@
 import {command,Permission,type CommandContext,type CommandDefinition} from '@eyeauras/cli-factory';
-import {basename,dirname,join,resolve} from 'node:path';import {mkdir,writeFile,open,copyFile,readdir,rm,stat} from 'node:fs/promises';import {constants} from 'node:fs';import {randomUUID} from 'node:crypto';
-import {ToolInstaller} from './tool-runtime/installer.js';import {defineTool,lifecycleCommands} from './tool-runtime/definition.js';import {catalogArtifact} from './tool-runtime/catalog.js';import {runTool} from './tool-runtime/run.js';import {extractArchive} from './tool-runtime/archives.js';import {treeFingerprint} from './tool-runtime/store.js';
+import {basename,dirname,join,resolve} from 'node:path';import {mkdir,writeFile,open,copyFile,readdir,rm} from 'node:fs/promises';import {constants} from 'node:fs';import {randomUUID} from 'node:crypto';
+import {ToolInstaller} from './tool-runtime/installer.js';import {defineTool,lifecycleCommands} from './tool-runtime/definition.js';import {catalogArtifact} from './tool-runtime/catalog.js';import {runTool} from './tool-runtime/run.js';import {extractArchive} from './tool-runtime/archives.js';
 import {fail,text,id} from './model.js';import {number} from './research.js';import type {Workspace} from './workspace.js';
 const bundleSha='4662ae17bc0dc77db987b89cccea32c30058baa06268f861d09e0ab4e4f45c20';
 function supported(){if(process.platform!=='win32'||process.arch!=='x64')fail('unsupported','This WinDbg facade requires Windows x64. It inspects Windows user-mode minidumps without launching or attaching their original process.');}
@@ -8,8 +8,7 @@ export function windbgInstaller(c:CommandContext){return new ToolInstaller(c,{id
  const root=roots.windbg!,inner=join(root,'windbg_win-x64.msix');await extractArchive(inner,join(root,'payload'),'zip',context.signal);
  for(const name of await readdir(root))if(name.endsWith('.msix'))await rm(join(root,name));
  },launch:roots=>({executable:join(roots.windbg!,'payload/amd64/cdb.exe'),arguments:[],environment:{}}),externalInputs:async executable=>{
- supported();if(basename(executable).toLowerCase()!=='cdb.exe')fail('configuration','Select the WinDbg bundle amd64/cdb.exe console executable.');
- const root=dirname(executable);for(const name of ['dbgeng.dll','dbghelp.dll','dbgmodel.dll'])await stat(join(root,name));return {consoleFamily:await treeFingerprint(root)};
+ supported();if(basename(executable).toLowerCase()!=='cdb.exe')fail('configuration','Select the WinDbg bundle amd64/cdb.exe console executable.');return {};
  },probe:async(launch,context)=>{supported();const r=await runTool(context,{tool:'windbg',role:'version',executable:launch.executable,arguments:['-version'],maxOutputBytes:65536,timeoutMs:15000,nativeDeadline:true});if(!/\b(?:cdb(?:\.exe)?|debugger)\s+(?:version\s+)?10\.[0-9.]+/i.test(r.stdout+'\n'+r.stderr))fail('configuration','Select a compatible Microsoft CDB 10.x console debugger with its adjacent runtime.',{nativeVersion:(r.stdout+'\n'+r.stderr).trim(),diagnostics:r.diagnostics});return {packageVersion:'1.2610.1001.0',consoleVersion:(r.stdout+'\n'+r.stderr).trim(),ownedJob:true,mode:'read-only-user-minidump'};}});}
 export function windbgPlan(o:Record<string,unknown>,nonce:string){
  const view=text(o.view??'overview',32),commands:string[]=[];

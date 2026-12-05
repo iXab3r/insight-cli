@@ -1,6 +1,6 @@
 import {command,Permission,type CommandContext,type CommandDefinition} from '@eyeauras/cli-factory';
-import {dirname,join,resolve} from 'node:path';import {release} from 'node:os';import {readFile,mkdir,writeFile,stat} from 'node:fs/promises';import {createRequire} from 'node:module';import {fileURLToPath} from 'node:url';
-import {ToolInstaller} from './tool-runtime/installer.js';import {defineTool,lifecycleCommands} from './tool-runtime/definition.js';import {catalogArtifact} from './tool-runtime/catalog.js';import {runTool} from './tool-runtime/run.js';import {treeFingerprint} from './tool-runtime/store.js';import {processIdentity} from './tool-runtime/identity.js';
+import {dirname,join,resolve} from 'node:path';import {release} from 'node:os';import {readFile,mkdir,writeFile,stat} from 'node:fs/promises';import {fileURLToPath} from 'node:url';
+import {ToolInstaller} from './tool-runtime/installer.js';import {defineTool,lifecycleCommands} from './tool-runtime/definition.js';import {catalogArtifact} from './tool-runtime/catalog.js';import {runTool} from './tool-runtime/run.js';import {processIdentity} from './tool-runtime/identity.js';
 import {fail,text} from './model.js';import {number} from './research.js';import type {Workspace} from './workspace.js';
 const worker=fileURLToPath(new URL('./frida-worker.js',import.meta.url)),moduleRoot=(entry:string)=>dirname(dirname(dirname(entry)));
 function supported(){if(process.platform!=='darwin'||process.arch!=='arm64'||Number(release().split('.')[0])<23)fail('unsupported','This Frida facade requires macOS 14+ ARM64 and an explicitly selected authorized local process.');}
@@ -10,10 +10,7 @@ async function entryMetadata(entry:string){
  if(metadata.name!=='frida'||metadata.version!=='17.24.0')fail('configuration','Select the Frida 17.24.0 Node entry module with its native NAPI-v8 binding and runtime dependencies.');return metadata;
 }
 export function fridaInstaller(c:CommandContext){return new ToolInstaller(c,{id:'frida',primary:'frida',components:()=>{supported();return {frida:catalogArtifact('26e9e7b9a8d9c68c87cb3da879c328edd096d587720039095de6a522d2c8765e')};},launch:roots=>({executable:join(roots.frida!,'node_modules/frida/build/src/frida.js'),arguments:[],environment:{}}),externalInputs:async entry=>{
- supported();await entryMetadata(entry);const values:Record<string,string>={frida:await treeFingerprint(moduleRoot(entry))};for(const name of ['bindings','file-uri-to-path','minimatch','brace-expansion','balanced-match']){
-  let found=false;for(const base of createRequire(entry).resolve.paths(name)??[]){try{const root=join(base,name),metadata=JSON.parse(await readFile(join(root,'package.json'),'utf8'));if(metadata.name!==name)fail('binding','External Frida dependency identity differs.');values[name]=await treeFingerprint(root);found=true;break;}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}}
-  if(!found)fail('configuration','External Frida runtime dependency is missing: '+name);
- }return values;
+ supported();return {version:(await entryMetadata(entry)).version};
 },probe:async(launch,context)=>{
  supported();const metadata=await entryMetadata(launch.executable);
  const result=await runTool(context,{tool:'frida',role:'probe',executable:process.execPath,arguments:['--no-warnings',worker],input:JSON.stringify({mode:'probe',module:launch.executable,deadlineUnixSeconds:Math.ceil(Date.now()/1000)+10}),timeoutMs:10000,nativeDeadline:true,nativeChildDeadlines:true,maxOutputBytes:65536});const value=JSON.parse(result.stdout);if(value.kind!=='probe'||value.protocol!==1||value.device!=='local')fail('binding','Frida native binding did not provide a compatible local-device API.');return {declaredVersion:metadata.version,node:process.version,entryKind:'Node module',nativeApi:'local device',pythonRequired:false};

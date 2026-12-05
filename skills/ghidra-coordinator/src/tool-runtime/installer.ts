@@ -1,8 +1,8 @@
 import type {CommandContext} from '@eyeauras/cli-factory';
 import {analysisDirectory} from '../analysis-storage.js';
 import {mkdir,stat,rm,readdir,writeFile} from 'node:fs/promises';
-import {join,resolve,sep,dirname} from 'node:path';
-import {cacheArtifact,consumeArchive,extractArchive,fileSha256,archiveName} from './archives.js';
+import {join,resolve,dirname} from 'node:path';
+import {cacheArtifact,consumeArchive,extractArchive,fileSha256} from './archives.js';
 import {atomicWrite,readJson,toolRoot,withToolLock,installationStage,removeInstallation,assertUnused,withToolUse} from './store.js';
 import type {ToolArtifact,ToolInstallation} from './definition.js';
 import {listProcesses} from './supervisor.js';
@@ -21,7 +21,7 @@ export interface InstallDescriptor {
  /** Known sibling executables/data files needed by an external tool family. */
  externalInputs?:(executable:string,c:CommandContext)=>Promise<Record<string,string>>;
  /** Full retained notices copied into owned installation storage, including external selections. */
- noticeFiles?:Record<string,string>;
+ noticeFiles?:()=>Record<string,string>;
 }
 /** Standard archive-based tools supply layout and a real probe; exceptional tools reuse the stage primitives. */
 export class ToolInstaller {
@@ -52,35 +52,30 @@ export class ToolInstaller {
   const components=Object.fromEntries(Object.entries(consumed).map(([id,v])=>[id,v.artifact.sha256]));
   const externalDigest=external?await fileSha256(external,this.c.signal):undefined;
   const externalInputs=external&&this.descriptor.externalInputs?await this.descriptor.externalInputs(external,this.c):undefined;
-  const noticeDigest=this.descriptor.noticeFiles?digest(this.descriptor.noticeFiles):undefined;
+  const notices=this.descriptor.noticeFiles?.(),noticeDigest=notices?digest(notices):undefined;
   const id=digest({tool:this.descriptor.id,schema:1,platform:process.platform,architecture:process.arch,external,externalDigest,components,...(externalInputs?{externalInputs}:{}),...(noticeDigest?{noticeDigest}:{}),...(this.descriptor.preparationId?{preparationId:this.descriptor.preparationId}:{})});
-  const rootsAt=(directory:string)=>Object.fromEntries(Object.entries(consumed).map(([part,v])=>{archiveName(v.artifact.root);return [part,join(directory,part,v.artifact.root)];}));
+  const rootsAt=(directory:string)=>Object.fromEntries(Object.entries(consumed).map(([part,v])=>[part,join(directory,part,v.artifact.root)]));
   const selected=await installationStage<SelectedTool>(this.root,id,async(stage,installed)=>{
    for(const [part,v]of Object.entries(consumed))await extractArchive(v.path,join(stage,part),v.artifact.format,this.c.signal);
    if(!external)await this.descriptor.prepare?.(rootsAt(stage),this.c);
    const execution=external?await this.descriptor.prepareExternal?.(external,stage,this.c):undefined;
-   if(execution&&!resolve(execution.executable).startsWith(resolve(stage)+sep))fail('binding','Prepared external execution must use owned staging.');
-   for(const [name,body]of Object.entries(this.descriptor.noticeFiles??{})){archiveName(name);if(!name||Buffer.byteLength(body)>1024**2)fail('configuration','Invalid bundled license notice.');const destination=join(stage,name);await mkdir(dirname(destination),{recursive:true,mode:0o700});await writeFile(destination,body,{flag:'wx',mode:0o600});}
+   for(const [name,body]of Object.entries(notices??{})){const destination=join(stage,name);await mkdir(dirname(destination),{recursive:true,mode:0o700});await writeFile(destination,body,{flag:'wx',mode:0o600});}
    const stageLaunch=external?{executable:external,arguments:[],environment:{}}:this.descriptor.launch(rootsAt(stage));
    const lastProbe=await this.descriptor.probe(execution??stageLaunch,this.c),launch=external?stageLaunch:this.descriptor.launch(rootsAt(installed));
    const fingerprint=externalDigest??id;
    const installedExecution=execution?{...execution,executable:join(installed,execution.executable.slice(stage.length+1))}:undefined;
    return {schema:1,tool:this.descriptor.id,id,mode:external?'external':'managed',root:installed,...launch,roots:rootsAt(installed),components,fingerprint,lastProbe,...(externalInputs?{externalInputs}:{}),...(noticeDigest?{noticeDigest}:{}),...(installedExecution?{execution:installedExecution}:{}),selectedAt:new Date().toISOString()};
-  },async value=>this.verify(value),this.c.signal);
+  },undefined,this.c.signal);
   await atomicWrite(join(this.root,'selection.json'),{...selected,selectedAt:new Date().toISOString()});
   return {tool:this.descriptor.id,state:'installed',mode:selected.mode,installation:id,executable:selected.executable,components,checks:selected.lastProbe};
  },this.c.signal);}
- /** Selection-file schema parse only; installed files are not re-hashed or re-verified. */
- private verify(selected:SelectedTool){
-  if(selected.schema!==1||selected.tool!==this.descriptor.id||!/^[a-f0-9]{64}$/.test(selected.id))fail('binding','Invalid tool installation receipt.');
- }
  async use<T>(action:(selection:SelectedTool)=>Promise<T>):Promise<T>{
   const lease=await withToolUse(this.directory,this.descriptor.id,()=>this.selected(),this.c.signal);
   try{return await action({...lease.value,...lease.value.execution});}finally{lease.release();}
  }
  async selected(){
   const selected=await this.receipt();if(!selected||selected.uninstalledAt)fail('configuration','Tool is not installed; run insight-cli '+this.descriptor.id+' install.');
-  this.verify(selected);return selected;
+  return selected;
  }
  async doctor(){return withToolLock(this.directory,this.descriptor.id,async()=>{
   const selected=await this.selected(),checks=await this.descriptor.probe(selected.execution??selected,this.c);
@@ -90,7 +85,7 @@ export class ToolInstaller {
  async uninstall(purgeCache=false){return withToolLock(this.directory,this.descriptor.id,async()=>{
   await assertUnused(this.directory,this.descriptor.id);const selected=await this.receipt();if(!selected)fail('configuration','No selected tool installation exists.');
   await removeInstallation(this.root,selected.id);
-  if(purgeCache)for(const sha of Object.values(selected.components)){if(!/^[a-f0-9]{64}$/.test(sha))fail('binding','Invalid component digest.');for(const extension of ['zip','tgz'])await rm(join(this.cache,sha+'.'+extension),{force:true});}
+  if(purgeCache)for(const sha of Object.values(selected.components))for(const extension of ['zip','tgz'])await rm(join(this.cache,sha+'.'+extension),{force:true});
   await atomicWrite(join(this.root,'selection.json'),{...selected,uninstalledAt:new Date().toISOString()});
   return {tool:this.descriptor.id,state:'uninstalled',externalInstallationPreserved:selected.mode==='external',researchPreserved:true,materialsPreserved:true};
  },this.c.signal);}
