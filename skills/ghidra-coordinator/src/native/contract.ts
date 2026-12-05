@@ -50,7 +50,7 @@ export interface NativeGhidra {
   /** Installation and managed extension roots (script inventory); optional for fakes. */
   readonly ghidraHome?:string;
   readonly extensionRoots?:readonly string[];
-  /** Runs one file-level helper (InsightSdkFiles, InsightFunctionDatabases, InsightVersionTracking) in a fresh JVM; returns its value. */
+  /** Runs one file-level helper (InsightSdkFiles, InsightFunctionDatabases, InsightVersionTracking) in the native host; returns its value. */
   helper?(main:string,request:Record<string,unknown>,timeoutMs?:number):Promise<unknown>;
   /** Writes version `version` (0 = latest) of programPath from the repository as a packed GZF file. */
   exportVersion?(repository:RepositoryRef,programPath:string,version:number,output:string):Promise<{version:number}>;
@@ -85,4 +85,6 @@ export interface NativeGhidra {
   discard(repository:RepositoryRef,copy:WorkingCopy):Promise<CheckoutStatus>;
   /** Undoes the checkout and deletes the working copy. Refuses a modified copy unless force. */
   release(repository:RepositoryRef,copy:WorkingCopy,force:boolean):Promise<void>;
+  /** Stops the layer's long-lived Ghidra JVM after its running operations (owner shutdown, runtime change). Optional for fakes. */
+  close?():Promise<void>;
 }

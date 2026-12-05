@@ -112,9 +112,9 @@ test('a running worker merges and refreshes on its open program and keeps servin
   assert.deepEqual(w.native.workerCalls,['checkin','update']);
   assert.equal(w.native.workers.size,2,'both workers keep running');assert.equal(await worker(a,sa),pid);
   assert.equal(await get(b,sb,'name@401000'),'alpha');
-  // A conflict found by the worker is refused like one found in the copy.
+  // A conflict found by the worker is refused like one found in the copy, and that worker stops.
   await set(a,sa,'name@402000','x');await set(b,sb,'name@402000','y');await a.merge(sa);
-  await assert.rejects(b.merge(sb),code('coordinator.conflict'));assert.equal(w.native.workers.size,2);
+  await assert.rejects(b.merge(sb),code('coordinator.conflict'));assert.equal(w.native.workers.size,1,'a worker whose merge was refused stops');
   // A worker that cannot (e.g. a lost check-in) is stopped, and the copy publishes without it.
   w.native.workerReopen=true;await b.discard(sb);await set(b,sb,'name@403000','z');
   assert.deepEqual(await b.merge(sb),{...sb,state:'published',version:4});

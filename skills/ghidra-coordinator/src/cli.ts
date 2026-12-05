@@ -89,7 +89,7 @@ class Owner {
   async runtime<T>(c:CommandContext,action:()=>Promise<T>,quiescent=true):Promise<T>{
     if(quiescent){const open=(await this.core(c).contexts()).filter(r=>r.worker==='running');
       if(open.length)fail('busy','Close running Ghidra contexts before changing the runtime.',{contexts:open.map(r=>({session:r.session,target:r.target}))});}
-    const profile=this.profiles.get(c.appArguments.AppDataDirectory);if(profile)profile.native=undefined;
+    const profile=this.profiles.get(c.appArguments.AppDataDirectory);if(profile)await this.closeNative(profile);
     return withToolLock(c.appArguments.AppDataDirectory,'ghidra',action,c.signal);
   }
   async invalidateProfile(app: IAppArguments) {
@@ -100,14 +100,19 @@ class Owner {
     const materials=await readdir(join(directory,'materials')).catch(error=>{if(error.code==='ENOENT')return [];throw error;});
     if(existsSync(join(directory,'storage','migration.json'))||existsSync(join(directory,'workspace','workspace.sqlite'))||materials.length)
       fail('blocked','Profile has retained research data; preserve its workspace and materials before deleting or reconfiguring it.');
-    if(profile){await profile.core.dispose();profile.workspace?.close();this.profiles.delete(directory);}
+    if(profile){await profile.core.dispose();await this.closeNative(profile);profile.workspace?.close();this.profiles.delete(directory);}
   }
   async releaseStorage(c:CommandContext){
     const profile=this.profiles.get(c.appArguments.AppDataDirectory);if(!profile)return;
-    await profile.core.dispose();profile.workspace?.close();this.profiles.delete(c.appArguments.AppDataDirectory);
+    await profile.core.dispose();await this.closeNative(profile);profile.workspace?.close();this.profiles.delete(c.appArguments.AppDataDirectory);
+  }
+  /** Ends the profile's native host (its running operations finish first); the next native call starts a new one. */
+  private async closeNative(profile:Profile){
+    const pending=profile.native;profile.native=undefined;
+    if(pending)await pending.then(n=>n.native.close?.(),()=>{});
   }
   async dispose() {
-    for(const profile of this.profiles.values()){try{await profile.core.dispose();}finally{profile.workspace?.close();}}
+    for(const profile of this.profiles.values()){try{await profile.core.dispose();await this.closeNative(profile);}finally{profile.workspace?.close();}}
     this.profiles.clear();
   }
 }

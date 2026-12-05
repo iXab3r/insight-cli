@@ -128,7 +128,7 @@ export class Coordinator {
 
   /** The native layer alone (no hub): file-level helpers and installation facts. */
   async nativeLayer():Promise<NativeGhidra>{try{return (await this.o.native()).native;}catch(error){throw surfaced(error);}}
-  /** Runs one file-level native helper in a fresh JVM (no hub, no worker). */
+  /** Runs one file-level native helper in the native host (no hub, no worker). */
   async helper(main:string,request:Record<string,unknown>):Promise<unknown>{
     const native=await this.nativeLayer();if(!native.helper)failure('coordinator.unsupported','This native layer cannot run file-level helpers.');
     try{return await native.helper(main,request);}catch(error){throw surfaced(error);}
@@ -265,7 +265,11 @@ export class Coordinator {
       const current=this.running.get(this.key(s));
       if(inWorker&&current){
         await current.worker.save();
-        const result=await inWorker(current.worker,ref);
+        let result:T|undefined;
+        // A refused native merge can leave Ghidra objects open in the worker: it stops (its copy keeps the work), and
+        // resolving goes through discard or the GUI, which start their own.
+        try{result=await inWorker(current.worker,ref);}
+        catch(error){if((error as {code?:string}).code==='coordinator.conflict')await this.stopWorker(s);throw error;}
         if(result!==undefined){this.touch(s);return result;}
       }
       await this.stopWorker(s);

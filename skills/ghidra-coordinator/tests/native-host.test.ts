@@ -1,0 +1,76 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {NativeHost} from '../src/native/host.js';
+
+// The host protocol against a stand-in process: what InsightNativeHost does, without Ghidra.
+const STAND_IN=`
+const rl=require('node:readline').createInterface({input:process.stdin});let running=0,closing=false;
+const send=v=>process.stdout.write('INSIGHT_HOST '+JSON.stringify(v)+'\\n');
+console.log('INSIGHT_HOST_READY');
+rl.on('line',line=>{
+  const q=JSON.parse(line),mode=q.request?.mode;running++;
+  const done=v=>{send({id:q.id,...v});running--;if(closing&&!running)process.exit(0);};
+  if(mode==='crash'){process.stderr.write('java.lang.OutOfMemoryError: boom\\n');process.exit(3);}
+  if(mode==='hang')return;
+  if(mode==='refuse')return done({error:'busy',message:'open in a worker'});
+  if(mode==='doubt')return done({value:{echo:'conflict',pid:process.pid},recycle:true});
+  setTimeout(()=>done({value:{echo:q.request.value,pid:process.pid}}),q.request.delay??0);
+});
+rl.on('close',()=>{closing=true;if(!running)process.exit(0);});
+`;
+const runtime=(temp:string)=>({java:'unused',ghidraHome:'unused',classpath:'',jvm:[],user:'u',temp});
+
+async function fixture(t:{after:(f:()=>Promise<void>)=>void},idleMs=60_000){
+  const dir=await mkdtemp(join(tmpdir(),'insight-host-')),script=join(dir,'stand-in.cjs');await writeFile(script,STAND_IN);
+  const host=new NativeHost(runtime(join(dir,'temp')),idleMs,()=>({command:process.execPath,args:[script]}));
+  t.after(async()=>{await host.close();await rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});});
+  const op=(request:Record<string,unknown>,timeoutMs=30_000)=>host.call({kind:'op',request},timeoutMs) as Promise<{echo:unknown;pid:number}>;
+  return {host,op};
+}
+
+test('one host answers concurrent requests in completion order, each to its caller',async t=>{
+  const {host,op}=await fixture(t);
+  const [slow,fast]=await Promise.all([op({value:'slow',delay:300}),op({value:'fast'})]);
+  assert.deepEqual([slow.echo,fast.echo],['slow','fast']);
+  assert.equal(slow.pid,fast.pid,'both ran in the same process');
+  assert.equal((await op({value:'again'})).pid,slow.pid,'later requests reuse it');assert.equal(host.pid,slow.pid);
+});
+
+test('a refusal keeps its code; a crash fails what was running and the next request starts a new host',async t=>{
+  const {op}=await fixture(t);
+  const first=(await op({value:1})).pid;
+  await assert.rejects(op({mode:'refuse'}),(e:{code?:string;message:string})=>e.code==='native.busy'&&e.message==='open in a worker');
+  const waiting=op({value:'pending',delay:5_000});
+  await assert.rejects(op({mode:'crash'}),(e:{code?:string;message:string})=>e.code==='native.failed'&&/OutOfMemoryError: boom/.test(e.message));
+  await assert.rejects(waiting,(e:{code?:string})=>e.code==='native.failed');
+  assert.notEqual((await op({value:2})).pid,first);
+});
+
+test('a host in doubt answers, then takes no new requests; the next one starts a new host',async t=>{
+  const {op}=await fixture(t);
+  const slow=op({value:'still running',delay:400}),doubt=await op({mode:'doubt'});
+  assert.equal(doubt.echo,'conflict');
+  const next=await op({value:'new'});assert.notEqual(next.pid,doubt.pid);
+  assert.equal((await slow).echo,'still running','requests already running in the retired host finish');
+});
+
+test('a request over its time limit stops the host; the next request gets a new one',async t=>{
+  const {op}=await fixture(t);
+  const first=(await op({value:1})).pid;
+  await assert.rejects(op({mode:'hang'},200),(e:{code?:string})=>e.code==='native.timeout');
+  assert.notEqual((await op({value:2})).pid,first);
+});
+
+test('an idle host exits by itself; close lets running requests finish',async t=>{
+  const {host,op}=await fixture(t,100);
+  const first=(await op({value:1})).pid;
+  await new Promise(r=>setTimeout(r,600));
+  assert.equal(host.pid,undefined,'the idle host has exited');
+  const second=op({value:'finishes',delay:300});await new Promise(r=>setTimeout(r,50));
+  const closed=host.close();
+  assert.equal((await second).echo,'finishes');assert.notEqual((await second).pid,first);
+  await closed;assert.equal(host.pid,undefined);
+});

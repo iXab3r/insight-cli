@@ -91,8 +91,4 @@ class InsightFunctionDatabases {
             }finally{program.release(consumer);}
         }finally{monitor.finished();}
     }
-    public static void main(String[] args){var output=System.out;System.setOut(System.err);
-        try{Application.initializeApplication(new GhidraApplicationLayout(),new HeadlessGhidraApplicationConfiguration());JsonObject p=JsonParser.parseString(Files.readString(Path.of(args[0]))).getAsJsonObject();Object value=run(p);InsightNativeReceipt.write(p,value);output.println(new GsonBuilder().serializeNulls().create().toJson(Map.of("value",value)));System.exit(0);}
-        catch(Throwable failure){failure.printStackTrace(System.err);output.println("{\"error\":\"native_function_database_failed\"}");System.exit(1);}
-    }
 }

@@ -82,10 +82,4 @@ class InsightVersionTracking {
             return result;
         }finally{monitor.finished();if(session!=null)session.release(consumer);if(source!=null)source.release(consumer);if(destination!=null)destination.release(consumer);if(project!=null)project.close();}
     }
-    public static void main(String[] args){var output=System.out;System.setOut(System.err);
-        try{Application.initializeApplication(new GhidraApplicationLayout(),new HeadlessGhidraApplicationConfiguration());JsonObject p=JsonParser.parseString(Files.readString(Path.of(args[0]))).getAsJsonObject();Object value=run(p);
-            InsightNativeReceipt.write(p,value);
-            output.println(new GsonBuilder().serializeNulls().create().toJson(Map.of("value",value)));System.exit(0);
-        }catch(Throwable failure){failure.printStackTrace(System.err);output.println("{\"error\":\"native_version_tracking_failed\"}");System.exit(1);}
-    }
 }

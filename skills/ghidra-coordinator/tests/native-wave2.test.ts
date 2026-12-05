@@ -22,12 +22,13 @@ const PORT=24210;
 test('loader inputs, export, helpers and changes compare work on a native working copy',{skip,timeout:1_800_000},async t=>{
   const directory=await mkdtemp(join(tmpdir(),'insight-wave2-'));
   let server:TestServer|undefined,core:Coordinator|undefined;
-  t.after(async()=>{await core?.dispose();await server?.stop();await rm(directory,{recursive:true,force:true,maxRetries:5,retryDelay:500});});
+  const layers:JvmNativeGhidra[]=[];
+  t.after(async()=>{await core?.dispose();await Promise.all(layers.map(l=>l.close()));await server?.stop();await rm(directory,{recursive:true,force:true,maxRetries:5,retryDelay:500});});
   const inputs=await nativeInputs({java,ghidraHome:home});
   const hub=new FakeHub('tester.HOST',inputs.fingerprint),project=await hub.project('demo');
   hub.ensureGhidra=async fingerprint=>({host:'127.0.0.1',port:PORT,runtimeFingerprint:fingerprint});
   server=await startTestServer(inputs,await compileTestServer(inputs,join(directory,'server')),join(directory,'data'),PORT,project.repository,join(directory,'server-home'));
-  const native=new JvmNativeGhidra(await nativeRuntime(inputs,join(directory,'helpers'),join(directory,'temp'),undefined,'alice.HOSTA'));
+  const native=new JvmNativeGhidra(await nativeRuntime(inputs,join(directory,'helpers'),join(directory,'temp'),undefined,'alice.HOSTA'));layers.push(native);
   core=new Coordinator({hub:async()=>hub,native:async()=>({native,runtimeFingerprint:inputs.fingerprint}),analysis:join(directory,'analysis'),roaming:join(directory,'roaming'),project:'demo'});
   const research=new Research(core),files=new ProgramFiles(core);
   const pe=join(directory,'tiny.exe');await writeFile(pe,tinyPe());

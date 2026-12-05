@@ -139,11 +139,4 @@ class InsightSdkFiles {
         try {return switch(operation){case "exporters"->exporters(program);case "export"->export(program,p);case "archive-export"->archive(program,p);default->throw new IllegalArgumentException("Unknown SDK file operation");};}
         finally{program.release(consumer);}
     }
-    public static void main(String[] args) {
-        var output=System.out;System.setOut(System.err);
-        try{Application.initializeApplication(new GhidraApplicationLayout(),new HeadlessGhidraApplicationConfiguration());
-            JsonObject request=JsonParser.parseString(Files.readString(Path.of(args[0]))).getAsJsonObject();Object value=run(request);InsightNativeReceipt.write(request,value);
-            output.println(new GsonBuilder().serializeNulls().create().toJson(Map.of("value",value)));System.exit(0);
-        }catch(Throwable failure){failure.printStackTrace(System.err);output.println("{\"error\":\"native_sdk_file_failed\"}");System.exit(1);}
-    }
 }

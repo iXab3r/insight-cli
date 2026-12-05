@@ -6,7 +6,7 @@ import {createCliFixture} from '@eyeauras/cli-factory/testing';
 import {createInsightCli} from '../src/cli.js';
 import {FakeHub,fakeFile} from './hub-fakes.js';
 import {FeatureNative,scriptArgs,scriptClass} from './wave2-fakes.js';
-import {parseHelperReply} from '../src/native/jvm.js';
+import {hostError} from '../src/native/host.js';
 import {loaderRequest} from '../src/native/ghidra.js';
 import {debuggerEnvironment} from '../src/native/worker.js';
 
@@ -216,11 +216,11 @@ test('the debugger runs in the GUI worker and launches the hub binary staged ins
   assert.equal((await readdir(runs)).length,1,'a new launch removes the previous run directory');
 });
 
-test('native wave 2 arguments: helper replies, loader requests and GUI debugger environment',async()=>{
-  assert.deepEqual(parseHelperReply('InsightSdkFiles','log line\n{"value":{"items":[1]}}\n',''),{items:[1]});
-  assert.throws(()=>parseHelperReply('InsightSdkFiles','{"error":"native_sdk_file_failed"}','INFO noise\njava.lang.IllegalArgumentException: Unknown loader/exporter option\n\tat X'),
-    (e:{code?:string;message:string})=>e.code==='native.invalid'&&/Unknown loader\/exporter option/.test(e.message));
-  assert.throws(()=>parseHelperReply('InsightVersionTracking','','INFO only'),(e:{code?:string})=>e.code==='native.failed');
+test('native wave 2 arguments: helper errors, loader requests and GUI debugger environment',async()=>{
+  const invalid=hostError({error:'invalid',message:'java.lang.IllegalArgumentException: Unknown loader/exporter option'},'InsightSdkFiles');
+  assert.equal((invalid as {code?:string}).code,'native.invalid');assert.match(invalid.message,/^InsightSdkFiles failed: .*Unknown loader\/exporter option/);
+  assert.equal((hostError({error:'something_else'}) as {code?:string}).code,'native.failed');
+  assert.equal((hostError({error:'busy',message:'open in a worker'}) as {code?:string}).code,'native.busy');
   assert.deepEqual(loaderRequest(undefined),{});
   assert.deepEqual(loaderRequest({language:'x86:LE:32:default',imageBase:'400000',loaderOptions:{a:true}}),{language:'x86:LE:32:default',imageBase:'400000',loaderOptions:{a:true}});
   const runtime={java:'/jdk/bin/java',ghidraHome:'/ghidra',classpath:'/c',jvm:[],user:'u',temp:'/t'};

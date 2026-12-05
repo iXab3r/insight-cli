@@ -25,7 +25,8 @@ const OLD_PORT=24030,HUB_PORT=24040,FP='native-legacy-test',USER='me.HOSTM';
 test('a legacy profile becomes a hub project; its copied working copy re-binds and publishes',{skip,timeout:1_800_000},async t=>{
   const root=await mkdtemp(join(tmpdir(),'insight-hub-legacy-native-')),analysis=join(root,'analysis'),roaming=join(root,'roaming');
   let server:TestServer|undefined,hub:Hub|undefined;
-  t.after(async()=>{await server?.stop();await hub?.shutdown();await rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:500});});
+  const layers:JvmNativeGhidra[]=[];
+  t.after(async()=>{await Promise.all(layers.map(l=>l.close()));await server?.stop();await hub?.shutdown();await rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:500});});
   const inputs=await nativeInputs({java,ghidraHome:home});
   const hex=createHash('sha256').update(root).digest('hex').slice(0,32),repository='insight_'+hex;
   const bytes=tinyPe(),sha256=createHash('sha256').update(bytes).digest('hex'),target='t_'+createHash('sha256').update('legacy:'+sha256).digest('hex').slice(0,32);
@@ -35,7 +36,7 @@ test('a legacy profile becomes a hub project; its copied working copy re-binds a
   const paths=legacyPaths(analysis,repository);
   const classes=await compileTestServer(inputs,join(root,'server-classes'));
   server=await startTestServer(inputs,classes,join(paths.server,'data'),OLD_PORT,repository,join(root,'old-server-home'));
-  const publisher=new JvmNativeGhidra(await nativeRuntime(inputs,join(root,'helpers'),join(root,'temp-publisher'),undefined,'publisher'));
+  const publisher=new JvmNativeGhidra(await nativeRuntime(inputs,join(root,'helpers'),join(root,'temp-publisher'),undefined,'publisher'));layers.push(publisher);
   const old={host:'127.0.0.1',port:OLD_PORT,runtimeFingerprint:FP,repository};
   const pe=join(root,'tiny.exe');await writeFile(pe,bytes);
   assert.equal((await publisher.importPublish({repository:old,file:pe,programPath:programPath(target),name:'tiny.exe',analysis:false})).state,'published');
@@ -65,7 +66,7 @@ test('a legacy profile becomes a hub project; its copied working copy re-binds a
   assert.deepEqual((await scanRepository(paths.repository))[0]!.checkouts.map(c=>c.user),['publisher'],'the old repository keeps its owners');
 
   // This client checks out the copy: Ghidra re-binds it to the hub and keeps the legacy work.
-  const me=new JvmNativeGhidra(await nativeRuntime(inputs,join(root,'helpers'),join(root,'temp-me'),undefined,USER));
+  const me=new JvmNativeGhidra(await nativeRuntime(inputs,join(root,'helpers'),join(root,'temp-me'),undefined,USER));layers.push(me);
   const repo={...await client.ensureGhidra(FP),repository};
   const copy:WorkingCopy={root:localPaths(analysis,roaming).context(session,target),programPath:programPath(target)};
   const status=await me.checkout(repo,copy);

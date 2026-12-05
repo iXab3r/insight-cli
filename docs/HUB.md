@@ -213,6 +213,15 @@ the open program onto the new version, so the context keeps serving without a re
 cannot (another repository address, a check-in whose reply was lost, an open transaction), it is
 stopped and the step runs on the closed working copy.
 
+**Ghidra processes on a client.** Two kinds, and none started per command: one worker per open
+context (its program stays open), and one native host per profile in the CLI owner
+(`InsightNativeHost`). The host runs every operation that needs no open program — checkout,
+status, closed-copy check-in/Update, import, export, release — and the file-level helpers (formats,
+function databases, version tracking), each request on its own thread. It starts on the first such
+request and stops after 10 minutes without one, when the owner exits, or before a runtime or profile
+change; on stop, running operations finish first. A request over its time limit stops the host
+(a Java thread cannot be stopped safely), so the next request starts a new one.
+
 **Cleanup.** Working copies: `merge --close`, idle cool-down, `gc`, as today. Binary cache: an
 entry may be removed when no context uses its target; it can be downloaded again. The hub deletes
 nothing by itself: removing a target, a project or history is an explicit command; a binary is

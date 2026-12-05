@@ -19,11 +19,12 @@ async function rejectsWith(promise:Promise<unknown>,code:string){await assert.re
 test('working copies publish, merge, refuse conflicts, re-bind and release with native Ghidra',{skip,timeout:1_800_000},async t=>{
   const directory=await mkdtemp(join(tmpdir(),'insight-wc-'));
   let server:TestServer|undefined;
-  t.after(async()=>{await server?.stop();await rm(directory,{recursive:true,force:true,maxRetries:5,retryDelay:500});});
+  const layers:JvmNativeGhidra[]=[];
+  t.after(async()=>{await Promise.all(layers.map(l=>l.close()));await server?.stop();await rm(directory,{recursive:true,force:true,maxRetries:5,retryDelay:500});});
   const inputs=await nativeInputs({java,ghidraHome:home});
   const classes=await compileTestServer(inputs,join(directory,'server'));
   server=await startTestServer(inputs,classes,join(directory,'data'),PORT,REPOSITORY,join(directory,'server-home-1'));
-  const client=async(user:string)=>new JvmNativeGhidra(await nativeRuntime(inputs,join(directory,'helpers'),join(directory,'temp-'+user),undefined,user));
+  const client=async(user:string)=>{const layer=new JvmNativeGhidra(await nativeRuntime(inputs,join(directory,'helpers'),join(directory,'temp-'+user),undefined,user));layers.push(layer);return layer;};
   const alice=await client('alice.HOSTA'),bob=await client('bob.HOSTB');
   let repo:RepositoryRef={host:'127.0.0.1',port:PORT,runtimeFingerprint:inputs.fingerprint,repository:REPOSITORY};
   const a:WorkingCopy={root:join(directory,'copies','a'),programPath:PROGRAM},b:WorkingCopy={root:join(directory,'copies','b'),programPath:PROGRAM};
@@ -86,7 +87,7 @@ test('working copies publish, merge, refuse conflicts, re-bind and release with 
   const worker=await alice.startWorker(repo,a,'headless');
   try{
     await rejectsWith(alice.checkin(repo,a,'busy'),'native.busy');
-    await rejectsWith(new JvmNativeGhidra(alice.runtime).update(repo,a),'native.busy');
+    const other=new JvmNativeGhidra(alice.runtime);layers.push(other);await rejectsWith(other.update(repo,a),'native.busy');
     assert.equal((await alice.status(repo,a)).version,4);
     await rejectsWith(alice.startWorker(repo,a,'headless'),'native.busy');
   }finally{await worker.stop();}

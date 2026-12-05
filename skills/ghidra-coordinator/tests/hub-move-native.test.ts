@@ -32,9 +32,10 @@ async function comment(n:JvmNativeGhidra,repo:RepositoryRef,copy:WorkingCopy,tex
 test('a project with three versions and an open checkout moves to another hub; the working copy re-binds and checks in',{skip,timeout:1_800_000},async t=>{
   const root=await mkdtemp(join(tmpdir(),'insight-hub-move-native-'));
   const a=await nativeHub(root,'hub-a',24000),b=await nativeHub(root,'hub-b',24010);
-  t.after(async()=>{await a.hub.shutdown();await b.hub.shutdown();await rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:500});});
+  const layers:JvmNativeGhidra[]=[];
+  t.after(async()=>{await Promise.all(layers.map(l=>l.close()));await a.hub.shutdown();await b.hub.shutdown();await rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:500});});
   const inputs=await nativeInputs({java,ghidraHome:home});
-  const client=async(user:string)=>new JvmNativeGhidra(await nativeRuntime(inputs,join(root,'helpers'),join(root,'temp-'+user),undefined,user));
+  const client=async(user:string)=>{const layer=new JvmNativeGhidra(await nativeRuntime(inputs,join(root,'helpers'),join(root,'temp-'+user),undefined,user));layers.push(layer);return layer;};
   const alice=await client('alice.HOSTA'),bob=await client('bob.HOSTB');
 
   const project=await a.client.project('move');

@@ -111,6 +111,25 @@ public final class InsightWcOps {
             }
         }finally{program.release(consumer);}
     }
+    /**
+     * Ends the copy's checkout and deletes its private file. In a long-lived process Ghidra may still hold that file's
+     * handles for a moment after an earlier operation (buffer files left to the collector, see InsightNativeHost), which
+     * Windows reports as in use. Ghidra ends the server checkout before it deletes the file, so only the deletion is
+     * left then: collect and delete the private file, for up to five seconds. A running worker never gets here: it
+     * holds the project lock, refused earlier as busy.
+     */
+    static void undoCheckout(Project project,DomainFile file,String path)throws Exception {
+        try{file.undoCheckout(false,true);return;}
+        catch(ghidra.util.exception.FileInUseException inUse){
+            var item=localItem(project,path);
+            for(int attempt=0;;attempt++){
+                System.gc();Thread.sleep(200);
+                try{item.delete(-1,ClientUtil.getUserName());break;}
+                catch(ghidra.util.exception.FileInUseException again){if(attempt>=25)throw again;}
+            }
+            project.getProjectData().refresh(true);
+        }
+    }
     /** Server checkouts made from this project directory that the copy does not hold (an interrupted checkout). */
     static void endStrayCheckouts(RepositoryAdapter repository,ProjectLocator locator,String path,long keep)throws Exception {
         String mine=ItemCheckoutStatus.getProjectPath(locator.toString(),false),user=repository.getUser().getName();
@@ -293,7 +312,7 @@ public final class InsightWcOps {
         if(lost>0){
             if(inUse)return Map.of("state","reopen");
             // The server holds this exact content as version `lost`: take a fresh checkout of the latest version instead of publishing it again.
-            file.undoCheckout(false,true);file=file(project,path);
+            undoCheckout(project,file,path);file=file(project,path);
             endStrayCheckouts(repository,project.getProjectLocator(),path,-1);
             require(file.checkout(false,MONITOR),"Ghidra refused the checkout");
             return Map.of("state","published","version",lost);
@@ -354,13 +373,13 @@ public final class InsightWcOps {
                     if(!q.get("force").getAsBoolean()&&(file.modifiedSinceCheckout()||file.canRecover()))
                         throw new Refusal("modified","The working copy has unpublished changes; publish or discard them, or release with force");
                     long id=file.getCheckoutStatus().getCheckoutId();
-                    file.undoCheckout(false,true);
+                    undoCheckout(project,file,path);
                     endStrayCheckouts(repository,locator,path,-1);
                     require(Arrays.stream(repository.getCheckouts(parent(path),leaf(path))).noneMatch(c->c.getCheckoutId()==id),"The server checkout remains");
                 }else endStrayCheckouts(repository,locator,path,-1);
                 return Map.of("state","released");
             }
-            if(operation.equals("discard")&&file.isCheckedOut()){file.undoCheckout(false,true);file=file(project,path);}
+            if(operation.equals("discard")&&file.isCheckedOut()){undoCheckout(project,file,path);file=file(project,path);}
             if(!file.isCheckedOut()){
                 if(file.isHijacked())throw new Refusal("invalid","The working copy holds a private file at "+path+"; it is kept");
                 endStrayCheckouts(repository,locator,path,-1);
