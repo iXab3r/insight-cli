@@ -15,7 +15,7 @@ import {ledgerDigest} from '../hub/ledger-store.js';
 import {type Attachment,type DiscoverScope,type Snapshot,array,discoverLimits,discoverScope,fail,identifier,integer,object,parseLease,rva,sha,string} from './model.js';
 import {packageVersion} from '../package-version.js';
 import {saveDashboard} from './dashboard.js';
-import {LedgerClient,fileSha256,findLedger,hubProjectName,openLedger,readLedger} from './client.js';
+import {LedgerClient,findLedger,hubProjectName,openLedger,readLedger} from './client.js';
 import {legacyRows} from './legacy.js';
 
 type Access=<T>(c:CommandContext,action:(workspace:Workspace)=>Promise<T>)=>Promise<T>;
@@ -120,7 +120,7 @@ async function importLegacy(ledger:LedgerClient,directory:string,dryRun:boolean,
   const present:Attachment[]=[],missing:Attachment[]=[];
   for(const a of legacy.attachments){
     const path=artifacts.path({id:a.id,kind:'input',sha256:a.sha256,size:a.size});
-    const ok=await stat(path).then(s=>s.isFile()&&s.size===a.size,()=>false)&&await fileSha256(path)===a.sha256;
+    const ok=await stat(path).then(s=>s.isFile()&&s.size===a.size,()=>false);
     (ok?present:missing).push(a);
   }
   const counts=Object.fromEntries(Object.entries(legacy.rows).map(([t,r])=>[t,r.length]));
@@ -262,10 +262,9 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
     command('evidence','Download and locate a retained content-addressed work attachment',async({options:o},c)=>{
       const digest=sha(o.sha256),size=integer(o.size,1,4*1024*1024*1024);
       const path=localPaths(analysisDirectory(c),c.appArguments.RoamingAppDataDirectory).blobCache(digest);
-      const cached=await stat(path).then(s=>s.isFile()&&s.size===size&&fileSha256(path).then(h=>h===digest),()=>false);
+      const cached=await stat(path).then(s=>s.isFile()&&s.size===size,()=>false);
       // Blobs belong to the hub, not to a project: no hub project is needed (or created) to download one.
-      if(!cached){const {hub}=await findLedger(c,connect);await hub.getBlob(digest,path);
-        if((await stat(path)).size!==size)fail('binding','Retained attachment size differs from --size.');}
+      if(!cached){const {hub}=await findLedger(c,connect);await hub.getBlob(digest,path);}
       return {sha256:digest,size,path,hubProject:hubProjectName(c)};
     },{permission:Permission.ReadOnly,options:[{flags:'--sha256 <sha>',description:'Retained attachment hash',required:true},{flags:'--size <bytes>',description:'Retained attachment size',required:true}]}),
   ])];

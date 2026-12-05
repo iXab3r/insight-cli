@@ -137,7 +137,6 @@ const fields=[
   ['java','--java <path>','Java 21 JDK executable'],
   ['ghidraHome','--ghidra-home <path>','Ghidra 12.1.2 installation'],
   ['mcpJar','--mcp-jar <path>','Optional override of the packaged verified GhidraMCP runtime'],
-  ['mcpJarSha256','--mcp-jar-sha256 <sha>','Expected runtime artifact digest'],
   ['initialImportSeconds','--initial-import-seconds <seconds>','Initial import/analysis budget (default 3600, range 1–86400 seconds)'],
   ['saveSeconds','--save-seconds <seconds>','Native save/export budget (default 120, range 1–3600 seconds)'],
   ['maxContexts','--max-contexts <count>','Concurrent contexts (default 4, maximum 16)'],

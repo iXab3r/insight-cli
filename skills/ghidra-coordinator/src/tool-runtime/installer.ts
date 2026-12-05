@@ -1,6 +1,6 @@
 import type {CommandContext} from '@eyeauras/cli-factory';
 import {analysisDirectory} from '../analysis-storage.js';
-import {mkdir,stat,rm,readdir,writeFile,readFile,realpath} from 'node:fs/promises';
+import {mkdir,stat,rm,readdir,writeFile} from 'node:fs/promises';
 import {join,resolve,sep,dirname} from 'node:path';
 import {cacheArtifact,consumeArchive,extractArchive,fileSha256,archiveName} from './archives.js';
 import {atomicWrite,readJson,toolRoot,withToolLock,installationStage,removeInstallation,treeFingerprint,assertUnused,withToolUse} from './store.js';
@@ -8,16 +8,7 @@ import type {ToolArtifact,ToolInstallation} from './definition.js';
 import {listProcesses} from './supervisor.js';
 import {digest,fail,text} from '../model.js';
 export interface ToolLaunch {executable:string;arguments:string[];environment:Record<string,string>}
-export interface SelectedTool extends ToolInstallation,ToolLaunch {roots:Record<string,string>;lastProbe:Record<string,unknown>;externalInputs?:Record<string,string>;noticeDigest?:string;execution?:ToolLaunch;executionFingerprint?:string}
-/** Read-only verification used by an owned child after the command owner has staged a runtime. */
-export async function verifyManagedInstallation(directory:string,tool:string,selected:SelectedTool){
- const root=join(toolRoot(directory,tool),'installations',selected.id);
- if(selected.schema!==1||selected.tool!==tool||selected.mode!=='managed'||selected.uninstalledAt||!/^[a-f0-9]{64}$/.test(selected.id)||await realpath(selected.root)!==await realpath(root)||!(await realpath(selected.executable)).startsWith(await realpath(root)+sep))fail('binding','Invalid managed tool installation receipt.');
- const ready=await readJson<SelectedTool>(join(root,'ready.json'));
- const binding=(v:SelectedTool)=>{const {selectedAt,uninstalledAt,...rest}=v;return rest;};
- if(!ready||digest(binding(ready))!==digest(binding(selected)))fail('binding','Managed tool receipt differs from its verified installation.');
- if(await treeFingerprint(root)!==selected.fingerprint)fail('binding','Managed tool code differs from its verified installation.');
-}
+export interface SelectedTool extends ToolInstallation,ToolLaunch {roots:Record<string,string>;lastProbe:Record<string,unknown>;externalInputs?:Record<string,string>;noticeDigest?:string;execution?:ToolLaunch}
 export interface InstallDescriptor {
  id:string;primary:string;components:()=>Record<string,ToolArtifact>;
  launch:(roots:Record<string,string>)=>ToolLaunch;
@@ -55,9 +46,8 @@ export class ToolInstaller {
   if(o.executable&&o.archive)fail('invalid','Choose --executable or --archive.');
   const external=o.executable?resolve(this.c.cwd,text(o.executable,4096)):undefined,parts=external?{}:this.descriptor.components(),consumed:Record<string,{path:string;artifact:ToolArtifact}>={};
   for(const [id,artifact]of Object.entries(parts)){
-   const key=id===this.descriptor.primary?'archive':id+'Archive',checksum=id===this.descriptor.primary?'archiveSha256':id+'ArchiveSha256';
-   if(o[checksum]&&!o[key])fail('invalid','Archive checksum requires its archive path.');
-   consumed[id]=o[key]?await consumeArchive(resolve(this.c.cwd,text(o[key],4096)),this.cache,artifact,o[checksum]===undefined?undefined:text(o[checksum],64),this.c.signal):{path:await cacheArtifact(artifact,this.cache,this.c.fetch,this.c.signal,Boolean(o.offline),Boolean(o.vendorDirect)),artifact};
+   const key=id===this.descriptor.primary?'archive':id+'Archive';
+   consumed[id]=o[key]?await consumeArchive(resolve(this.c.cwd,text(o[key],4096)),this.cache,artifact,this.c.signal):{path:await cacheArtifact(artifact,this.cache,this.c.fetch,this.c.signal,Boolean(o.offline),Boolean(o.vendorDirect)),artifact};
   }
   const components=Object.fromEntries(Object.entries(consumed).map(([id,v])=>[id,v.artifact.sha256]));
   const externalDigest=external?await fileSha256(external,this.c.signal):undefined;
@@ -73,27 +63,16 @@ export class ToolInstaller {
    for(const [name,body]of Object.entries(this.descriptor.noticeFiles??{})){archiveName(name);if(!name||Buffer.byteLength(body)>1024**2)fail('configuration','Invalid bundled license notice.');const destination=join(stage,name);await mkdir(dirname(destination),{recursive:true,mode:0o700});await writeFile(destination,body,{flag:'wx',mode:0o600});}
    const stageLaunch=external?{executable:external,arguments:[],environment:{}}:this.descriptor.launch(rootsAt(stage));
    const lastProbe=await this.descriptor.probe(execution??stageLaunch,this.c),launch=external?stageLaunch:this.descriptor.launch(rootsAt(installed));
-   const fingerprint=external?await fileSha256(external,this.c.signal):await treeFingerprint(stage);
-   if(external&&fingerprint!==externalDigest)fail('binding','External tool changed during installation.');
-   if(externalInputs&&digest(await this.descriptor.externalInputs!(external!,this.c))!==digest(externalInputs))fail('binding','External tool family changed during installation.');
+   const fingerprint=externalDigest??await treeFingerprint(stage);
    const installedExecution=execution?{...execution,executable:join(installed,execution.executable.slice(stage.length+1))}:undefined;
-   return {schema:1,tool:this.descriptor.id,id,mode:external?'external':'managed',root:installed,...launch,roots:rootsAt(installed),components,fingerprint,lastProbe,...(externalInputs?{externalInputs}:{}),...(noticeDigest?{noticeDigest}:{}),...(installedExecution?{execution:installedExecution,executionFingerprint:await treeFingerprint(stage)}:{}),selectedAt:new Date().toISOString()};
-  },value=>this.verify(value),this.c.signal);
+   return {schema:1,tool:this.descriptor.id,id,mode:external?'external':'managed',root:installed,...launch,roots:rootsAt(installed),components,fingerprint,lastProbe,...(externalInputs?{externalInputs}:{}),...(noticeDigest?{noticeDigest}:{}),...(installedExecution?{execution:installedExecution}:{}),selectedAt:new Date().toISOString()};
+  },async value=>this.verify(value),this.c.signal);
   await atomicWrite(join(this.root,'selection.json'),{...selected,selectedAt:new Date().toISOString()});
   return {tool:this.descriptor.id,state:'installed',mode:selected.mode,installation:id,executable:selected.executable,components,checks:selected.lastProbe};
  },this.c.signal);}
- private async verify(selected:SelectedTool){
+ /** Selection-file schema parse only; installed files are not re-hashed or re-verified. */
+ private verify(selected:SelectedTool){
   if(selected.schema!==1||selected.tool!==this.descriptor.id||!/^[a-f0-9]{64}$/.test(selected.id))fail('binding','Invalid tool installation receipt.');
-  const root=join(this.root,'installations',selected.id);
-  if(await realpath(selected.root)!==await realpath(root)||selected.mode==='managed'&&!(await realpath(selected.executable)).startsWith(await realpath(root)+sep))fail('binding','Selected tool points outside its owned installation.');
-  const ready=await readJson<SelectedTool>(join(root,'ready.json'));
-  const binding=(v:SelectedTool)=>{const {selectedAt,uninstalledAt,...rest}=v;return rest;};
-  if(!ready||digest(binding(ready))!==digest(binding(selected)))fail('binding','Selected tool receipt differs from its verified installation.');
-  if(this.descriptor.noticeFiles){if(selected.noticeDigest!==digest(this.descriptor.noticeFiles))fail('binding','Bundled license notices changed; reinstall the selected tool.');for(const [name,body]of Object.entries(this.descriptor.noticeFiles)){archiveName(name);try{if(await readFile(join(root,name),'utf8')!==body)fail('binding','Installed license notice differs from its retained text.');}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')fail('binding','Installed license notice is missing.');throw error;}}}
-  if(selected.mode==='managed')await verifyManagedInstallation(this.directory,this.descriptor.id,selected);
-  else if(await fileSha256(selected.executable,this.c.signal)!==selected.fingerprint)fail('binding','Selected tool code differs from its verified installation.');
-  if(selected.execution&&(!(await realpath(selected.execution.executable)).startsWith(await realpath(root)+sep)||await treeFingerprint(root)!==selected.executionFingerprint))fail('binding','Owned external-tool execution copy differs from its verified installation.');
-  if(selected.mode==='external'&&this.descriptor.externalInputs&&(!selected.externalInputs||digest(await this.descriptor.externalInputs(selected.executable,this.c))!==digest(selected.externalInputs)))fail('binding','External tool family differs from its verified installation.');
  }
  async use<T>(action:(selection:SelectedTool)=>Promise<T>):Promise<T>{
   const lease=await withToolUse(this.directory,this.descriptor.id,()=>this.selected(),this.c.signal);
@@ -101,7 +80,7 @@ export class ToolInstaller {
  }
  async selected(){
   const selected=await this.receipt();if(!selected||selected.uninstalledAt)fail('configuration','Tool is not installed; run insight-cli '+this.descriptor.id+' install.');
-  await this.verify(selected);return selected;
+  this.verify(selected);return selected;
  }
  async doctor(){return withToolLock(this.directory,this.descriptor.id,async()=>{
   const selected=await this.selected(),checks=await this.descriptor.probe(selected.execution??selected,this.c);

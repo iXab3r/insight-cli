@@ -56,7 +56,6 @@ export function lifecycleCommands(tool:ToolDefinition):CommandDefinition[]{
   const offline={flags:'--offline',description:'Use verified local archives and cache without network access'};
   const vendor=tool.vendorDirect?[{flags:'--vendor-direct',description:'Explicitly acquire pinned non-redistributable bytes from the named vendor'}]:[];
   const source=[...vendor,{flags:'--archive <path>',description:'Install from a local tool archive'},
-    {flags:'--archive-sha256 <sha256>',description:'Expected SHA256 of the local tool archive'},
     {flags:'--executable <path>',description:'Use an external executable; its files are never deleted'},offline];
   const leaf=(name:keyof ToolLifecycle,description:string,permission:string,options:CommandDefinition['options'])=>
     command(name,description,({options:o},c)=>tool.lifecycle[name]!(o,c),{permission,options});

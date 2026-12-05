@@ -1,6 +1,6 @@
-import {mkdir,open,rename,rm,readFile,readdir,lstat,realpath} from 'node:fs/promises';
+import {mkdir,open,rename,rm,readFile,readdir,lstat,realpath,readlink} from 'node:fs/promises';
 import {createReadStream,existsSync} from 'node:fs';
-import {dirname,basename,join,resolve,relative,sep} from 'node:path';
+import {dirname,basename,join,resolve,relative} from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {CliError} from '@eyeauras/cli-factory';
@@ -89,23 +89,18 @@ export async function installationStage<T>(root:string,id:string,prepare:(stage:
 }
 export async function removeInstallation(root:string,id:string){
  if(!/^[a-f0-9]{64}$/.test(id))fail('binding','Invalid installation identity.');
- const path=join(root,'installations',id);let actual:string;
- try{actual=await realpath(path);}catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')return;throw e;}
- if(actual!==join(await realpath(root),'installations',id))fail('binding','Owned installation path was replaced by an external link.');
- await rm(path,{recursive:true,force:true});
+ await rm(join(root,'installations',id),{recursive:true,force:true});
 }
 export async function treeFingerprint(root:string){
- const hash=createHash('sha256'),canonicalRoot=await realpath(root);let count=0;
+ const hash=createHash('sha256');let count=0;
  async function visit(path:string):Promise<void>{
   for(const name of (await readdir(path)).sort()){
    if(path===root&&name==='ready.json')continue;
    const at=join(path,name),st=await lstat(at);if(++count>100000)fail('limit','Tool installation exceeds its file bound.');
    hash.update(relative(root,at).replaceAll('\\','/')+'\0');
    if(st.isDirectory())await visit(at);
-   else if(st.isSymbolicLink()){
-    const destination=await realpath(at);if(!destination.startsWith(canonicalRoot+sep))fail('binding','Installed component link escapes its owned directory.');
-    hash.update('link:'+relative(canonicalRoot,destination));
-   }else if(st.isFile()){const leaf=createHash('sha256');for await(const b of createReadStream(at))leaf.update(b);hash.update('file:'+st.size+':'+leaf.digest('hex')+'\0');}
+   else if(st.isSymbolicLink())hash.update('link:'+(await readlink(at)).replaceAll('\\','/')+'\0');
+   else if(st.isFile()){const leaf=createHash('sha256');for await(const b of createReadStream(at))leaf.update(b);hash.update('file:'+st.size+':'+leaf.digest('hex')+'\0');}
    else fail('binding','Unsupported tool installation entry.');
   }
  }

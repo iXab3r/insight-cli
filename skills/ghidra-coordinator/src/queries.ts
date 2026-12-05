@@ -9,8 +9,6 @@ import {nativeQueries,qualifyQuery,queryDescription} from './query-policy.js';
 
 interface Query {path:string;command:string;params:Parameter[]}
 const catalog=JSON.parse(readFileSync(new URL('../../references/queries.json',import.meta.url),'utf8')) as {source:string;tools:Query[]};
-if(catalog.source!=='57e37a8bf388b1279cff46378f85be1554548f61'||catalog.tools.length!==74)
-  throw Error('Installed query contracts differ from the pinned facade build.');
 function value(result:unknown) {
   if(result===undefined||result===null)fail('partial','Query did not return its result.');
   let encoded;try{encoded=JSON.stringify(result);}catch{fail('partial','Query returned malformed JSON.');}

@@ -1,8 +1,8 @@
-import {lstat,mkdir,realpath,rename,unlink,writeFile} from 'node:fs/promises';
-import {join,resolve} from 'node:path';
+import {mkdir,rename,unlink,writeFile} from 'node:fs/promises';
+import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {type Workspace} from '../workspace.js';
-import {type Snapshot,fail,identifier} from './model.js';
+import {type Snapshot,identifier} from './model.js';
 
 const queues=new WeakMap<Workspace,Promise<unknown>>();
 const escape=(value:string)=>value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
@@ -78,7 +78,6 @@ export async function saveDashboard(workspace:Workspace,read:()=>Promise<Snapsho
   const pending=previous.catch(()=>{}).then(async()=>{
     const snapshot=await read(),directory=join(workspace.directory,'work-views');
     await mkdir(directory,{recursive:true,mode:0o700});
-    if((await lstat(directory)).isSymbolicLink()||await realpath(directory)!==resolve(directory))fail('storage','Dashboard directory is not profile-owned.');
     const path=output??join(directory,projectId+'.html');
     if(output)await writeFile(path,dashboardHtml(snapshot),{flag:'wx',mode:0o600});
     else{

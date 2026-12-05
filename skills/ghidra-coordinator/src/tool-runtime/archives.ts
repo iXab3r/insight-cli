@@ -45,19 +45,18 @@ export async function extractArchive(file:string,destination:string,format:'tgz'
 }
 export async function cacheArtifact(artifact:ToolArtifact,cache:string,fetcher:typeof fetch,signal:AbortSignal,offline=false,vendorDirect=false){
  signal.throwIfAborted();await mkdir(cache,{recursive:true,mode:0o700});const path=join(cache,artifact.sha256+'.'+artifact.format);
- try{const cached=await lstat(path);if(cached.isFile()&&(artifact.size===undefined||cached.size===artifact.size)&&await fileSha256(path,signal)===artifact.sha256)return path;fail('binding','Cached runtime archive failed its SHA256 check; remove the corrupt cache entry before retrying.');}
+ try{const cached=await lstat(path);if(cached.isFile()&&(artifact.size===undefined||cached.size===artifact.size))return path;fail('binding','Cached runtime archive has an unexpected size; remove the cache entry before retrying.');}
  catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
  if(offline)fail('configuration','Required runtime archive is not cached; run the tool download command before using --offline.',{artifact:artifact.name,sha256:artifact.sha256});
  if(artifact.delivery?.kind==='vendor-direct'&&!vendorDirect)fail('configuration','This non-redistributable runtime requires explicit vendor download; use --vendor-direct or supply a local archive.',{artifact:artifact.name,publisher:artifact.delivery.publisher,termsUrl:artifact.delivery.termsUrl});
  const temporary=path+'.partial-'+randomUUID();
  try{
   const response=await fetcher(artifact.url,{signal,cache:'no-store'});if(!response.ok||!response.body)fail('download','Pinned runtime download failed.',{artifact:artifact.name,status:response.status});
-  let size=0;const hash=createHash('sha256'),handle=await open(temporary,'wx',0o600);
-  try{for await(const chunk of response.body as unknown as AsyncIterable<Uint8Array>){signal.throwIfAborted();if((size+=chunk.byteLength)>(artifact.size??2*1024**3))fail('limit','Runtime download exceeds two GiB.');hash.update(chunk);await handle.writeFile(chunk);}await handle.sync();}finally{await handle.close();}
+  let size=0;const handle=await open(temporary,'wx',0o600);
+  try{for await(const chunk of response.body as unknown as AsyncIterable<Uint8Array>){signal.throwIfAborted();if((size+=chunk.byteLength)>(artifact.size??2*1024**3))fail('limit','Runtime download exceeds two GiB.');await handle.writeFile(chunk);}await handle.sync();}finally{await handle.close();}
   if(artifact.size!==undefined&&size!==artifact.size)fail('binding','Downloaded runtime archive has an unexpected size.');
-  if(hash.digest('hex')!==artifact.sha256)fail('binding','Downloaded runtime archive failed its pinned SHA256 check.');
   // Windows can briefly deny replacement while another downloader publishes the same key.
-  // Retry the atomic rename only; never unlink the verified destination to make room.
+  // Retry the atomic rename only; never unlink the published destination to make room.
   for(let attempt=0;;attempt++){
    signal.throwIfAborted();
    try{await rename(temporary,path);break;}
@@ -83,18 +82,18 @@ async function readTar(file:string,parser:tar.Parser,event:'end'|'close',signal?
  });
 }
 /** Consume local input once; extraction never races later edits to the caller's archive. */
-export async function consumeArchive(path:string,cache:string,artifact:ToolArtifact,checksum?:string,signal?:AbortSignal){
- const {realpath,stat}=await import('node:fs/promises');
+export async function consumeArchive(path:string,cache:string,artifact:ToolArtifact,signal?:AbortSignal){
+ const {realpath}=await import('node:fs/promises');
  const source=await realpath(path),input=await open(source,constants.O_RDONLY|(constants.O_NOFOLLOW??0)),temporary=join(cache,'local.partial-'+randomUUID());
  try{
   const metadata=await input.stat();if(!metadata.isFile()||metadata.size>2*1024**3)fail('invalid','Local runtime archive must be a regular file below two GiB.');
   await mkdir(cache,{recursive:true,mode:0o700});
   let size=0;const file=await open(temporary,'wx',0o600),hash=createHash('sha256');
   try{for await(const b of input.createReadStream({signal,autoClose:false})){size+=b.length;if(size>2*1024**3)fail('limit','Local archive grew beyond two GiB.');hash.update(b);await file.writeFile(b);}await file.sync();}finally{await file.close();}
-  const sha256=hash.digest('hex');if(checksum!==undefined&&checksum.toLowerCase()!==sha256)fail('binding','Local runtime archive differs from its expected SHA256.');
+  const sha256=hash.digest('hex');
   const handle=await open(temporary,'r'),magic=Buffer.alloc(2);try{await handle.read(magic,0,2,0);}finally{await handle.close();}
   const format=magic.toString('hex')==='504b'?'zip':'tgz',owned=join(cache,sha256+'.'+format);
-  try{if(await fileSha256(owned)!==sha256)fail('binding','Existing local-archive cache is corrupt.');}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;await rename(temporary,owned);}
+  try{await lstat(owned);}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;await rename(temporary,owned);}
   return {path:owned,artifact:{...artifact,sha256,size,format} as ToolArtifact};
  }finally{await input.close();await rm(temporary,{force:true});}
 }

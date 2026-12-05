@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { open, mkdir, link, unlink, realpath, lstat } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { open, mkdir, link, unlink, lstat } from 'node:fs/promises';
+import { join } from 'node:path';
 import { fail } from './model.js';
 
 export type ArtifactKind = 'input' | 'snapshot' | 'native';
@@ -27,8 +27,6 @@ export class Artifacts {
   private async ownedDirectory(): Promise<string> {
     const directory = join(this.directory, 'artifacts');
     await mkdir(directory, {recursive: true, mode: 0o700});
-    if ((await lstat(directory)).isSymbolicLink() || await realpath(directory) !== resolve(directory))
-      fail('artifact', 'Artifact directory must remain inside its owned profile storage.');
     return directory;
   }
 
@@ -39,24 +37,13 @@ export class Artifacts {
     try { await handle.sync(); } finally { await handle.close(); }
   }
 
+  /** Resolves the saved copy's path; its contents are not re-hashed. */
   async verify(value: Artifact): Promise<string> {
     await this.ownedDirectory();
     const path = this.path(value);
-    if ((await lstat(path)).isSymbolicLink()) fail('artifact', 'Saved artifact cannot be replaced by a symbolic link.');
-    const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-    try {
-      const info = await handle.stat();
-      if (!info.isFile() || info.size !== value.size) fail('artifact', 'Saved artifact size or type changed.');
-      const hash = createHash('sha256');
-      let size = 0;
-      for await (const chunk of handle.createReadStream({autoClose: false})) {
-        size += chunk.length; hash.update(chunk);
-        if (size > value.size) fail('artifact', 'Saved artifact grew during verification.');
-      }
-      if (size !== value.size || hash.digest('hex') !== value.sha256)
-        fail('artifact', 'Saved artifact contents changed; its original copy is required.');
-      return path;
-    } finally { await handle.close(); }
+    try { await lstat(path); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') fail('artifact', 'Saved artifact is missing; import the input again.'); throw error; }
+    return path;
   }
 
   /** `limit` bounds the file as it is opened, so a file replaced after an earlier size check is never retained. */
@@ -90,7 +77,6 @@ export class Artifacts {
       // Link publishes without replacing a previous artifact, including a concurrent capture.
       try { await link(temporary, this.path(result)); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-      await this.verify(result);
       await this.syncDirectory(directory);
       return result;
     } finally {

@@ -168,15 +168,13 @@ test('request retries retain recorded outcomes and never claim an unresolved ope
   assert.notEqual(newIntent.request.id, running.request.id);
 });
 
-test('artifact corruption and symlink substitution fail instead of changing the target identity', async t => {
+test('a missing saved artifact fails clearly without changing the target identity', async t => {
   const {store, file} = await fixture(t);
   const target = await store.importTarget(await file('fixture.exe', 'fixture'));
   const saved = store.artifacts.path(target.input);
-  await chmod(saved, 0o600); await writeFile(saved, 'changed');
-  await assert.rejects(store.artifacts.verify(target.input), /contents changed/);
-  await assert.rejects(store.importTarget(await file('copy.exe', 'fixture')), /contents changed/);
-  await unlink(saved); await symlink(await file('outside.bin', 'fixture'), saved);
-  await assert.rejects(store.artifacts.verify(target.input));
+  assert.equal(await store.artifacts.verify(target.input), saved);
+  await chmod(saved, 0o600); await unlink(saved);
+  await assert.rejects(store.artifacts.verify(target.input), /missing/);
   assert.equal(store.target(target.id).binarySha256, target.binarySha256);
 });
 

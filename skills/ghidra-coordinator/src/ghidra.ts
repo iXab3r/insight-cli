@@ -3,7 +3,7 @@ import {launchProcess} from './tool-runtime/supervisor.js';
 import { fileURLToPath } from 'node:url';
 import {type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, open, readFile, readdir, cp, realpath, stat } from 'node:fs/promises';
+import { mkdir, open, readFile, readdir, cp, stat } from 'node:fs/promises';
 import { join, delimiter, resolve, isAbsolute, sep } from 'node:path';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -32,9 +32,8 @@ export class GhidraRuntime implements Publisher {
   private async launch(t: Target, label: string, role: Binding['role']): Promise<Binding> {
     assertIdentity(t, { ...t, profile: this.context.profile.name, server: String(this.context.profile.values.server) });
     const values = this.context.profile.values;
-    const java = text(values.java), home = text(values.ghidraHome), jar = text(values.mcpJar), expected = text(values.mcpJarSha256).toLowerCase();
+    const java = text(values.java), home = text(values.ghidraHome), jar = text(values.mcpJar);
     if (![java, home, jar].every(isAbsolute)) fail('configuration', 'Java, Ghidra home and MCP jar must be absolute paths.');
-    if (createHash('sha256').update(await readFile(jar)).digest('hex') !== expected) fail('binding', 'GhidraMCP jar SHA256 does not match the configured artifact.');
     const root = join(this.directory, 'processes', label);
     if (resolve(root).split(sep).some(p => p.startsWith('.'))) fail('configuration', 'Ghidra project AppData path contains a hidden component; use a supported OS AppData root.');
     await mkdir(root, { recursive: true, mode: 0o700 });
@@ -53,7 +52,7 @@ export class GhidraRuntime implements Publisher {
     const bridgeToken = bridgeSecret ? randomUUID() + randomUUID() : undefined;
     if (bridgeSecret && bridgeToken) await this.context.secrets.set(bridgeSecret, bridgeToken);
     const log = await open(join(root, 'process.log'), 'a', 0o600);
-    const child = await launchProcess(this.context.appArguments.AppDataDirectory,{tool:'ghidra',role:'prototype-'+role,installation:expected},java, ['-Xmx768m', '-Djava.awt.headless=true', '-Dghidra.home=' + home, '-Dapplication.name=GhidraMCP', '-Duser.home=' + root, '-Djava.io.tmpdir=' + root, '-cp', jars.join(delimiter), 'com.xebyte.headless.GhidraMCPHeadlessServer', '--bind', '127.0.0.1', '--port', String(port)], {
+    const child = await launchProcess(this.context.appArguments.AppDataDirectory,{tool:'ghidra',role:'prototype-'+role,installation:createHash('sha256').update(await readFile(jar)).digest('hex')},java, ['-Xmx768m', '-Djava.awt.headless=true', '-Dghidra.home=' + home, '-Dapplication.name=GhidraMCP', '-Duser.home=' + root, '-Djava.io.tmpdir=' + root, '-cp', jars.join(delimiter), 'com.xebyte.headless.GhidraMCPHeadlessServer', '--bind', '127.0.0.1', '--port', String(port)], {
       cwd: root, detached: true, stdio: ['ignore', log.fd, log.fd], windowsHide: true,
       env: { PATH: this.context.environment.PATH ?? process.env.PATH, HOME: root, TMPDIR: root, XDG_RUNTIME_DIR: this.directory,
         GHIDRA_SERVER_HOST: url.hostname, GHIDRA_SERVER_PORT: url.port || '13100', GHIDRA_SERVER_USER: user, GHIDRA_SERVER_PASSWORD: password,
@@ -99,7 +98,7 @@ export class GhidraRuntime implements Publisher {
     const root = resolve(b.projectDirectory);
     if (!root.startsWith(resolve(this.directory, 'processes') + sep)) fail('binding', 'Process stage is outside the selected profile.');
     const saved = object(JSON.parse(await readFile(join(root, 'process.json'), 'utf8'))) as unknown as Binding;
-    if (saved.pid !== b.pid || saved.endpoint !== b.endpoint || saved.role !== b.role || saved.bridgeSecret !== b.bridgeSecret || await realpath(root) !== root)
+    if (saved.pid !== b.pid || saved.endpoint !== b.endpoint || saved.role !== b.role || saved.bridgeSecret !== b.bridgeSecret)
       fail('binding', 'Owned process receipt does not match the requested binding.');
     assertIdentity(saved.identity, t);
     return root;

@@ -23,7 +23,7 @@ export function binaryCommands(workspace:(c:CommandContext)=>Workspace):CommandD
   await atomicWrite(plan,{schema:1,mode,input,view,filter:o.filter===undefined?undefined:text(o.filter,4096),limit,offset,...edit});
   const result=await runTool(c,{tool:'binary',role:mode,executable:helper,arguments:[plan],timeoutMs:60000,maxOutputBytes:8*1024**2,nativeDeadline:true,target:target.id,metadata:{view,helperSha256:await fileSha256(helper)}});
   let observation;try{observation=JSON.parse(result.stdout);}catch{throw new CliError('Binary parser did not return complete bounded JSON.',{code:'tool.partial',result:{process:result.process,diagnostics:result.diagnostics}});}
-  if(!['completed','partial'].includes(observation?.state)||typeof observation.complete!=='boolean')fail('partial','Binary query receipt was not verified.',{process:result.process,diagnostics:result.diagnostics});if(await fileSha256(input)!==target.binarySha256)fail('binding','Immutable binary changed during inspection.');
+  if(!['completed','partial'].includes(observation?.state)||typeof observation.complete!=='boolean')fail('partial','Binary query receipt was not verified.',{process:result.process,diagnostics:result.diagnostics});
   const warnings=result.stderr.trim(),value={...observation,...(warnings?{state:'partial',complete:false,reason:'native_parser_diagnostics',warnings:warnings.slice(0,4096),warningsTruncated:warnings.length>4096}:{}),target:target.id,inputSha256:target.binarySha256,process:result.process,elapsedMs:result.elapsedMs,diagnostics:result.diagnostics};
   if(mode==='edit-subsystem'){
    if(!value.complete)fail('partial','Native parser diagnostics prevent accepting the copied edit.',value);

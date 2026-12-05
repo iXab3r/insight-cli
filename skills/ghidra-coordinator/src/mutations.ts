@@ -7,7 +7,6 @@ import {mutationInputs} from './mutation-inputs.js';
 
 interface Mutation {path:string;command:string;access:'WRITE'|'DESTRUCTIVE';params:Parameter[]}
 const catalog=JSON.parse(readFileSync(new URL('../../references/mutations.json',import.meta.url),'utf8')) as {source:string;tools:Mutation[]};
-if(catalog.source!=='57e37a8bf388b1279cff46378f85be1554548f61')throw Error('Installed mutation contracts differ from the pinned build.');
 /** Concrete pinned edit leaves; each runs on the context's worker and saves the working copy. */
 export function mutationCommands(research:(context:CommandContext)=>Research):CommandDefinition[] {
   const groups=new Map<string,CommandDefinition[]>();

@@ -94,22 +94,20 @@ export class RuntimeManager {
   if(managedGhidraDebugger())for(const item of (await ghidraDebuggerInstaller(this.c).download(offline)).items)items.push({name:'LLDB/Python',path:item.path,sha256:item.sha256,license:item.license});
   return {state:'downloaded',ghidraVersion:catalog.ghidraVersion,javaVersion:catalog.javaVersion,items};
  }
- private async archive(artifact:RuntimeArtifact,provided:unknown,checksum:unknown,offline:boolean){
+ private async archive(artifact:RuntimeArtifact,provided:unknown,offline:boolean){
   if(provided===undefined)return {path:await cacheArtifact(artifact,join(this.root,'cache'),this.c.fetch,this.c.signal,offline),artifact};
-  return consumeArchive(resolve(this.c.cwd,text(provided,4096)),join(this.root,'cache'),artifact,checksum===undefined?undefined:text(checksum,64),this.c.signal);
+  return consumeArchive(resolve(this.c.cwd,text(provided,4096)),join(this.root,'cache'),artifact,this.c.signal);
  }
 
  async install(o:Record<string,unknown>){return withToolLock(this.directory,'ghidra',async()=>{
   await assertUnused(this.directory,'ghidra');
   if(o.executable&&o.archive)fail('invalid','Choose --executable or --archive.');
-  if(o.archiveSha256&&!o.archive||o.javaArchiveSha256&&!o.javaArchive)fail('invalid','Archive checksum requires its archive path.');
-  if(o.debuggerArchiveSha256&&!o.debuggerArchive)fail('invalid','Debugger archive checksum requires its archive path.');
-  if((o.debuggerArchive||o.debuggerArchiveSha256)&&!managedGhidraDebugger())fail('unsupported','A managed debugger archive requires macOS 15+ ARM64.');
+  if(o.debuggerArchive&&!managedGhidraDebugger())fail('unsupported','A managed debugger archive requires macOS 15+ ARM64.');
   const catalog=runtimeCatalog(),offline=Boolean(o.offline),external=o.executable?await externalGhidra(resolve(this.c.cwd,text(o.executable,4096))):undefined;
-  const ghidra=external?undefined:await this.archive(catalog.ghidra,o.archive,o.archiveSha256,offline);
+  const ghidra=external?undefined:await this.archive(catalog.ghidra,o.archive,offline);
   const java=o.java?await realpath(resolve(this.c.cwd,text(o.java,4096))):undefined;
   if(java&&o.javaArchive)fail('invalid','Choose --java or --java-archive.');
-  const jdk=java?undefined:await this.archive(catalog.java,o.javaArchive,o.javaArchiveSha256,offline);
+  const jdk=java?undefined:await this.archive(catalog.java,o.javaArchive,offline);
   const identity=digest({schema:1,platform:process.platform,architecture:process.arch,external,java,ghidra:ghidra?.artifact.sha256,jdk:jdk?.artifact.sha256,bridge:pinnedMcpJar});
   const receipt=await installationStage<Record<string,unknown>>(this.root,identity,async(temporary,installation)=>{
     let ghidraHome=external,nativeOverlay:RuntimeArtifact|undefined;
@@ -137,7 +135,7 @@ export class RuntimeManager {
   },async receipt=>{
   },this.c.signal);
   const selected:RuntimeSelection={schema:1,mode:external?'external':'managed',id:identity,ghidraHome:String(receipt.ghidraHome),java:String(receipt.java),fingerprint:String(receipt.fingerprint),selectedAt:new Date().toISOString()};
-  const debuggerRuntime=managedGhidraDebugger()?await prepareGhidraDebugger(this.c,{archive:o.debuggerArchive,archiveSha256:o.debuggerArchiveSha256,offline:o.offline}):undefined;
+  const debuggerRuntime=managedGhidraDebugger()?await prepareGhidraDebugger(this.c,{archive:o.debuggerArchive,offline:o.offline}):undefined;
   await runtimeWrite(join(this.root,'selection.json'),selected);return {state:'installed',...selected,checks:receipt.checks,...(debuggerRuntime?{debugger:{backend:'managed-lldb',installation:debuggerRuntime.id,fingerprint:debuggerRuntime.fingerprint}}:{})};
  },this.c.signal);}
 
@@ -177,10 +175,7 @@ function runtimeValuesForStatus(selection:RuntimeSelection,values:Record<string,
 export function runtimeCommands(exclusive:<T>(c:CommandContext,action:()=>Promise<T>,quiescent?:boolean)=>Promise<T>):CommandDefinition[]{
  const source=[{flags:'--archive <path>',description:'Local Ghidra zip/tar.gz; missing dependencies are downloaded'},
   {flags:'--debugger-archive <path>',description:'Local pinned LLDB/Python runtime archive (macOS 15+ ARM64)'},
-  {flags:'--debugger-archive-sha256 <sha256>',description:'Expected SHA256 for the supplied debugger runtime archive'},
-  {flags:'--archive-sha256 <sha256>',description:'Expected SHA256 for the supplied Ghidra archive'},
   {flags:'--java-archive <path>',description:'Local Java 21 JDK zip/tar.gz'},
-  {flags:'--java-archive-sha256 <sha256>',description:'Expected SHA256 for the supplied JDK archive'},
   {flags:'--java <path>',description:'Use an external Java 21 JDK executable'},
   {flags:'--executable <path>',description:'Use an external Ghidra launcher or installation directory; never deleted'},
   {flags:'--offline',description:'Use local archives/cache only; never access the network'}];

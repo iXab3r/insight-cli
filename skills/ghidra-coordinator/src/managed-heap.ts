@@ -1,7 +1,7 @@
 import {command,Permission,CliError,type CommandContext,type CommandDefinition} from '@eyeauras/cli-factory';
 import {join,resolve,dirname,basename} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {mkdir,writeFile} from 'node:fs/promises';
+import {mkdir,writeFile,stat} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import type {ToolInstaller} from './tool-runtime/installer.js';
 import {dotnetLaunch} from './tool-runtime/dotnet.js';
@@ -23,14 +23,13 @@ export function managedHeapCommand(workspace:(c:CommandContext)=>Workspace,insta
   const w=workspace(c),target=args.input?await w.importTarget(resolve(c.cwd,text(args.input,4096))):w.target(id(o.target,'--target')),input=await w.artifacts.verify(target.input);
   if(target.input.size>4*1024**3)fail('limit','Dump input exceeds four GiB.');
   return installer(c).use(async selected=>{
-   let launch;if(selected.roots.dotnet)launch=dotnetLaunch(selected.roots.dotnet,helper);else{if(!o.dotnetHost)fail('configuration','An external diagnostics selection requires an explicit compatible --dotnet-host and --dac-file.');const host=resolve(c.cwd,text(o.dotnetHost,4096));if(!['dotnet','dotnet.exe'].includes(basename(host).toLowerCase()))fail('invalid','Select a compatible .NET 10 host.');await fileSha256(host);launch={executable:host,arguments:[helper],environment:{DOTNET_ROOT:dirname(host),DOTNET_MULTILEVEL_LOOKUP:'0',DOTNET_CLI_TELEMETRY_OPTOUT:'1'}};}
+   let launch;if(selected.roots.dotnet)launch=dotnetLaunch(selected.roots.dotnet,helper);else{if(!o.dotnetHost)fail('configuration','An external diagnostics selection requires an explicit compatible --dotnet-host and --dac-file.');const host=resolve(c.cwd,text(o.dotnetHost,4096));if(!['dotnet','dotnet.exe'].includes(basename(host).toLowerCase()))fail('invalid','Select a compatible .NET 10 host.');await stat(host);launch={executable:host,arguments:[helper],environment:{DOTNET_ROOT:dirname(host),DOTNET_MULTILEVEL_LOOKUP:'0',DOTNET_CLI_TELEMETRY_OPTOUT:'1'}};}
    const dac=o.dacFile?resolve(c.cwd,text(o.dacFile,4096)):selected.roots.dotnet?join(selected.roots.dotnet,'shared/Microsoft.NETCore.App/10.0.13/libmscordaccore.dylib'):undefined;if(!dac)fail('configuration','Select an explicit matching native --dac-file.');
    if(basename(dac)!=='libmscordaccore.dylib')fail('invalid','Select the matching CoreCLR macOS DAC library, not a target assembly.');const dacSha256=await fileSha256(dac),directory=join(c.appArguments.AppDataDirectory,'runtime/managed-heap/queries',randomUUID()),plan=join(directory,'plan.json');
    await atomicWrite(plan,{schema:1,input,dac,view,address,type:o.type===undefined?undefined:text(o.type,4096),thread:o.thread===undefined?undefined:number(o.thread,4294967295,1),runtime,limit,offset,maxObjects});
    const result=await runTool(c,{tool:'dotnet-dump',role:'structured-query',installation:selected.id,executable:launch.executable,arguments:[...launch.arguments,plan],environment:{...launch.environment,DOTNET_EnableDiagnostics:'0'},nativeDeadline:true,timeoutMs:60000,maxOutputBytes:8*1024**2,target:target.id,metadata:{view,helperSha256:await fileSha256(helper),dacSha256}});
    let observation;try{observation=JSON.parse(result.stdout);}catch{throw new CliError('Dump query did not return complete bounded JSON.',{code:'tool.partial',result:{process:result.process,diagnostics:result.diagnostics}});}
    if(!['completed','partial'].includes(observation?.state)||typeof observation.complete!=='boolean')fail('partial','Dump query receipt was not verified.',{process:result.process,diagnostics:result.diagnostics});
-   if(await fileSha256(input)!==target.binarySha256||await fileSha256(dac)!==dacSha256)fail('binding','Dump or explicit DAC changed during the query.');
    const value={...observation,target:target.id,inputSha256:target.binarySha256,dacSha256,dacSelection:o.dacFile?'explicit-local':'managed-10.0.13',process:result.process,elapsedMs:result.elapsedMs,diagnostics:result.diagnostics};
    if(o.output){const output=resolve(c.cwd,text(o.output,4096)),content=JSON.stringify(value,null,2)+'\n';await mkdir(dirname(output),{recursive:true,mode:0o700});await writeFile(output,content,{flag:'wx',mode:0o600});return {state:value.state,complete:value.complete,reason:value.reason,target:target.id,output,bytes:Buffer.byteLength(content),process:result.process,diagnostics:result.diagnostics};}
    return value;

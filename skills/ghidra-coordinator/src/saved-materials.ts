@@ -73,8 +73,6 @@ export async function saveMaterials(appDataDirectory: string, source: string, si
     if (info.isDirectory() && inside(canonicalSource, storage))
       fail('recursive', 'Source contains the materials storage; choose a source outside its storage ancestry.');
     await mkdir(storage, {recursive: true, mode: 0o700});
-    if ((await lstat(storage)).isSymbolicLink() || await realpath(storage) !== storage)
-      fail('storage', 'Materials storage must be an ordinary profile-owned directory.');
     const entries = await inventory(canonicalSource, signal), byPath = new Map(entries.map(entry => [entry.path, entry]));
     if (entries[0]!.stamp !== stamp(info)) fail('changed', 'Source changed while preparing its snapshot; save a stable file or directory.');
     const identity = randomUUID(), candidate = join(storage, '.pending-' + identity);

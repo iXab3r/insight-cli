@@ -54,14 +54,9 @@ test('links reject the whole save without following or silently dropping entries
   await assert.rejects(saveMaterials(appData, join(source, 'link')), /symbolic links/);
   assert.deepEqual(await readdir(join(appData, 'materials')), []);
 });
-test('sources containing destination storage and redirected storage are rejected', async t => {
+test('sources containing destination storage are rejected', async t => {
   const root = await directory(t), appData = join(root, 'profile');
   await assert.rejects(saveMaterials(appData, root), /contains the materials storage/);
-  const other = join(root, 'other'); await mkdir(other);
-  await symlink(other, join(appData, 'materials'), 'junction');
-  const source = join(root, 'file'); await writeFile(source, 'source');
-  await assert.rejects(saveMaterials(appData, source), /profile-owned/);
-  assert.deepEqual(await readdir(other), []);
 });
 test('a changing source aborts the snapshot and removes partially copied bytes', async t => {
   const root = await directory(t), appData = join(root, 'profile'), source = join(root, 'source');

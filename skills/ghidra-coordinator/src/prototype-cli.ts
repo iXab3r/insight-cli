@@ -63,7 +63,6 @@ const fields = [
   ['java','--java <path>','Locate Java 21'],
   ['ghidraHome','--ghidra-home <path>','Locate the matching Ghidra installation'],
   ['mcpJar','--mcp-jar <path>','Locate the GhidraMCP jar'],
-  ['mcpJarSha256','--mcp-jar-sha256 <sha>','Verify the GhidraMCP artifact hash'],
   ['python','--python <path>','Locate the bridge Python executable'],
   ['bridgeDirectory','--bridge-directory <path>','Locate the pinned Python bridge module'],
 ];
