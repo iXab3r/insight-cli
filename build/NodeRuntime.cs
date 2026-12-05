@@ -28,6 +28,7 @@ public static class NodeRuntime
             await using var download = await http.GetStreamAsync($"https://nodejs.org/dist/v{Version}/{archive}");
             var staging = Path.Combine(tools, name + ".partial");
             if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
+            Directory.CreateDirectory(staging);
             if (OperatingSystem.IsWindows()) await ZipFile.ExtractToDirectoryAsync(download, staging);
             else
             {
