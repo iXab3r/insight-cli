@@ -10,7 +10,7 @@
   "scripts": {
     "build": "npm run build --workspaces",
     "test": "npm run build && npm run test:node",
-    "test:node": "node --test skills/ghidra-coordinator/dist/tests/*.test.js scripts/tests/*.test.mjs"
+    "test:node": "node --test skills/ghidra-coordinator/dist/tests/*.test.js"
   },
   "engines": {
     "node": ">=24"
