@@ -894,7 +894,7 @@
       ],
       "dependencies": [
         "Microsoft WinDbg CDB 10.x console runtime",
-        "stock Windows PowerShell/.NET Framework"
+        "packaged insight-windows-x64 helper"
       ],
       "workflowCommands": [
         "windbg inspect"

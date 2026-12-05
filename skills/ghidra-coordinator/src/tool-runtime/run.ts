@@ -19,6 +19,8 @@ export interface RunSpec {
  retainRawOutput?:boolean;
  /** Adapter's native helper constructor persists per-exec deadline receipts in the run root. */
  nativeChildDeadlines?:boolean;
+ /** Ask the tool to finish (SIGTERM) after this window; its own exit then completes the run. timeoutMs still bounds it. */
+ stopAfterMs?:number;
  /** Hold an authenticated borrowed Windows subject handle; never assign it to the owned job. */
  observedSubject?:{pid:number;birth:string};
  /** Serialize the native singleton without introducing another service. */
@@ -49,7 +51,7 @@ export async function runTool(c:RunContext,spec:RunSpec):Promise<RunResult>{
   if(spec.retainRawOutput){result.rawStdout=join(root,'stdout.bin');result.rawStderr=join(root,'stderr.bin');await writeFile(result.rawStdout,Buffer.concat(stdout),{mode:0o600});await writeFile(result.rawStderr,Buffer.concat(stderr),{mode:0o600});}
   await writeFile(join(root,'stdout.log'),result.stdout,{mode:0o600});await writeFile(join(root,'stderr.log'),result.stderr,{mode:0o600});retained=result;return result;
  };
- let timer:NodeJS.Timeout|undefined,force:NodeJS.Timeout|undefined,drain:NodeJS.Timeout|undefined,hard:NodeJS.Timeout|undefined,settled=false,abandon:((error:Error)=>void)|undefined;
+ let timer:NodeJS.Timeout|undefined,finish:NodeJS.Timeout|undefined,force:NodeJS.Timeout|undefined,drain:NodeJS.Timeout|undefined,hard:NodeJS.Timeout|undefined,settled=false,abandon:((error:Error)=>void)|undefined;
  const signal=(name:NodeJS.Signals)=>{
   if(!child?.pid||settled)return;
   try{if(process.platform!=='win32')process.kill(-child.pid,name);else if(child.exitCode===null&&child.signalCode===null)child.kill(name);}catch(e){if((e as NodeJS.ErrnoException).code==='ESRCH')return;record.terminationError=(e as NodeJS.ErrnoException).code??'signal_failed';if(child.exitCode===null&&child.signalCode===null)try{child.kill(name);}catch{}}
@@ -69,7 +71,7 @@ export async function runTool(c:RunContext,spec:RunSpec):Promise<RunResult>{
     child.stdout!.on('error',()=>stop('launch_failed'));child.stderr!.on('error',()=>stop('launch_failed'));
     child.stdout!.on('data',b=>capture(stdout,b));child.stderr!.on('data',b=>capture(stderr,b));child.stdin!.end(spec.input);
     c.signal.addEventListener('abort',aborted,{once:true});if(c.signal.aborted)aborted();
-    timer=setTimeout(()=>stop('timeout'),spec.timeoutMs??120000);timer.unref();
+    timer=setTimeout(()=>stop('timeout'),spec.timeoutMs??120000);timer.unref();if(spec.stopAfterMs){finish=setTimeout(()=>signal('SIGTERM'),spec.stopAfterMs);finish.unref();}
    }});
   await Promise.race([(child as TrackedChild).toolClosed,new Promise<never>((_ok,bad)=>{abandon=bad;})]);settled=true;Object.assign(record,await readJson(path));
   if((record as ToolProcess&{launchError?:string}).launchError)outcome='launch_failed';
@@ -96,5 +98,5 @@ export async function runTool(c:RunContext,spec:RunSpec):Promise<RunResult>{
   if(error instanceof CliError)throw error;
   if(record.state==='unverified')throw new CliError('Tool termination could not be verified; its process record blocks removal.',{code:'tool.termination.unverified',result:{process:id,diagnostics:root}});
   throw new CliError('Tool execution failed; inspect its retained process record.',{code:outcome?'tool.'+outcome.replaceAll('_','.'): 'tool.launch',cause:error,result:{process:id,diagnostics:root}});
- }finally{if(timer)clearTimeout(timer);if(force)clearTimeout(force);if(drain)clearTimeout(drain);if(hard)clearTimeout(hard);c.signal.removeEventListener('abort',aborted);lease.release();}
+ }finally{if(timer)clearTimeout(timer);if(finish)clearTimeout(finish);if(force)clearTimeout(force);if(drain)clearTimeout(drain);if(hard)clearTimeout(hard);c.signal.removeEventListener('abort',aborted);lease.release();}
 }

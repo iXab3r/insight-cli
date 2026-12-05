@@ -1,7 +1,7 @@
 import {readFile} from 'node:fs/promises';
-import {execFile,spawn,type ChildProcessWithoutNullStreams} from 'node:child_process';
+import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {tmpdir} from 'node:os';
+import {windowsHelperText} from './windows-helper.js';
 const exec=promisify(execFile);
 function unavailable(pid:number):ProcessIdentity|undefined {try{process.kill(pid,0);}catch(e){if((e as NodeJS.ErrnoException).code==='ESRCH')return;}return {birth:'unavailable',strong:false};}
 export interface ProcessIdentity {birth:string;strong:boolean;group?:number}
@@ -50,61 +50,13 @@ async function probeIdentity(pid:number):Promise<ProcessIdentity|undefined>{
    return {birth:match[3]!,strong:false,group:Number(match[2])};
   }
   if(process.platform==='win32'){
-   // A warm probe answers in milliseconds; the original one-shot probe remains the fallback.
-   const warm=await windowsBirth(pid);
-   if(warm!==undefined)return warm==='error'?unavailable(pid):warm?{birth:warm,strong:true}:unavailable(pid);
-   const script='try{$p=[Diagnostics.Process]::GetProcessById('+pid+');try{$p.StartTime.ToUniversalTime().Ticks.ToString()}finally{$p.Dispose()}}catch [ArgumentException]{}';
-   const r=await exec('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{windowsHide:true,timeout:15000,maxBuffer:4096});
-   return r.stdout.trim()?{birth:r.stdout.trim(),strong:true}:unavailable(pid);
+   // The packaged helper answers `<pid> <UTC creation ticks>`, `<pid> absent` or `<pid> error`.
+   const answer=(await windowsHelperText(['birth',String(pid)])).split(' ')[1];
+   return answer==='absent'?undefined:answer&&/^\d+$/.test(answer)?{birth:answer,strong:true}:unavailable(pid);
   }
   try{process.kill(pid,0);return {birth:'unverified',strong:false};}catch{return;}
  }catch(error){
   if(['ENOENT','ESRCH','EACCES','EPERM'].includes((error as NodeJS.ErrnoException).code??'')||(error as {code?:number}).code===1)return unavailable(pid);
   throw error;
  }
-}
-
-/**
- * One reused PowerShell host per process. Cold PowerShell start costs seconds and used to run under the
- * profile-wide launch lock. Answers keep the original StartTime ticks format; an empty answer means no such
- * process and `error` means the start time is unreadable. Any probe failure returns undefined so the caller
- * uses the one-shot probe.
- */
-interface Pending {resolve:(value:string|undefined)=>void;timer:NodeJS.Timeout}
-let host:{child:ChildProcessWithoutNullStreams;pending:Pending[];buffer:string}|undefined;
-const loop='$ErrorActionPreference="Stop";while($null -ne ($line=[Console]::In.ReadLine())){$out="";try{$p=[Diagnostics.Process]::GetProcessById([int]$line);try{$out=$p.StartTime.ToUniversalTime().Ticks.ToString()}finally{$p.Dispose()}}catch [ArgumentException]{$out=""}catch{$out="error"};[Console]::Out.WriteLine("r:"+$out);[Console]::Out.Flush()}';
-function retire(){
- const current=host;host=undefined;if(!current)return;
- for(const p of current.pending.splice(0)){clearTimeout(p.timer);p.resolve(undefined);}
- try{current.child.kill();}catch{/* Already exited. */}
-}
-function windowsHost(){
- if(host&&host.child.exitCode===null&&host.child.signalCode===null)return host;
- // A long-lived host must not hold the caller's working directory (it would block its removal).
- const child=spawn('powershell.exe',['-NoProfile','-NonInteractive','-Command',loop],{cwd:process.env.SystemRoot??tmpdir(),windowsHide:true,stdio:['pipe','pipe','pipe']});
- const created={child,pending:[] as Pending[],buffer:''};host=created;
- child.on('error',()=>{if(host===created)retire();});child.on('exit',()=>{if(host===created)retire();});
- child.stdin.on('error',()=>{if(host===created)retire();});child.stderr.resume();
- child.stdout.setEncoding('utf8');
- child.stdout.on('data',(chunk:string)=>{
-  created.buffer+=chunk;let index;
-  while((index=created.buffer.indexOf('\n'))>=0){
-   const line=created.buffer.slice(0,index).trim();created.buffer=created.buffer.slice(index+1);
-   if(!line.startsWith('r:'))continue;
-   const next=created.pending.shift();if(!next)continue;clearTimeout(next.timer);next.resolve(line.slice(2));
-  }
-  if(created.buffer.length>65536&&host===created)retire();
- });
- // The host never keeps the owner alive.
- child.unref();for(const stream of [child.stdin,child.stdout,child.stderr])(stream as unknown as {unref?:()=>void}).unref?.();
- return created;
-}
-async function windowsBirth(pid:number):Promise<string|undefined>{
- let current;try{current=windowsHost();}catch{return undefined;}
- return new Promise(resolve=>{
-  // The referenced deadline keeps the process alive only while an answer is pending.
-  const timer=setTimeout(()=>{if(host===current)retire();resolve(undefined);},15000);
-  current.pending.push({resolve,timer});
-  try{current.child.stdin.write(String(pid)+'\n');}catch{if(host===current)retire();}
- });
 }

@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "sdk": "10.0.103",
+  "target": "net10.0 win-x64 Native AOT",
+  "inputs": {
+    "Program.cs": "e2f12b74c52ce5911527f2556abd13c85dab7027f7e959dc0ad434a622419a56",
+    "Native.cs": "67e8264e5e95035577bd3ae8d570d9272b5da69bd4896589f2bc64eb71775de6",
+    "OwnedJob.cs": "f6bb992488e8be4e261222e51c0aa83884b372fc8ace1bd795decf3acf417449",
+    "RegistryRedirect.cs": "817f46a45f21cc8f8542987bd980e6874c6af149083ad52ad228bf26a3310525",
+    "DirectoryAlias.cs": "9c21e5edad218cf65169a5f58b2814d2b1f2fe2375cb9fc9795d096b7dfcdd14",
+    "Insight.Windows.csproj": "992ff92f161aaeb41fd16f7a4a02033ceac6b0e90a17963eca801b4ad4adbe42",
+    "NuGet.Config": "17f8588bd0874138a10e92eb9efee6e346a173591124ab57872f019475f8f81a",
+    "packages.lock.json": "31dd46270c91221417c10838ef20342360056c5b49067b458e5b515ccdf0595d"
+  },
+  "sha256": "acd20665a1f379437c02c44c8f085db966ceb0137395e15fd468689232284655",
+  "size": 1403392
+}
