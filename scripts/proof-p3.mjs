@@ -36,7 +36,7 @@ try{
  for(const name of ['owned.slaspec','owned.ldefs','owned.pspec','owned.cspec'])await copyFile(new URL(name,fixture),join(module,'data','languages',name));
  await exec(base.java,[...nativeJvmDirectories(f.root),'-cp',base.classpath,'ghidra.pcodeCPort.slgh_compile.SleighCompile',join(module,'data','languages','owned.slaspec'),join(module,'data','languages','owned.sla')]);
  await copyFile(new URL('OwnedP3Script.java',fixture),join(module,'ghidra_scripts','OwnedP3Script.java'));
- start();const inspected=await command(['ghidra','extensions','inspect','--directory',module]);await command(['ghidra','extensions','install','--directory',module,'--sha256',inspected.sha256]);
+ start();const inspected=await command(['ghidra','extensions','inspect','--directory',module]);await command(['ghidra','extensions','install','--directory',module]);
  const installed=await command(['ghidra','extensions','list']);assert.equal(installed.items[0].sha256,inspected.sha256);passed('N10 immutable profile module consumes compiled analyzer, GUI plugin, Sleigh processor and script');
  for(const [kind,needle]of [['languages','OwnedP3:LE:16:default'],['analyzers','ownedp3.OwnedP3Analyzer'],['plugins','ownedp3.OwnedP3Plugin']]){
   const found=await command(['ghidra','extensions','capabilities','--kind',kind,'--filter','OwnedP3']);assert.ok(found.items.some(r=>r.id===needle));if(kind!=='languages')assert.ok(found.items.find(r=>r.id===needle).managed);

@@ -22,7 +22,7 @@ try{
  if(scenario==='import'){
   assert.ok(module,'Supply the compiled LongBudget module');
   const m=await call(['ghidra','extensions','inspect','--directory',resolve(module)]);
-  await call(['ghidra','extensions','install','--directory',resolve(module),'--sha256',m.sha256]);
+  await call(['ghidra','extensions','install','--directory',resolve(module)]);
   await call(['ipc-server','stop']);
  }
  const open=['ghidra','open',resolve(input),'--session','new','--request-id','budget-open',...(scenario==='import'?[]:['--no-analysis'])];

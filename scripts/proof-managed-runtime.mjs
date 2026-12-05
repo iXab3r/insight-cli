@@ -46,7 +46,7 @@ try{
  const material=join(root,'research.md');await writeFile(material,'Existing project evidence format stays intact.\n');const saved=await call(['artifacts','save',material]);await stopOwned(profile);
  await call(['ghidra','uninstall']);assert.equal((await call(['ghidra','status'])).state,'not_ready');assert.equal((await call(['targets','list'])).items[0].target,a.target);assert.equal(await readFile(saved.path,'utf8'),'Existing project evidence format stays intact.\n');report.checks.uninstallPreservesResearchAndArtifacts=true;
  const ghidra=downloaded.items.find(x=>x.name.startsWith('ghidra')),jdk=downloaded.items.find(x=>x.name.startsWith('temurin'));
- const reinstalled=await call(['ghidra','install','--archive',ghidra.path,'--archive-sha256',ghidra.sha256,'--java-archive',jdk.path,'--java-archive-sha256',jdk.sha256,'--offline']);assert.equal(reinstalled.fingerprint,installed.fingerprint);
+ const reinstalled=await call(['ghidra','install','--archive',ghidra.path,'--java-archive',jdk.path,'--offline']);assert.equal(reinstalled.fingerprint,installed.fingerprint);
  const resumed=await call(['ghidra','open','--session',b.session,'--target',b.target]);assert.equal(resumed.state,'ready');assert.equal((await scoped(b,['comments','get','--address',fn,'--kind','repeatable'])).text,local);await scoped(b,['close']);await call(['ghidra','server','stop']);report.checks.localArchivesAndResearchContinuation=true;
  assert.equal(sha(await readFile(officialArchive)),'b62e81a0390618466c019c60d8c2f796ced2509c4c1aea4a37644a77272cf99d');
  const official=await call(['ghidra','install','--archive',officialArchive,'--java-archive',jdk.path,'--offline']);assert.equal(official.mode,'managed');assert.notEqual(official.fingerprint,installed.fingerprint);
@@ -62,7 +62,7 @@ try{
  const extension=join(root,'RuntimeProof');await mkdir(join(extension,'ghidra_scripts'),{recursive:true});
  await writeFile(join(extension,'Module.manifest'),'');await writeFile(join(extension,'extension.properties'),'name=RuntimeProof\nversion=12.1.2\ndescription=Owned managed runtime acceptance\n');
  await writeFile(join(extension,'ghidra_scripts/ManagedRuntimeScript.java'),'import ghidra.app.script.GhidraScript; public class ManagedRuntimeScript extends GhidraScript { public void run() throws Exception { setPostComment(toAddr(0x436fea), "Managed runtime extension verified"); }}\n');
- const inspected=await call(['ghidra','extensions','inspect','--directory',extension]);await call(['ghidra','extensions','install','--directory',extension,'--sha256',inspected.sha256]);
+ const inspected=await call(['ghidra','extensions','inspect','--directory',extension]);await call(['ghidra','extensions','install','--directory',extension]);
  await call(['ipc-server','stop'],{global:true});
  await call(['ghidra','open','--session',b.session,'--target',b.target]);await scoped(b,['scripts','run','--script-name','extension:RuntimeProof/ManagedRuntimeScript.java']);
  assert.equal((await scoped(b,['comments','get','--address',fn,'--kind','post'])).text,'Managed runtime extension verified');await scoped(b,['close']);await call(['ghidra','server','stop']);report.checks.managedBaseAndIsolatedExtension=true;
