@@ -21,8 +21,6 @@ import {toolProcessCommands} from './tool-runtime/commands.js';
 import {withToolLock,toolProfileBusy} from './tool-runtime/store.js';
 import { command, createCli, Permission, CliError, ProfileStore, type CommandDefinition, type CliDefinition, type CliRuntime, type CommandContext, type IAppArguments } from '@eyeauras/cli-factory';
 import { join, resolve } from 'node:path';
-import { readdir } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
 import { Workspace } from './workspace.js';
 import { Research, scope, address, commentKind, scalarText, number } from './research.js';
 import { fail, id, text, object } from './model.js';
@@ -96,10 +94,7 @@ class Owner {
     const directory=app.AppDataDirectory,profile=this.profiles.get(directory);
     if(this.storage?.busy(directory))fail('busy','Storage migration is in progress.');
     if(toolProfileBusy(directory))fail('busy','A tool operation is active.');
-    if((await listProcesses(directory)).some(r=>!['exited','failed'].includes(r.state)))fail('busy','The profile has active or unverified tool processes.');
-    const materials=await readdir(join(directory,'materials')).catch(error=>{if(error.code==='ENOENT')return [];throw error;});
-    if(existsSync(join(directory,'storage','migration.json'))||existsSync(join(directory,'workspace','workspace.sqlite'))||materials.length)
-      fail('blocked','Profile has retained research data; preserve its workspace and materials before deleting or reconfiguring it.');
+    if((await listProcesses(directory,{active:true})).length)fail('busy','The profile has active or unverified tool processes.');
     if(profile){await profile.core.dispose();await this.closeNative(profile);profile.workspace?.close();this.profiles.delete(directory);}
   }
   async releaseStorage(c:CommandContext){
@@ -309,7 +304,7 @@ function researchCommands(owner:Owner):CommandDefinition[] {
 
 
 export function createDefinition(options: Options = {}): CliDefinition {
-  const owner=new Owner(options);
+  const owner=new Owner(options),audit=new ActivityAudit();
   const storage=new AnalysisStorage(options.runtime?.profileStore,c=>owner.releaseStorage(c));owner.storage=storage;
   const research=(c:CommandContext)=>owner.research(c),workspace=(c:CommandContext)=>owner.workspace(c);
   const ghidra=extendQueries(extendQueries(extendQueries([...coreCommands(owner,options),...researchCommands(owner)],queryCommands(research)),mutationCommands(research)),
@@ -317,7 +312,7 @@ export function createDefinition(options: Options = {}): CliDefinition {
       ...extensionCommands(c=>new Extensions(join(analysisDirectory(c),'workspace'))),...programFileCommands(c=>owner.files(c)),...uiCommands(c=>owner.ui(c)),...trackingCommands(c=>owner.tracking(c)),...debuggerCommands(c=>owner.debugger(c)),...utilityCommands(),...runtimeCommands((c,action,quiescent)=>owner.runtime(c,action,quiescent))]);
   const definition:CliDefinition={
     name:'insight-cli',applicationId:'insight-cli',version:packageVersion,description:'Reverse-engineering toolbox with shared Ghidra analysis through a hub',
-    resources:[owner],permissions:{categories:[{name:'Destructive',description:'Explicit deletion or replacement of retained research data',enabledByDefault:false}]},...(options.runtime?{runtime:options.runtime}:{}),
+    resources:[owner,audit],permissions:{categories:[{name:'Destructive',description:'Explicit deletion or replacement of retained research data',enabledByDefault:false}]},...(options.runtime?{runtime:options.runtime}:{}),
     profile:{fields:fields.map(([name,flags,description])=>({name:name!,flags:flags!,description:description!,
       ...(['maxContexts','initialImportSeconds','saveSeconds','contextIdleMinutes'].includes(name!)?{normalize:(value:unknown)=>number(value,name==='maxContexts'?16:name==='saveSeconds'?3600:name==='contextIdleMinutes'?1440:86400,1)}:{})}))},
     builtins:[skillCommand()],
@@ -362,7 +357,6 @@ export function createDefinition(options: Options = {}): CliDefinition {
       command('ghidra','Shared Ghidra analysis: one working copy per session and target',ghidra),
     ],
   };
-  const audit=new ActivityAudit();
   return {...definition,commands:[...[...(definition.commands??[]).map(e=>storage.wrap(e)),storage.commands()].map(e=>audit.wrap(e)),audit.commands()]};
 }
 export const createInsightCli=(options:Options={})=>createCli(createDefinition(options));

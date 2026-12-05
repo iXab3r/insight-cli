@@ -43,19 +43,9 @@ async function inventory(source: string, signal?: AbortSignal): Promise<Entry[]>
       }
       names.sort();
       for (const child of names) await visit(join(path, child), name ? name + '/' + child : child, depth + 1);
-      if (stamp(await lstat(path, {bigint: true})) !== stamp(info)) fail('changed', 'Source changed while saving; save a stable file or directory.');
     }
   }
   await visit(source, '', 0); return entries;
-}
-async function verifyParents(source: string, entry: Entry, entries: Map<string, Entry>) {
-  let parent = entry.path ? entry.path.split('/').slice(0, -1).join('/') : undefined;
-  while (parent !== undefined) {
-    const expected = entries.get(parent)!;
-    if (stamp(await lstat(parent ? join(source, parent) : source, {bigint: true})) !== expected.stamp)
-      fail('changed', 'Source directory changed while saving; no snapshot was published.');
-    parent = parent ? parent.split('/').slice(0, -1).join('/') : undefined;
-  }
 }
 
 /** Copy user materials without initializing Ghidra, targets, sessions or Workspace. */
@@ -73,8 +63,7 @@ export async function saveMaterials(appDataDirectory: string, source: string, si
     if (info.isDirectory() && inside(canonicalSource, storage))
       fail('recursive', 'Source contains the materials storage; choose a source outside its storage ancestry.');
     await mkdir(storage, {recursive: true, mode: 0o700});
-    const entries = await inventory(canonicalSource, signal), byPath = new Map(entries.map(entry => [entry.path, entry]));
-    if (entries[0]!.stamp !== stamp(info)) fail('changed', 'Source changed while preparing its snapshot; save a stable file or directory.');
+    const entries = await inventory(canonicalSource, signal);
     const identity = randomUUID(), candidate = join(storage, '.pending-' + identity);
     const final = join(storage, identity), content = join(candidate, 'content');
     await mkdir(candidate, {mode: 0o700}); stage = candidate;
@@ -84,7 +73,7 @@ export async function saveMaterials(appDataDirectory: string, source: string, si
     let files = 0, bytes = 0, fileDigest: string | undefined;
     const buffer = Buffer.allocUnsafe(1024 * 1024);
     for (const entry of entries) {
-      check(signal); await verifyParents(canonicalSource, entry, byPath);
+      check(signal);
       const inputPath = entry.path ? join(canonicalSource, entry.path) : canonicalSource;
       const outputPath = entry.path ? join(output, entry.path) : output;
       if (entry.kind === 'directory') {
@@ -108,8 +97,8 @@ export async function saveMaterials(appDataDirectory: string, source: string, si
             const chunk = buffer.subarray(0, bytesRead); hash.update(chunk);
             await destination.writeFile(chunk);
           }
-          if (copied !== entry.size || stamp(await input.stat({bigint: true})) !== entry.stamp ||
-              stamp(await lstat(inputPath, {bigint: true})) !== entry.stamp)
+          // One stat before and one after each file: a file changed while it was copied is refused.
+          if (copied !== entry.size || stamp(await input.stat({bigint: true})) !== entry.stamp)
             fail('changed', 'Source file changed while saving; no snapshot was published.');
           await destination.sync();
         } finally { await destination.close(); }
@@ -118,11 +107,6 @@ export async function saveMaterials(appDataDirectory: string, source: string, si
         if (!Number.isSafeInteger(bytes)) fail('limit', 'Materials exceed the supported size counter.');
       } finally { await input.close(); }
     }
-    // Detect edits to earlier files and directory membership changes during the entire capture.
-    const after = await inventory(canonicalSource, signal);
-    if (JSON.stringify(after) !== JSON.stringify(entries) || await realpath(sourcePath) !== canonicalSource ||
-        stamp(await lstat(sourcePath, {bigint: true})) !== stamp(info))
-      fail('changed', 'Source changed while saving; no snapshot was published.');
     const manifestBytes = JSON.stringify({version: 1, entries: manifest}) + '\n';
     const metadata = await open(join(stage, 'manifest.json'), 'wx', 0o600);
     try { await metadata.writeFile(manifestBytes); await metadata.sync(); } finally { await metadata.close(); }

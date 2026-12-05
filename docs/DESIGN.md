@@ -229,10 +229,15 @@ state and runtime installations/caches. Factory control metadata, application lo
 secrets stay outside analysis storage. Missing configured storage fails without fallback.
 Storage defines scope and filesystem limits.
 
-A quiescent profile freezes ordinary commands before copying. Hash verification, source-stability
-checks and fsync precede the compatibility-alias transaction and Factory setting commit.
+A quiescent profile freezes ordinary commands before copying. Each file is guarded by a stat
+before and after its copy; one source walk and one destination size/membership check follow the
+copy, and fsync precedes the compatibility-alias transaction and Factory setting commit.
 Permanent source aliases preserve native absolute references without rewriting research records.
-Interrupted copy/activation resumes; rollback verifies retained source and unchanged destination.
+Interrupted copy/activation resumes; rollback requires the retained source to be present.
+An ordinary command reads the journal once and only refuses a pending migration; it then checks
+that the selected storage's marker is present. Full journal validation belongs to `resume`,
+`rollback` and `cleanup`. `storage show --usage` walks the analysis trees for file and byte
+totals; without it, `show` does not walk them.
 Cleanup records irreversible intent before removing the original copy. Later writes require
 forward migration instead of a stale rollback. Stopped profiles with unknown operations can
 migrate without replay, forced abandonment or changed outcomes.
@@ -580,7 +585,6 @@ the command/application ID remains `insight-cli`. See [release CI](RELEASE-CI.md
 
 ## Legacy fixtures
 
-`src/prototype-cli.ts` (application `insight-ghidra`, publishing through `Coordinator.integrate`)
-is the earlier exclusive-checkout comment publisher. The scalar merge/refresh functions
-(`src/merge.ts`) are a separate legacy engine with their own regression tests. Both are kept only
-as regression fixtures; they are not the public API and not a pattern for native behavior.
+The earlier exclusive-checkout comment publisher (`src/prototype-cli.ts`, application
+`insight-ghidra`) and the legacy scalar merge/refresh engine have been removed; git history keeps
+them. Neither is a pattern for native behavior.

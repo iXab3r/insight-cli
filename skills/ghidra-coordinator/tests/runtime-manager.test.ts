@@ -8,7 +8,7 @@ import {Header} from 'tar';
 import {createCliFixture} from '@eyeauras/cli-factory/testing';
 import {createInsightCli} from '../src/cli.js';
 import {cacheArtifact,extractArchive,fileSha256} from '../src/tool-runtime/archives.js';
-import {externalGhidra,runtimeProcesses,runtimeWrite} from '../src/runtime-manager.js';
+import {externalGhidra,runtimeWrite} from '../src/runtime-manager.js';
 import {runtimeSelection,runtimeValues} from '../src/runtime-selection.js';
 import {runtimeCatalog} from '../src/runtime-catalog.js';
 const artifact={name:'fixture',url:'https://example.invalid/pinned',sha256:'2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824',format:'tgz' as const,root:'root',license:'test'};
@@ -47,11 +47,12 @@ test('external executable resolves a complete installation and never accepts a t
  const cellar=join(root,'cellar');await mkdir(join(cellar,'bin'),{recursive:true});await mkdir(join(cellar,'libexec/Ghidra'),{recursive:true});await writeFile(join(cellar,'libexec/Ghidra/application.properties'),'application.version=12.1.2');await writeFile(join(cellar,'bin/ghidraRun'),'wrapper');assert.equal(await externalGhidra(join(cellar,'bin/ghidraRun')),join(cellar,'libexec'));
  assert.equal(await externalGhidra(join(home,'ghidraRun')),home);assert.equal(await externalGhidra(home),home);await assert.rejects(externalGhidra(join(home,'sample.exe')),/not a target EXE/);
 });
-test('passive process inventory conservatively blocks live receipts and honors verified stopped receipts',async t=>{
- const root=await temporary(t),processRoot=join(root,'workspace/ghidra-native/context/c/one');await mkdir(processRoot,{recursive:true});
- const receipt={pid:process.pid,tokenSecret:'fixture',kind:'context',context:'c',session:'s_owned',target:'t'};await runtimeWrite(join(processRoot,'process.json'),receipt);assert.equal((await runtimeProcesses(root)).length,1);assert.equal((await runtimeProcesses(root))[0]?.session,'s_owned');
- await runtimeWrite(join(processRoot,'stopped.json'),{pid:process.pid,tokenSecret:'other'});assert.equal((await runtimeProcesses(root)).length,1);
- await runtimeWrite(join(processRoot,'stopped.json'),{pid:process.pid,tokenSecret:'fixture'});assert.equal((await runtimeProcesses(root)).length,0);
+test('a runtime selection reads the same through a directory alias',async t=>{
+ const root=await temporary(t),owner=join(root,'owner'),alias=join(root,'alias'),id='a'.repeat(64);
+ await mkdir(join(owner,'runtime/installations',id,'ghidra'),{recursive:true});await symlink(owner,alias,'junction');
+ const selected={schema:1,mode:'managed',id,ghidraHome:join(alias,'runtime/installations',id,'ghidra'),java:join(alias,'runtime/installations',id,'jdk/bin/java'),fingerprint:'b'.repeat(64),selectedAt:'fixture'};
+ await runtimeWrite(join(alias,'runtime/selection.json'),selected);
+ assert.deepEqual(runtimeSelection(owner),selected);assert.deepEqual(runtimeSelection(alias),selected);
 });
 test('explicit selection fails closed after uninstall instead of falling back to configured external paths',async t=>{
  const root=await temporary(t),id='a'.repeat(64),selection={schema:1,mode:'managed',id,ghidraHome:join(root,'runtime/installations',id,'ghidra'),java:join(root,'runtime/installations',id,'jdk/bin/java'),fingerprint:'b'.repeat(64),selectedAt:'now'};

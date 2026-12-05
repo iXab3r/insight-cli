@@ -1,4 +1,4 @@
-import {command,Permission,CliError,type CommandContext,type CommandDefinition,type CommandInput} from '@eyeauras/cli-factory';
+import {command,Permission,CliError,type CommandContext,type CommandDefinition,type CommandInput,type IAppArguments} from '@eyeauras/cli-factory';
 import {join,resolve} from 'node:path';
 import {open} from 'node:fs/promises';
 import {AuditStore,auditCommand,type AuditFilter} from './activity-audit.js';
@@ -23,7 +23,12 @@ function filter(o:Record<string,unknown>,max=200):AuditFilter{
 /** Factory still owns admission, parsing, permissions, I/O and IPC. Only admitted handlers are wrapped. */
 export class ActivityAudit {
  private readonly failures=new Map<string,{at:string;code:string}>();
- store(c:CommandContext){return new AuditStore(join(c.appArguments.AppDataDirectory,'audit'));}
+ /** One store, and so one SQLite connection, per profile for the owner's lifetime. */
+ private readonly stores=new Map<string,AuditStore>();
+ store(c:CommandContext){const directory=join(c.appArguments.AppDataDirectory,'audit');let store=this.stores.get(directory);if(!store)this.stores.set(directory,store=new AuditStore(directory));return store;}
+ /** Factory deletes a profile's AppData after invalidation; the history connection must not hold it open. */
+ invalidateProfile(app:IAppArguments){const directory=join(app.AppDataDirectory,'audit');this.stores.get(directory)?.close();this.stores.delete(directory);}
+ dispose(){for(const store of this.stores.values())store.close();this.stores.clear();}
  run<T>(c:CommandContext,name:string,input:CommandInput,action:()=>Promise<T>){
   let warned=false;const store=this.store(c);
   return auditCommand(store,name,{session:input.options.session??input.args.session,target:input.options.target??input.args.target,requestId:input.options.requestId},action,code=>{
@@ -38,7 +43,7 @@ export class ActivityAudit {
  }
  commands(){return command('audit','Inspect the local activity audit without starting tools',[
   command('status','Read audit health, retention and attempts lacking a recorded outcome',(_i,c)=>({schema:1,path:this.store(c).path,...this.store(c).status(),lastWriteFailure:this.failures.get(this.store(c).directory)??null,
-   coverage:{admittedServiceHandlers:true,requestStateTransitions:true,gcActions:true,transportFailures:true,authCallbacks:true,factoryParsingAndPermissionRefusals:false,factoryProfileCommands:false,packageMetadata:false},authority:'diagnostic history only; never authorizes replay or cleanup'}),{permission:Permission.ReadOnly}),
+   coverage:{admittedServiceHandlers:true,requestStateTransitions:false,gcActions:false,transportFailures:false,authCallbacks:true,factoryParsingAndPermissionRefusals:false,factoryProfileCommands:false,packageMetadata:false},authority:'diagnostic history only; never authorizes replay or cleanup'}),{permission:Permission.ReadOnly}),
   command('list','Read recent activity with stable sequence pagination',({options:o},c)=>this.store(c).list(filter(o)),{permission:Permission.ReadOnly,options:queryOptions}),
   command('show <operation>','Read events for one command attempt',({args,options:o},c)=>{const operation=String(args.operation);if(!/^[a-f0-9-]{36}$/i.test(operation))invalid('Use an operationId from audit list.');return this.store(c).list({...filter(o),operationId:operation});},{permission:Permission.ReadOnly,options:queryOptions}),
   command('export','Write one bounded sanitized page to a new private JSON file',async({options:o},c)=>{

@@ -363,7 +363,7 @@ as explicit merge; the request ID retrieves this workflow after owner replacemen
 
 ## Choose storage and resume a cross-volume migration
 
-Inspect `storage show --json`. Migration/configuration also select the base for new profiles;
+Inspect `storage show --json` (add `--usage` for file and byte totals). Migration/configuration also select the base for new profiles;
 `--profile-only` preserves the previous default. Use `storage default --directory BASE` to
 select an already migrated base without moving initialized profiles. New profiles fail if
 that disk is missing, rather than creating local data. An empty profile can use `storage configure --directory BASE`;

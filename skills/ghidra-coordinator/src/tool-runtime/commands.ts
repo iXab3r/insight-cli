@@ -17,8 +17,7 @@ export function toolProcessCommands(hooks:Record<string,ToolProcessHooks>={},met
    {flags:'--all',description:'Include completed and failed executions'},{flags:'--limit <count>',description:'Maximum records in this page',defaultValue:50,parse:v=>number(v,1000,1)},
    {flags:'--offset <count>',description:'Skip records before this page',defaultValue:0,parse:v=>number(v,2147483647)}],
   async run({options:o},c){
-   await discover(c);let items=await listProcesses(c.appArguments.AppDataDirectory,{tool:o.tool===undefined?undefined:text(o.tool,64),session:o.session===undefined?undefined:text(o.session,128),target:o.target===undefined?undefined:text(o.target,128)},verifier(c));
-   if(!o.all)items=items.filter(r=>!['exited','failed'].includes(r.state));
+   await discover(c);const items=await listProcesses(c.appArguments.AppDataDirectory,{tool:o.tool===undefined?undefined:text(o.tool,64),session:o.session===undefined?undefined:text(o.session,128),target:o.target===undefined?undefined:text(o.target,128),active:!o.all},verifier(c));
    const limit=number(o.limit,1000,1),offset=number(o.offset,2147483647);return {items:items.slice(offset,offset+limit),total:items.length,limit,offset,truncated:items.length>offset+limit};
   },
   children:[

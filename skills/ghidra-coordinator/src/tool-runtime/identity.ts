@@ -2,7 +2,6 @@ import {readFile} from 'node:fs/promises';
 import {execFile,spawn,type ChildProcessWithoutNullStreams} from 'node:child_process';
 import {promisify} from 'node:util';
 import {tmpdir} from 'node:os';
-import {timed} from '../internal-timing.js';
 const exec=promisify(execFile);
 function unavailable(pid:number):ProcessIdentity|undefined {try{process.kill(pid,0);}catch(e){if((e as NodeJS.ErrnoException).code==='ESRCH')return;}return {birth:'unavailable',strong:false};}
 export interface ProcessIdentity {birth:string;strong:boolean;group?:number}
@@ -34,7 +33,7 @@ export function birthChanged(recorded:unknown,current:ProcessIdentity|undefined)
  return comparableBirth(recorded)&&current!==undefined&&comparableBirth(current.birth)&&current.birth!==recorded;
 }
 export async function processIdentity(pid:number):Promise<ProcessIdentity|undefined>{
- return timed('tool.identity',process.platform,()=>probeIdentity(pid));
+ return probeIdentity(pid);
 }
 async function probeIdentity(pid:number):Promise<ProcessIdentity|undefined>{
  if(!Number.isSafeInteger(pid)||pid<1)return;

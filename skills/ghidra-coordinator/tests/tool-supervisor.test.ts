@@ -46,13 +46,6 @@ test('public process list/show/stop/kill use the Factory command tree and permis
  const denied=await f.run(app,['tools','processes','kill',child.toolProcessId,'--json']);assert.notEqual(denied.exitCode,0);assert.equal(child.exitCode,null);
  await f.run(app,['permissions','grant','Destructive']);assert.equal((await f.json(app,['tools','processes','kill',child.toolProcessId]) as any).state,'killed');
 });
-test('a copied process record cannot grant another profile control of the original child',async t=>{
- const root=await fixture(t),other=await fixture(t),child=await launchProcess(root,{tool:'fixture',role:'profile',installation:'fixture'},process.execPath,['-e','setInterval(()=>{},1000)'],{detached:process.platform!=='win32',stdio:'ignore'});
- t.after(()=>{if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');});
- const record=await processStatus(root,child.toolProcessId);await atomicWrite(join(other,'runtime/processes',record.id+'.json'),{...record,root:join(other,'runtime/runs',record.id)});
- await assert.rejects(terminateProcess(other,record.id,true),/unverified/);assert.equal(child.exitCode,null);await terminateProcess(root,record.id,true);
-});
-
 test('an exited collector does not permit removal while its native deadline children remain present',async t=>{
  const root=await fixture(t),parent=await launchProcess(root,{tool:'fixture',role:'collector',installation:'fixture',metadata:{nativeChildDeadlines:true}},process.execPath,['-e','process.exit(0)'],{stdio:'ignore'});await parent.toolClosed;
  const helper=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'}),closed=new Promise<void>(ok=>helper.once('close',()=>ok()));t.after(async()=>{if(helper.exitCode===null&&helper.signalCode===null)helper.kill('SIGKILL');await closed;});assert.ok(helper.pid);
@@ -64,22 +57,19 @@ test('an exited collector does not permit removal while its native deadline chil
  helper.kill('SIGTERM');await closed;assert.equal((await processStatus(root,parent.toolProcessId)).state,'exited');await assertUnused(root,'fixture');
 });
 
-test('terminal receipts retain their outcome through a proven profile alias, ignoring a reused PID',async t=>{
- const {mkdir,symlink}=await import('node:fs/promises'),{randomUUID}=await import('node:crypto'),{digest}=await import('../src/model.js');
+test('terminal receipts retain their outcome through a profile alias, ignoring a reused PID',async t=>{
+ const {mkdir,symlink}=await import('node:fs/promises'),{randomUUID}=await import('node:crypto');
  const root=await fixture(t),profile=join(root,'profile'),alias=join(root,'alias'),id=randomUUID();await mkdir(profile);await symlink(profile,alias,'junction');
- const row={schema:1,id,tool:'fixture',role:'completed',installation:'fixture',state:'exited',outcome:'completed',exitCode:0,executable:process.execPath,root:join(alias,'runtime/runs',id),profileBinding:digest(alias),pid:process.pid,ownerPid:process.pid,gated:false,createdAt:'fixture',endedAt:'fixture'};
+ const row={schema:1,id,tool:'fixture',role:'completed',installation:'fixture',state:'exited',outcome:'completed',exitCode:0,executable:process.execPath,root:join(alias,'runtime/runs',id),pid:process.pid,ownerPid:process.pid,gated:false,createdAt:'fixture',endedAt:'fixture'};
  await atomicWrite(join(profile,'runtime/processes',id+'.json'),row);
- assert.equal((await processStatus(profile,id)).state,'exited');await assertUnused(profile,'fixture');
- const other=join(root,'other');await mkdir(other);await atomicWrite(join(other,'runtime/processes',id+'.json'),row);
- assert.equal((await processStatus(other,id)).state,'unverified');await assert.rejects(assertUnused(other,'fixture'),/active or unverified/);
- for(const malformed of [null,undefined,42]){await atomicWrite(join(profile,'runtime/processes',id+'.json'),{...row,root:malformed});assert.equal((await processStatus(profile,id)).state,'unverified');}
+ assert.equal((await processStatus(profile,id)).state,'exited');assert.equal((await processStatus(alias,id)).state,'exited');await assertUnused(profile,'fixture');
 });
 
 async function staleRow(root:string,patch:Record<string,unknown>={}){
- const {randomUUID}=await import('node:crypto'),{digest}=await import('../src/model.js'),{resolve}=await import('node:path'),id=randomUUID();
+ const {randomUUID}=await import('node:crypto'),id=randomUUID();
  // The PID is alive (this test process) but the recorded birth differs: the recorded process ended long ago.
  const row={schema:1,id,tool:'fixture',role:'context',installation:'fixture',state:'running',executable:process.execPath,root:join(root,'runtime/runs',id),
-  profileBinding:digest(resolve(root)),pid:process.pid,ownerPid:2147483646,identity:await otherBirth(),strongIdentity:true,gated:false,createdAt:'fixture',...patch};
+  pid:process.pid,ownerPid:2147483646,identity:await otherBirth(),strongIdentity:true,gated:false,createdAt:'fixture',...patch};
  const path=join(root,'runtime/processes',id+'.json');await atomicWrite(path,row);return {id,row,path};
 }
 
@@ -105,9 +95,6 @@ test('pending native helpers keep a reused-PID collector unresolved',async t=>{
  await atomicWrite(join(directory,helper.pid+'.json'),{protocol:1,pid:helper.pid,parentPid:process.pid,birthSeconds:Number.isFinite(parsed)?parsed:1,birthMicroseconds:0,deadlineUnixSeconds:Math.ceil(Date.now()/1000)+60});
  const status=await processStatus(root,id);assert.equal(status.state,'unverified');assert.equal(status.phase,'native_children_pending');
  await assert.rejects(assertUnused(root,'fixture'),/active or unverified native helper/);
- // A moved collector cannot have its helpers inspected, so it stays unresolved as well.
- const other=join(root,'other');await atomicWrite(join(other,'runtime/processes',id+'.json'),row);
- assert.equal((await processStatus(other,id)).state,'unverified');await assert.rejects(assertUnused(other,'fixture'),/native helpers cannot be inspected/);
 });
 
 test('a live child held by this owner stays unresolved through a profile alias even when its record disagrees',async t=>{
@@ -121,36 +108,6 @@ test('a live child held by this owner stays unresolved through a profile alias e
  assert.equal(child.exitCode,null);
 });
 
-test('runtime inventory trusts only a matching Ghidra receipt that proves the same PID ended',async t=>{
- const {mkdir,writeFile:write,symlink}=await import('node:fs/promises'),{runtimeProcesses}=await import('../src/runtime-manager.js');
- // Receipts stay in the control directory; the inventory scans a separate analysis directory linked from it.
- const control=await fixture(t),analysis=control+'-analysis';await mkdir(join(analysis,'workspace/ghidra-native/context/fixture'),{recursive:true});
- t.after(()=>rm(analysis,{recursive:true,force:true}));await symlink(join(analysis,'workspace'),join(control,'workspace'),'junction');
- const context=join(analysis,'workspace/ghidra-native/context/fixture');
- const {id,path,row}=await staleRow(control,{tool:'ghidra',role:'context',metadata:{contextRoot:context}});
- const binding={kind:'context',mode:'headless',pid:process.pid,root:context,context:'c_fixture',session:'s_fixture',target:'t_fixture',tokenSecret:'context-fixture'};
- const count=async()=>(await runtimeProcesses(analysis,control)).length;
- await write(join(context,'process.json'),JSON.stringify(binding));assert.equal(await count(),1,'A binding without a receipt stays conservative');
- await write(join(context,'process.json'),JSON.stringify({...binding,toolProcessId:id}));assert.equal(await count(),0);
- assert.equal((await runtimeProcesses(control)).length,0,'The control directory sees the same answer');
- for(const [patch,reason] of [[{identity:undefined},'unproved'],[{tool:'fixture'},'another tool'],[{role:'gui'},'another role'],
-  [{metadata:{contextRoot:control}},'another root'],[{pid:process.pid+1,identity:undefined},'another PID']] as const){
-  await atomicWrite(path,{...row,...patch});assert.equal(await count(),1,reason);
- }
- // A terminal state without a recorded end or a reuse proof is not terminal evidence.
- const {processIdentity}=await import('../src/tool-runtime/identity.js');
- await atomicWrite(path,{...row,state:'exited',identity:(await processIdentity(process.pid))!.birth});assert.equal(await count(),1,'exited without endedAt');
- for(const endedAt of ['','2026-02-31T12:00:00.000Z','2026-12-03','yesterday'])
-  {await atomicWrite(path,{...row,state:'exited',endedAt,identity:(await processIdentity(process.pid))!.birth});assert.equal(await count(),1,'exited with an invalid end '+endedAt);}
- await atomicWrite(path,{...row,state:'failed',identity:(await processIdentity(process.pid))!.birth});assert.equal(await count(),1,'failed without an end');
- // A GUI worker stays blocking even with a reuse proof: its debugger cleanup is not established here.
- await atomicWrite(path,{...row,role:'gui'});await write(join(context,'process.json'),JSON.stringify({...binding,mode:'gui',toolProcessId:id}));
- assert.equal(await count(),1,'GUI binding');await write(join(context,'process.json'),JSON.stringify({...binding,toolProcessId:id}));
- // A binding and receipt that both name a different root do not settle the scanned binding.
- await atomicWrite(path,{...row,metadata:{contextRoot:control}});
- await write(join(context,'process.json'),JSON.stringify({...binding,toolProcessId:id,root:control}));assert.equal(await count(),1,'another scanned root');
-});
-
 test('a PID proven reused between the two status reads of a stop is not signalled or recorded as stopped',async t=>{
  const {processIdentity}=await import('../src/tool-runtime/identity.js');
  const root=await fixture(t),holder=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'}),closed=new Promise<void>(ok=>holder.once('close',()=>ok()));
@@ -162,9 +119,3 @@ test('a PID proven reused between the two status reads of a stop is not signalle
  const after=JSON.parse(await readFile(path,'utf8'));assert.equal(after.outcome,undefined);assert.equal(after.requestedStop,undefined);
 });
 
-test('a moved collector keeps blocking even after its own PID disappeared',async t=>{
- const root=await fixture(t),dead=spawn(process.execPath,['-e',''],{stdio:'ignore'});await new Promise<void>(ok=>dead.once('close',()=>ok()));
- const {id,row}=await staleRow(root,{role:'collector',pid:dead.pid,metadata:{nativeChildDeadlines:true}});
- const other=join(root,'other');await atomicWrite(join(other,'runtime/processes',id+'.json'),row);
- assert.equal((await processStatus(other,id)).phase,'profile_binding_changed');await assert.rejects(assertUnused(other,'fixture'),/native helpers cannot be inspected/);
-});

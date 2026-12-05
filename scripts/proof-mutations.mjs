@@ -14,7 +14,7 @@ const options={};for(let i=2;i<process.argv.length;i++){const arg=process.argv[i
   else if(arg.startsWith('--')&&process.argv[i+1])options[arg.slice(2)]=process.argv[++i];else throw Error('Invalid proof argument');}
 assert.equal(options.ack,true);assert.ok(!Object.keys(process.env).some(k=>/^(CI|TEAMCITY_VERSION|GITLAB_CI|TF_BUILD|BUILD_BUILDID)$/i.test(k)&&process.env[k]));
 for(const key of ['java','ghidra-home','clang','lld'])assert.ok(options[key],`Missing --${key}`);
-const sourceFiles=['src/mutations.ts','src/mutation-effects.ts','src/research.ts','src/contexts.ts','src/server.ts','src/native-inputs.ts','src/arguments.ts','src/json.ts','src/transport.ts','references/mutations.json','references/native/InsightSnapshotInspect.java'];
+const sourceFiles=['src/mutations.ts','src/mutation-effects.ts','src/research.ts','src/contexts.ts','src/server.ts','src/native-inputs.ts','src/arguments.ts','src/json.ts','references/mutations.json','references/native/InsightSnapshotInspect.java'];
 const sourceHashes=Object.fromEntries(await Promise.all(sourceFiles.map(async file=>[file,createHash('sha256').update(await readFile(new URL('../skills/ghidra-coordinator/'+file,import.meta.url))).digest('hex')])));
 const values={java:options.java,ghidraHome:options['ghidra-home'],mcpJar:options['mcp-jar']},
   f=await createCliFixture({after(){}},{applicationId:'insight-cli',profiles:[{name:'default',values,permissions:['ReadOnly','Update','Destructive']}]});

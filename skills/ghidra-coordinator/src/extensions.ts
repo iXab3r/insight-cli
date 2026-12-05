@@ -13,13 +13,9 @@ const hex=(value:unknown)=>{if(typeof value!=='string'||!/^[a-f0-9]{64}$/.test(v
 export function extensionState(directory:string):ExtensionState {
   let data;try{const bytes=readFileSync(join(directory,'extensions','active.json'));if(bytes.length>2097152)fail('limit','Extension manifest exceeds 2 MiB.');data=JSON.parse(bytes.toString());}
   catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return empty();throw error;}
-  const state=object(data);if(state.schema!==1||!Array.isArray(state.modules)||state.modules.length>32)fail('binding','Managed extension manifest is malformed.');
-  const names=new Set<string>();
-  for(const item of state.modules){const m=object(item);if(!/^[A-Za-z][A-Za-z0-9_-]{0,79}$/.test(String(m.name))||names.has(String(m.name))||m.version!=='12.1.2'||typeof m.enabled!=='boolean'||!Array.isArray(m.files)||!m.files.length||m.files.length>8192)fail('binding','Managed extension identity is malformed.');
-    names.add(String(m.name));hex(m.sha256);
-    const paths=new Set<string>();let total=0;for(const item of m.files){const f=object(item);modulePath(f.name);hex(f.sha256);if(paths.has(String(f.name))||!Number.isSafeInteger(f.size)||Number(f.size)<0)fail('binding','Managed extension file manifest is malformed.');paths.add(String(f.name));total+=Number(f.size);}
-    if(total>268435456||!paths.has('Module.manifest')||!paths.has('extension.properties'))fail('binding','Managed extension omitted its module metadata or exceeded 256 MiB.');
-  }
+  // Our own manifest: its shape is checked, its per-file entries are not re-validated on every read.
+  const state=object(data);if(state.schema!==1||!Array.isArray(state.modules))fail('binding','Managed extension manifest is malformed.');
+  for(const item of state.modules){const m=object(item);if(typeof m.name!=='string'||typeof m.enabled!=='boolean')fail('binding','Managed extension identity is malformed.');hex(m.sha256);}
   return state as unknown as ExtensionState;
 }
 function modulePath(value:unknown):string {

@@ -4,7 +4,7 @@ This repository develops the game-agnostic `insight-cli` facade and matching ski
 and sessions are shared above tool namespaces such as `ghidra`. Read the relevant
 [design](docs/DESIGN.md) and [CLI scenarios](docs/CLI-SCENARIOS.md) before changing a public contract.
 The [README](README.md) has the repository map; [contributing](CONTRIBUTING.md) has build, run and
-test commands. The earlier comment-publication prototype is only a regression fixture. Follow the
+test commands. The earlier comment-publication prototype was removed; git history keeps it. Follow the
 current task and its authorization. Do not reopen decisions recorded in the design, and never treat
 an earlier test run as proof of a changed build; git history is the archive of past plans and evidence.
 

@@ -39,7 +39,6 @@ export class Artifacts {
 
   /** Resolves the saved copy's path; its contents are not re-hashed. */
   async verify(value: Artifact): Promise<string> {
-    await this.ownedDirectory();
     const path = this.path(value);
     try { await lstat(path); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') fail('artifact', 'Saved artifact is missing; import the input again.'); throw error; }

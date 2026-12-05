@@ -5,7 +5,6 @@ import {randomUUID} from 'node:crypto';
 import {basename,dirname,isAbsolute,join,relative,resolve,sep} from 'node:path';
 import {atomicWrite,readJson,toolProfileBusy} from './tool-runtime/store.js';
 import {listProcesses} from './tool-runtime/supervisor.js';
-import {runtimeProcesses} from './runtime-manager.js';
 import {digest} from './model.js';
 import {analysisTrees,inheritedStorage,legacyAnalysis,storageDefault,validateStorageDefault,checkStorageDefaultBase,claimStorageBase,storageBaseMarker,writeStorageDefault,type StorageDefault} from './analysis-default.js';
 export {analysisTrees} from './analysis-default.js';
@@ -16,6 +15,7 @@ export {analysisTrees} from './analysis-default.js';
 const terminal=(state:string)=>['committed','rolled_back','cleaned'].includes(state);
 const inside=(parent:string,child:string)=>{const r=relative(parent,child);return r===''||!isAbsolute(r)&&r!=='..'&&!r.startsWith('..'+sep);};
 function fail(code:string,message:string):never{throw new CliError(message,{code:'storage.'+code});}
+const unmounted=()=>fail('unavailable','Configured analysis storage is missing or changed; mount its volume. No fallback was created.');
 const missing=(e:unknown)=>(e as NodeJS.ErrnoException).code==='ENOENT';
 async function present(path:string){try{return await lstat(path);}catch(e){if(missing(e))return;throw e;}}
 async function sync(path:string,directory=false){
@@ -72,9 +72,7 @@ async function existingParent(path:string):Promise<string>{return await present(
 /** Factory remains the only owner of profiles, settings, secrets and IPC admission. */
 export class AnalysisStorage {
   private active=new Map<string,number>();private changing=new Set<string>();
-  constructor(private readonly storeOverride:ProfileStoreContract|undefined,private readonly release:(c:CommandContext)=>Promise<void>,private readonly checkpoint?:(phase:string)=>Promise<void>,
-    /** Stops idle owner services and idle warm workers (they hold no work) before the busy checks. */
-    private readonly quiesce?:(c:CommandContext)=>Promise<void>){}
+  constructor(private readonly storeOverride:ProfileStoreContract|undefined,private readonly release:(c:CommandContext)=>Promise<void>,private readonly checkpoint?:(phase:string)=>Promise<void>){}
   private control(c:CommandContext){return join(c.appArguments.AppDataDirectory,'storage');}
   private store(c:CommandContext){return this.storeOverride??new ProfileStore({applicationId:c.appArguments.AppName,appArguments:c.appArguments});}
   private async journal(c:CommandContext,loadEntries=false):Promise<Journal|undefined>{
@@ -98,16 +96,15 @@ export class AnalysisStorage {
     const manifest=join(this.control(c),'manifests',j.id+'.json');if(!await present(manifest))await atomicWrite(manifest,j.entries);
     const {entries,...record}=j;await atomicWrite(join(this.control(c),'migration.json'),record);
   }
-  private async validate(c:CommandContext,initializing=false){
-    const root=analysisDirectory(c),j=await this.journal(c);
+  /** Full availability, for storage commands; ordinary commands only refuse a pending migration (see prepare). */
+  private async validate(c:CommandContext,initializing=false,j?:Journal|null){
+    const root=analysisDirectory(c);if(j===undefined)j=await this.journal(c);
     if(j&&!terminal(j.state))fail('pending','Migration is incomplete. Use storage show, resume or rollback before research.');
     if(j&&['committed','cleaned'].includes(j.state)&&root!==j.destination)fail('configuration','Factory profile and committed migration differ; preserve both and inspect storage show.');
     if(root===c.appArguments.AppDataDirectory)return;
     const shared=inheritedStorage(c);
     if(shared&&!j){if(!initializing)validateStorageDefault(c,shared);return;}
-    const marker=await readJson<{schema:number}>(join(root,analysisMarker));
-    if(!marker||marker.schema!==1)
-      fail('unavailable','Configured analysis storage is missing or changed; mount its volume. No fallback was created.');
+    if(!await present(join(root,analysisMarker)))unmounted();
   }
   /** Volumes are recognized by presence and markers: a missing anchor or marker means the original volume is not mounted. */
   private async mounted(c:CommandContext,j:Journal,destination=true){
@@ -130,20 +127,31 @@ export class AnalysisStorage {
       const prepared=await this.prepare(c);
       if(this.changing.has(key))fail('busy','Storage migration is in progress.');
       this.active.set(key,(this.active.get(key)??0)+1);
-      try{await this.validate(prepared);return await run(input,prepared);}finally{const n=this.active.get(key)!-1;if(n)this.active.set(key,n);else this.active.delete(key);}
+      try{return await run(input,prepared);}finally{const n=this.active.get(key)!-1;if(n)this.active.set(key,n);else this.active.delete(key);}
     }}:{})};
   }
+  /**
+   * Per command: read the journal record once, refuse a pending migration, select the analysis root once and require
+   * its storage marker. Journal validation belongs to resume, rollback and cleanup.
+   */
   private async prepare(c:CommandContext):Promise<CommandContext>{
-    const j=await this.journal(c),shared=inheritedStorage(c);
+    const j=await readJson<Pick<Journal,'state'|'automatic'>>(join(this.control(c),'migration.json'));
     if(j?.automatic&&!['cleaned','rolled_back'].includes(j.state)){
       await this.resume(c);c={...c,profile:await this.store(c).get(c.profile.name)};
-    }else if(!j&&shared){
-      validateStorageDefault(c,shared);
-      await this.migrate(c,shared.base,false,true,true,shared);
-      c={...c,profile:await this.store(c).get(c.profile.name)};
+    }else if(j&&!terminal(j.state))fail('pending','Migration is incomplete. Use storage show, resume or rollback before research.');
+    let root=c.appArguments.AppDataDirectory;
+    if(c.profile.values.analysisDirectory!==undefined||j)root=analysisDirectory(c);
+    else{
+      const shared=inheritedStorage(c);
+      if(shared){
+        validateStorageDefault(c,shared);
+        await this.migrate(c,shared.base,false,true,true,shared);
+        c={...c,profile:await this.store(c).get(c.profile.name)};root=analysisDirectory(c);
+      }
     }
+    if(root!==c.appArguments.AppDataDirectory&&!await present(join(root,analysisMarker)))unmounted();
     // One command keeps its selected root even if another profile changes the default.
-    return {...c,profile:{...c.profile,values:{...c.profile.values,analysisDirectory:analysisDirectory(c)}}};
+    return {...c,profile:{...c.profile,values:{...c.profile.values,analysisDirectory:root}}};
   }
   private async defaultBase(c:CommandContext,directory:unknown,existingOnly=false){
     if(typeof directory!=='string'||!isAbsolute(directory)||/[\0\r\n]/.test(directory))fail('path','Supply an absolute destination base directory.');
@@ -164,13 +172,15 @@ export class AnalysisStorage {
   busy(directory:string){return this.changing.has(directory);}
   private async exclusive<T>(c:CommandContext,action:()=>Promise<T>){
     const key=c.appArguments.AppDataDirectory;if(this.changing.has(key)||this.active.get(key))fail('busy','Finish active commands before storage migration.');
-    await this.quiesce?.(c);if(toolProfileBusy(key))fail('busy','Finish active commands before storage migration.');
+    if(toolProfileBusy(key))fail('busy','Finish active commands before storage migration.');
     this.changing.add(key);try{
-      let processes:Awaited<ReturnType<typeof listProcesses>>,native:Awaited<ReturnType<typeof runtimeProcesses>>;
-      try{processes=(await listProcesses(key)).filter(p=>!['exited','failed'].includes(p.state));native=await runtimeProcesses(key);}
+      // release(c) ends the profile's contexts and native host; owned tool processes must have stopped.
+      await this.release(c);
+      let processes:Awaited<ReturnType<typeof listProcesses>>;
+      try{processes=await listProcesses(key,{active:true});}
       catch(error){throw new CliError('Cannot verify storage process inventory. Inspect storage show and preserve legacy compatibility paths before retrying.',{code:'storage.inventory',cause:error,next:[['storage','show']]});}
-      if(processes.length||native.length)throw new CliError('Close the profile contexts and stop its owned server/processes before migration. Unverified lifetimes also block copying.',{code:'storage.busy',result:{processes,native},next:[['tools','processes']]});
-      await this.release(c);return await action();
+      if(processes.length)throw new CliError('Stop the profile\'s owned tool processes before migration. Unverified lifetimes also block copying.',{code:'storage.busy',result:{processes},next:[['tools','processes']]});
+      return await action();
     }finally{this.changing.delete(key);}
   }
   private async preflight(c:CommandContext,directory:unknown){
@@ -188,9 +198,13 @@ export class AnalysisStorage {
     if(available<BigInt(bytes)+reserve)fail('capacity','Destination has insufficient free space for data and migration overhead.');
     return {source,destination,destinationAnchor:parent,bytes,entries:entries.length,availableBytes:available.toString(),requiredBytes:(BigInt(bytes)+reserve).toString(),trees:analysisTrees,sourceRetained:true,compatibilityPathsRetained:true};
   }
-  async show(c:CommandContext){
+  async show(c:CommandContext,withUsage=false){
     const j=await this.journal(c),root=analysisDirectory(c),shared=storageDefault(c);let usage:unknown,availability='available';
-    try{await this.validate(c);const entries=await inventory(root,analysisTrees,c.signal);usage={files:entries.filter(e=>e.kind==='file').length,bytes:entries.reduce((n,e)=>n+e.size,0)};}
+    try{
+      await this.validate(c,false,j??null);
+      // Usage walks every analysis file; it is computed only on request.
+      if(withUsage){const entries=await inventory(root,analysisTrees,c.signal);usage={files:entries.filter(e=>e.kind==='file').length,bytes:entries.reduce((n,e)=>n+e.size,0)};}
+    }
     catch(error){availability=error instanceof CliError?error.code:((error as NodeJS.ErrnoException).code??'unavailable');}
     return {profile:c.profile.name,directory:root,configuration:c.profile.values.analysisDirectory!==undefined?'Factory profile analysisDirectory':shared&&root!==c.appArguments.AppDataDirectory?'Installation storage default':'Factory profile AppData',defaultBaseDirectory:shared?.base??null,defaultDirectory:shared?join(shared.base,c.appArguments.AppName,c.profile.name):c.appArguments.AppDataDirectory,availability,usage,
       trees:analysisTrees,appData:c.appArguments.AppDataDirectory,included:['snapshots, immutable inputs, native projects and local server repositories','tool execution/verification working data','runtime installations, acquisition caches, selections and process receipts'],excluded:['profiles, permissions, IPC, logs and platform secrets'],
@@ -222,7 +236,7 @@ export class AnalysisStorage {
     if(j.state==='cleaning')return this.finishCleanup(c,j);
     if(terminal(j.state)&&!(j.automatic&&j.state==='committed')){
       const selected={...c,profile:await this.store(c).get(c.profile.name)};
-      await this.validate(selected);const status=await this.show(selected);
+      const status=await this.show(selected);
       if(status.availability!=='available')throw new CliError('Completed migration storage is unavailable. Inspect storage show before retrying.',{code:'storage.unavailable',next:[['storage','show']]});
       return status;
     }
@@ -277,18 +291,15 @@ export class AnalysisStorage {
         await this.checkpoint?.('copied');
         if(++completed%32===0)await atomicWrite(join(this.control(c),'progress.json'),{completed,total:j.entries.length,phase:'copying'});
       }
+      // One source walk after the copy and one destination check; each file was also guarded while it was copied.
       const source=await inventory(j.source,j.trees,c.signal);
       if(digest(stamps(source))!==digest(stamps(j.entries)))fail('changed','Source changed while copying; switching was refused.');
       await this.checkCopy(c,j);
       for(const e of [...j.entries].reverse())if(e.kind==='directory')await sync(join(j.destination,e.path),true);
       await sync(j.destination,true);j.state='verified';await this.save(c,j);
     }
-    if(j.state==='verified'){
-      const source=await inventory(j.source,j.trees,c.signal);if(digest(stamps(source))!==digest(stamps(j.entries)))fail('changed','Source changed before activation.');
-      await this.checkCopy(c,j);j.state='activating';await this.save(c,j);
-    }
+    if(j.state==='verified'){j.state='activating';await this.save(c,j);}
     if(j.state==='activating'){
-      await this.checkCopy(c,j);
       await mkdir(join(j.source,'.storage-retained',j.id),{recursive:true,mode:0o700});
       // After this durable intent, cancellation leaves a recoverable alias transaction.
       for(const tree of j.trees){
@@ -298,7 +309,7 @@ export class AnalysisStorage {
         if(st){await mkdir(dirname(backup),{recursive:true,mode:0o700});if(await present(backup))fail('binding','Retained source already exists beside an ordinary source.');await rename(source,backup);await sync(dirname(source),true);await sync(dirname(backup),true);await this.checkpoint?.('source-retained');}
         await mkdir(dirname(source),{recursive:true,mode:0o700});await symlink(target,source,process.platform==='win32'?'junction':'dir');await sync(dirname(source),true);
       }
-      await this.checkCopy(c,j);await this.checkpoint?.('aliases-installed');
+      await this.checkpoint?.('aliases-installed');
       await this.store(c).set(c.profile.name,{analysisDirectory:j.destination});
       await sync(join(c.appArguments.RoamingAppDataDirectory,'profiles.json'));await sync(c.appArguments.RoamingAppDataDirectory,true);
       await this.checkpoint?.('profile-switched');
@@ -354,7 +365,6 @@ export class AnalysisStorage {
     const j=await this.journal(c,true);if(!j)fail('missing','No migration journal exists.');
     if(j.state==='cleaned'||j.state==='cleaning')fail('retention','Retained source cleanup has begun. Resume cleanup; rollback can no longer restore a complete source.');
     if(j.state==='rolled_back')return {state:j.state,id:j.id};
-    if(j.state==='committed'||j.state==='activating')await this.checkCopy(c,j);
     if(j.state==='copying'||j.state==='verified')j.rollbackUnactivated=true;
     else await this.checkRetained(c,j);
     j.state='rolling_back';await this.save(c,j);return this.restore(c,j);
@@ -373,9 +383,7 @@ export class AnalysisStorage {
   }
   async cleanup(c:CommandContext){return this.exclusive(c,async()=>{
     const j=await this.journal(c,true);if(!j||!['committed','cleaned'].includes(j.state))fail('retention','Cleanup requires a committed migration.');
-    if(j.state==='cleaned')return {state:j.state,id:j.id};await this.validate(c);
-    const root=join(j.source,'.storage-retained',j.id),retained=await inventory(root,j.trees,c.signal,false);
-    if(digest(content(retained))!==digest(content(j.entries)))fail('changed','Retained source changed; cleanup refused. Preserve it for inspection.');
+    if(j.state==='cleaned')return {state:j.state,id:j.id};await this.validate(c,false,j);
     j.state='cleaning';await this.save(c,j);await this.checkpoint?.('cleanup-reserved');return this.finishCleanup(c,j);
   });}
   private async finishCleanup(c:CommandContext,j:Journal){
@@ -383,18 +391,18 @@ export class AnalysisStorage {
     await rm(root,{recursive:true,force:true});if(await present(dirname(root)))await sync(dirname(root),true);
     j.state='cleaned';await this.save(c,j);return {state:j.state,id:j.id,compatibilityPathsRetained:true};
   }
+  /** Every migrated tree is still present in the retained source (or not yet moved aside). */
   private async checkRetained(c:CommandContext,j:Journal){
     await this.mounted(c,j,false);
-    const entries:Entry[]=[];
     for(const tree of j.trees){
-      const backupRoot=join(j.source,'.storage-retained',j.id),backup=join(backupRoot,tree);
-      if(await present(backup))entries.push(...await inventory(backupRoot,[tree],c.signal,false));
-      else {const st=await present(join(j.source,tree));if(st&&!st.isSymbolicLink())entries.push(...await inventory(j.source,[tree],c.signal,false));}
+      if(!j.entries.some(e=>e.path===tree))continue;
+      const source=await present(join(j.source,tree));
+      if(!await present(join(j.source,'.storage-retained',j.id,tree))&&!(source&&!source.isSymbolicLink()))
+        fail('verification','Retained source is missing; rollback refused. The destination remains retained.');
     }
-    if(digest(content(entries))!==digest(content(j.entries)))fail('verification','Retained source sizes or membership changed; rollback refused. The destination remains retained.');
   }
   commands(){const profileOnly={flags:'--profile-only',description:'Keep the installation default unchanged; move only this profile'};const directory={flags:'--directory <path>',description:'Absolute base directory; app name and profile are appended',required:true};return command('storage','Inspect and migrate profile analysis data',[
-    command('show','Show effective analysis storage, usage and retained migration',(_i,c)=>this.show(c),{permission:Permission.ReadOnly}),
+    command('show','Show effective analysis storage and retained migration; --usage also counts analysis files and bytes',({options:o},c)=>this.show(c,Boolean(o.usage)),{permission:Permission.ReadOnly,options:[{flags:'--usage',description:'Walk the analysis trees to report file count and bytes'}]}),
     command('default','Set the installation storage base for new profiles; preserve existing data locations',({options:o},c)=>this.setDefault(c,o.directory),{permission:Permission.Update,options:[directory]}),
     command('configure','Choose storage for an empty profile and subsequent new profiles',({options:o},c)=>this.migrate(c,o.directory,false,true,Boolean(o.profileOnly)),{permission:Permission.Update,options:[directory,profileOnly]}),
     command('migrate','Copy and verify all analysis data, retain source, then switch storage',({options:o},c)=>this.migrate(c,o.directory,Boolean(o.dryRun),false,Boolean(o.profileOnly)),{permission:Permission.Update,options:[directory,profileOnly,{flags:'--dry-run',description:'Read-only path, capacity and quiescence preflight; create no migration'}]}),

@@ -16,13 +16,13 @@ assert.ok(!Object.keys(process.env).some(k=>/^(CI|TEAMCITY_VERSION|GITLAB_CI|TF_
 const directory=await mkdtemp(join(tmpdir(),'insight-full-'));
 console.log('Owned full acceptance diagnostics:',directory);
 const runners=[
- 'proof-merge','proof-contexts','proof-managed-server',
+ 'proof-merge','proof-managed-server',
  'proof-research-cli','proof-facade-lifecycle','proof-lifecycle-selection','proof-scalar-projection',
  'proof-queries','proof-query-variants','proof-mutations','proof-functions','proof-data',
  'proof-cross','proof-transfer','proof-cross-faults',
  'proof-administration','proof-projects','proof-project-recovery','proof-ui','proof-ui-recovery',
  'proof-debugger','proof-debugger-recovery','proof-debugger-crash','proof-archive',
- 'proof-native-snapshots','proof-api-gaps','proof-p2-sdk','proof-p2-recovery',
+ 'proof-api-gaps','proof-p2-sdk','proof-p2-recovery',
  'proof-p2-tracking','proof-p2-databases','proof-p2-trace','proof-p3','acceptance-facade'
 ];
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');

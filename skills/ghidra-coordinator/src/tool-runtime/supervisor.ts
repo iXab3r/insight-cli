@@ -1,4 +1,3 @@
-import {sameDirectory} from '../directory-identity.js';
 import {spawn,type ChildProcess,type SpawnOptions} from 'node:child_process';
 import {access,mkdir,readdir} from 'node:fs/promises';
 import {constants} from 'node:fs';
@@ -12,10 +11,9 @@ import {atomicWrite,readJson,toolRoot,withToolLock,prepareRunRoot} from './store
 import {processIdentity,birthChanged} from './identity.js';
 import {javaClasspathArguments} from './java-arguments.js';
 import {digest} from '../model.js';
-import {timed} from '../internal-timing.js';
 import type {ToolProcess} from './definition.js';
 export interface ProcessRecord extends ToolProcess {
- root:string;ownerPid:number;profileBinding:string;phase?:string;strongIdentity?:boolean;processGroup?:number;gated:boolean;
+ root:string;ownerPid:number;phase?:string;strongIdentity?:boolean;processGroup?:number;gated:boolean;
  metadata?:Record<string,unknown>;outcome?:string;requestedStop?:'stop'|'kill';launchError?:string;
 }
 export interface ProcessSpec {tool:string;role:string;installation:string;session?:string;target?:string;metadata?:Record<string,unknown>}
@@ -24,32 +22,6 @@ const owned=new Map<string,Owned>();
 const ownedKey=(directory:string,id:string)=>resolve(directory)+'\0'+id;
 export interface TrackedChild extends ChildProcess {toolProcessId:string;toolClosed:Promise<void>}
 export type OwnershipVerifier=(record:ProcessRecord)=>Promise<boolean|undefined>;
-/**
- * The process a receipt recorded is gone from its PID, proved freshly and never from the receipt's stored state or
- * phase: no process holds the PID, or its holder has a different canonical birth. A child this owner still holds
- * alive is never gone. Grants no authority over the PID's current holder.
- */
-export async function recordedProcessGone(directory:string,id:string):Promise<ProcessRecord|undefined>{
- if(!/^[a-f0-9-]{36}$/.test(id))return undefined;
- // One snapshot: the receipt whose profile is checked is the one whose birth is compared, and callers validate
- // their own fields (tool, role, PID, root) on this returned snapshot.
- const stored=await readJson<ProcessRecord>(join(directory,'runtime/processes',id+'.json'));
- if(!stored||stored.id!==id||!Number.isSafeInteger(stored.pid)||Number(stored.pid)<1||heldByThisOwner(id)||!ownedByProfile(directory,id,stored))return undefined;
- // A stored terminal state without its exact recorded end is ambiguous; a stored phase is never proof.
- if(['exited','failed'].includes(stored.state)&&!validEnd(stored.endedAt))return undefined;
- const current=await processIdentity(Number(stored.pid));return !current||birthChanged(stored.identity,current)?stored:undefined;
-}
-/** The receipt belongs to this profile directory, directly or through a proven alias of it. */
-function ownedByProfile(directory:string,id:string,record:ProcessRecord){
- if(record.root===join(directory,'runtime/runs',id)&&record.profileBinding===digest(resolve(directory)))return true;
- try{const recorded=resolve(record.root,'../../..');return record.root===join(recorded,'runtime/runs',id)&&record.profileBinding===digest(recorded)&&sameDirectory(recorded,directory);}
- catch{return false;}
-}
-/** Exactly what the receipt writer emits (`Date#toISOString`); impossible dates are not normalized into evidence. */
-export function validEnd(value:unknown){
- if(typeof value!=='string')return false;const at=Date.parse(value);
- return Number.isFinite(at)&&new Date(at).toISOString()===value;
-}
 /** This owner launched the record's process and still holds it alive, whatever the record or its path spelling now says. */
 function heldByThisOwner(id:string){
  for(const current of owned.values())if(current.record.id===id&&current.child.exitCode===null&&current.child.signalCode===null)return true;
@@ -73,13 +45,12 @@ async function nativeChildren(record:ProcessRecord){
  }));
 }
 export async function launchProcess(directory:string,spec:ProcessSpec,executable:string,args:string[],options:SpawnOptions={},control:{id?:string;finalize?:boolean;onSpawn?:(child:TrackedChild)=>void|Promise<void>;signal?:AbortSignal}={}):Promise<TrackedChild>{
- // tool.launch minus tool.locked is the wait for the profile-wide tool lock.
- return timed('tool.launch',spec.role,()=>withToolLock(directory,spec.tool,()=>timed('tool.locked',spec.role,async()=>{
+ return withToolLock(directory,spec.tool,async()=>{
   control.signal?.throwIfAborted();toolRoot(directory,spec.tool);if(!isAbsolute(executable))throw new CliError('Tool executable must be absolute.',{code:'tool.configuration'});
   const id=control.id??randomUUID();if(!/^[a-f0-9-]{36}$/.test(id))throw Error('Invalid process identity');
   const root=join(directory,'runtime/runs',id),path=join(directory,'runtime/processes',id+'.json');await prepareRunRoot(directory,id);
   const gated=process.platform!=='win32'&&typeof process.execve==='function';
-  const record:ProcessRecord={schema:1,id,...spec,state:'starting',executable,root,ownerPid:process.pid,profileBinding:digest(resolve(directory)),gated,phase:'reserved',createdAt:new Date().toISOString()};
+  const record:ProcessRecord={schema:1,id,...spec,state:'starting',executable,root,ownerPid:process.pid,gated,phase:'reserved',createdAt:new Date().toISOString()};
   await atomicWrite(path,record);try{control.signal?.throwIfAborted();await access(executable,process.platform==='win32'?constants.F_OK:constants.X_OK);}catch(error){Object.assign(record,{state:'failed',phase:'preflight_failed'});await atomicWrite(path,record);throw error;}
   const environment=options.env??{PATH:process.env.PATH,HOME:root,TMPDIR:root};
   const stdio=Array.isArray(options.stdio)?[...options.stdio]:Array(3).fill(options.stdio??'pipe'),fd=stdio.length,nonce=randomUUID();if(gated)stdio.push('pipe');
@@ -137,17 +108,16 @@ export async function launchProcess(directory:string,spec:ProcessSpec,executable
    const ended=didClose||child.exitCode!==null||child.signalCode!==null||!child.pid&&Boolean(childError);
    Object.assign(record,await readJson(path),{state:ended?'failed':'unverified',phase:'launch_failed',launchError:((failure()??error) as NodeJS.ErrnoException|undefined)?.code??'launch',...(ended?{endedAt:new Date().toISOString(),exitCode:child.exitCode,signal:child.signalCode,outcome:'launch_failed'}:{})});await atomicWrite(path,record);throw failure()??error;
   }finally{finishLaunch();}
- }),control.signal));
+ },control.signal);
 }
+/** A receipt in `<directory>/runtime/processes` belongs to `<directory>`. */
 export async function processStatus(directory:string,id:string,verify?:OwnershipVerifier):Promise<ProcessRecord>{
  if(!/^[a-f0-9-]{36}$/.test(id))throw new CliError('Invalid process identity.',{code:'tool.process.invalid'});
  const record=await readJson<ProcessRecord>(join(directory,'runtime/processes',id+'.json'));if(!record||record.id!==id)throw new CliError('Unknown tool process.',{code:'tool.process.missing'});
- if(record.root!==join(directory,'runtime/runs',id)||record.profileBinding!==digest(resolve(directory))){
-  // Retain the recorded spelling/digest, but prove its owner is this same directory.
-  // A moved or copied receipt grants no authority and stays unresolved; storage migration has its own stricter proof.
-  if(!ownedByProfile(directory,id,record))return {...record,state:'unverified',phase:'profile_binding_changed'};
- }
- const finishing=owned.get(ownedKey(directory,id));if(finishing&&(finishing.child.exitCode!==null||finishing.child.signalCode!==null)){await finishing.closed;return processStatus(directory,id,verify);}
+ return observe(directory,record,verify);
+}
+async function observe(directory:string,record:ProcessRecord,verify?:OwnershipVerifier):Promise<ProcessRecord>{
+ const id=record.id,finishing=owned.get(ownedKey(directory,id));if(finishing&&(finishing.child.exitCode!==null||finishing.child.signalCode!==null)){await finishing.closed;return processStatus(directory,id,verify);}
  let children:Awaited<ReturnType<typeof nativeChildren>>;
  try{children=await nativeChildren(record);}catch{return {...record,state:'unverified',phase:'native_children_unverified'};}
  const pending=children.some(c=>c.state==='pending');
@@ -168,14 +138,22 @@ export async function processStatus(directory:string,id:string,verify?:Ownership
  if(local||proof===true||proof===undefined&&record.strongIdentity&&identity.strong)return {...observed,state:'running'};
  return {...observed,state:'unverified',phase:'tool_identity_required'};
 }
-export async function listProcesses(directory:string,filter:{tool?:string;session?:string;target?:string}={},verify?:OwnershipVerifier){
- let names:string[];try{names=await readdir(join(directory,'runtime/processes'));}catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')return [];throw e;}
+/**
+ * Receipts are filtered by their stored fields first; only the remaining ones are observed. With `active`, a receipt
+ * whose stored state is terminal is skipped unobserved, and only observed live or unverified processes are returned.
+ */
+export async function listProcesses(directory:string,filter:{tool?:string;session?:string;target?:string;active?:boolean}={},verify?:OwnershipVerifier){
+ const root=join(directory,'runtime/processes');let names:string[];try{names=await readdir(root);}catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')return [];throw e;}
  const items:ProcessRecord[]=[];
- for(const name of names){if(!/^[a-f0-9-]{36}\.json$/.test(name))continue;const record=await processStatus(directory,name.slice(0,-5),verify);
-  if(filter.tool&&record.tool!==filter.tool||filter.session&&record.session!==filter.session||filter.target&&record.target!==filter.target)continue;items.push(record);
+ for(const name of names){if(!/^[a-f0-9-]{36}\.json$/.test(name))continue;
+  const stored=await readJson<ProcessRecord>(join(root,name));
+  if(!stored||stored.id!==name.slice(0,-5)||filter.tool&&stored.tool!==filter.tool||filter.session&&stored.session!==filter.session||filter.target&&stored.target!==filter.target)continue;
+  if(filter.active&&ended(stored.state))continue;
+  const record=await observe(directory,stored,verify);if(!filter.active||!ended(record.state))items.push(record);
  }
  return items.sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
 }
+const ended=(state:string)=>state==='exited'||state==='failed';
 export async function terminateProcess(directory:string,id:string,force:boolean,verify?:OwnershipVerifier,graceful?:(record:ProcessRecord)=>Promise<void>){
  const path=join(directory,'runtime/processes',id+'.json'),record=await processStatus(directory,id,verify);
  if(['exited','failed'].includes(record.state))return {process:id,state:'already_exited'};
@@ -197,15 +175,4 @@ export async function terminateProcess(directory:string,id:string,force:boolean,
  await owned.get(ownedKey(directory,id))?.closed;
  current={...(await readJson<ProcessRecord>(path)??record),state:'exited',outcome:force?'killed':'stopped',endedAt:new Date().toISOString()};await atomicWrite(path,current);
  return {process:id,state:force?'killed':'stopped',interrupted:force,tool:record.tool,session:record.session,target:record.target};
-}
-/** Migration/reconnection only: an adapter must authenticate a known existing tool before registration. */
-export async function registerExistingProcess(directory:string,spec:ProcessSpec,executable:string,pid:number,verify:OwnershipVerifier):Promise<string>{
- toolRoot(directory,spec.tool);const identity=await processIdentity(pid);if(!identity)throw new CliError('Existing tool process has exited.',{code:'tool.process.missing'});
- const hex=digest({profile:resolve(directory),...spec,pid,identity:identity.birth}).slice(0,32),id=[hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
- const root=join(directory,'runtime/runs',id),path=join(directory,'runtime/processes',id+'.json');
- const record:ProcessRecord={schema:1,id,...spec,root,ownerPid:process.pid,profileBinding:digest(resolve(directory)),gated:false,state:'running',phase:'adopted_verified',createdAt:new Date().toISOString(),executable,pid,identity:identity.birth,strongIdentity:identity.strong,processGroup:identity.group};
- if(!await verify(record))throw new CliError('Existing process did not authenticate as the owned tool.',{code:'tool.process.unverified'});
- if((await processIdentity(pid))?.birth!==identity.birth)throw new CliError('Existing process identity changed during registration.',{code:'tool.process.unverified'});
- const previous=await readJson<ProcessRecord>(path);if(previous)return id;
- await prepareRunRoot(directory,id);await atomicWrite(path,record);return id;
 }

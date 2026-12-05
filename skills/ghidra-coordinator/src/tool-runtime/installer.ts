@@ -3,7 +3,7 @@ import {analysisDirectory} from '../analysis-storage.js';
 import {mkdir,stat,rm,readdir,writeFile} from 'node:fs/promises';
 import {join,resolve,sep,dirname} from 'node:path';
 import {cacheArtifact,consumeArchive,extractArchive,fileSha256,archiveName} from './archives.js';
-import {atomicWrite,readJson,toolRoot,withToolLock,installationStage,removeInstallation,treeFingerprint,assertUnused,withToolUse} from './store.js';
+import {atomicWrite,readJson,toolRoot,withToolLock,installationStage,removeInstallation,assertUnused,withToolUse} from './store.js';
 import type {ToolArtifact,ToolInstallation} from './definition.js';
 import {listProcesses} from './supervisor.js';
 import {digest,fail,text} from '../model.js';
@@ -34,7 +34,7 @@ export class ToolInstaller {
   const selected=await this.receipt();let present=false;
   if(selected&&!selected.uninstalledAt)try{present=(await stat(selected.executable)).isFile()&&(selected.mode==='external'||Boolean(await readJson(join(this.root,'installations',selected.id,'ready.json'))));}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}
   const stages=await readdir(join(this.root,'stages')).catch(e=>{if(e.code==='ENOENT')return [];throw e;});
-  const processes=(await listProcesses(this.directory,{tool:this.descriptor.id})).filter(r=>!['exited','failed'].includes(r.state));
+  const processes=await listProcesses(this.directory,{tool:this.descriptor.id,active:true});
   return {retainedStages:stages.slice(0,100),processes,tool:this.descriptor.id,state:present?'installed':'not_ready',mode:selected?.mode??'unconfigured',installation:selected?.id,executable:selected?.executable,components:selected?.components??{},lastProbe:selected?.lastProbe,recommended:'managed'};
  }
  async download(offline=false,vendorDirect=false){
@@ -63,7 +63,7 @@ export class ToolInstaller {
    for(const [name,body]of Object.entries(this.descriptor.noticeFiles??{})){archiveName(name);if(!name||Buffer.byteLength(body)>1024**2)fail('configuration','Invalid bundled license notice.');const destination=join(stage,name);await mkdir(dirname(destination),{recursive:true,mode:0o700});await writeFile(destination,body,{flag:'wx',mode:0o600});}
    const stageLaunch=external?{executable:external,arguments:[],environment:{}}:this.descriptor.launch(rootsAt(stage));
    const lastProbe=await this.descriptor.probe(execution??stageLaunch,this.c),launch=external?stageLaunch:this.descriptor.launch(rootsAt(installed));
-   const fingerprint=externalDigest??await treeFingerprint(stage);
+   const fingerprint=externalDigest??id;
    const installedExecution=execution?{...execution,executable:join(installed,execution.executable.slice(stage.length+1))}:undefined;
    return {schema:1,tool:this.descriptor.id,id,mode:external?'external':'managed',root:installed,...launch,roots:rootsAt(installed),components,fingerprint,lastProbe,...(externalInputs?{externalInputs}:{}),...(noticeDigest?{noticeDigest}:{}),...(installedExecution?{execution:installedExecution}:{}),selectedAt:new Date().toISOString()};
   },async value=>this.verify(value),this.c.signal);
