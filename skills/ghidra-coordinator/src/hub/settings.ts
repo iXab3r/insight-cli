@@ -50,6 +50,12 @@ export const remoteAddress=(value:unknown)=>{
   host(hostPart,'Remote host');port(text.slice(at+1),'Remote port');return text;
 };
 
+export const minutes=(value:unknown)=>{
+  const n=typeof value==='string'&&/^\d+$/.test(value)?Number(value):value;
+  if(typeof n!=='number'||!Number.isInteger(n)||n<1)invalid('Ghidra idle minutes must be a positive integer.');
+  return n as number;
+};
+
 export function validateHubSettings(value:unknown):HubSettings{
   if(!value||typeof value!=='object'||Array.isArray(value))invalid('Hub settings must be a JSON object.');
   const v=value as Record<string,unknown>;
@@ -59,6 +65,7 @@ export function validateHubSettings(value:unknown):HubSettings{
   if(v.hub==='remote')settings.remote=remoteAddress(v.remote);
   else if(v.remote!==undefined)settings.remote=remoteAddress(v.remote);
   if(v.dataRoot!==undefined){if(typeof v.dataRoot!=='string'||!isAbsolute(v.dataRoot))invalid('Hub data root must be an absolute path.');settings.dataRoot=resolve(v.dataRoot as string);}
+  if(v.ghidraIdleMinutes!==undefined)settings.ghidraIdleMinutes=minutes(v.ghidraIdleMinutes);
   return settings;
 }
 
@@ -80,4 +87,4 @@ export const localDialHost=(listen:string)=>isIP(listen.replace(/^\[|\]$/g,''))=
 export const localHubUrl=(s:Pick<HubSettings,'listen'|'port'>)=>`http://${urlHost(localDialHost(s.listen))}:${s.port}`;
 export const hubUrl=(s:HubSettings)=>s.hub==='remote'?'http://'+s.remote:localHubUrl(s);
 /** Fields whose change needs a restart of a running hub. */
-export const restartFields=['hub','listen','port','dataRoot'] as const;
+export const restartFields=['hub','listen','port','dataRoot','ghidraIdleMinutes'] as const;

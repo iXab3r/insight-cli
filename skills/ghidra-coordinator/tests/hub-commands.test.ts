@@ -20,6 +20,12 @@ test('hub config set/show, status of a running hub and stop through the command 
   assert.equal(JSON.parse(await readFile(hubSettingsPath(roaming),'utf8')).port,23220);
   const refused=await f.run(app,['hub','config','set','--hub','remote','--json']);
   assert.notEqual(refused.exitCode,0);assert.match(refused.stderr+refused.stdout,/--remote/);
+  // A refused runtime switch writes nothing; the Ghidra idle period is a setting.
+  const noRuntime=await f.run(app,['hub','config','set','--port','23229','--runtime','profile','--json']);
+  assert.notEqual(noRuntime.exitCode,0);assert.equal(JSON.parse(await readFile(hubSettingsPath(roaming),'utf8')).port,23220);
+  const idle=await f.json(app,['hub','config','set','--ghidra-idle-minutes','120']) as {changed:string[];settings:{ghidraIdleMinutes:number}};
+  assert.deepEqual([idle.changed,idle.settings.ghidraIdleMinutes],[['ghidraIdleMinutes'],120]);
+  assert.notEqual((await f.run(app,['hub','config','set','--ghidra-idle-minutes','0','--json'])).exitCode,0);
 
   const stopped=await f.json(app,['hub','status']) as {running:boolean;mode:string;dataRoot:string};
   assert.deepEqual([stopped.running,stopped.mode,stopped.dataRoot],[false,'local',dataRoot]);

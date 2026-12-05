@@ -9,7 +9,7 @@ export const ghidraBasePort=(hubPort:number)=>hubPort+1;
 export const HUB_API_VERSION=1;
 /** Idle exit of a hub without an OS autostart registration, and Ghidra Server idle stop. */
 export const HUB_IDLE_EXIT_MS=30*60_000;
-export const GHIDRA_IDLE_STOP_MS=10*60_000;
+export const GHIDRA_IDLE_STOP_MS=60*60_000;
 
 /**
  * Installation-level hub settings, stored as JSON at hubSettingsPath(roaming).
@@ -25,6 +25,8 @@ export interface HubSettings {
   port:number;
   /** Absolute hub data root; absent = defaultHubDataRoot(). */
   dataRoot?:string;
+  /** Minutes without clients after which the own hub stops its Ghidra Server; absent = 60. */
+  ghidraIdleMinutes?:number;
 }
 export const defaultHubSettings=():HubSettings=>({schema:1,hub:'local',listen:'127.0.0.1',port:HUB_DEFAULT_PORT});
 /** `roaming` is Factory's appArguments.RoamingAppDataDirectory (installation-level control root). */

@@ -14,7 +14,7 @@ import {HttpHubClient,compareVersions,connect,hubDataRoot,hubLogPath,profileRunt
 import type {HubRuntime} from './ghidra.js';
 import {acquireHubLock,lockPid} from './lock.js';
 import {Hub} from './server.js';
-import {hubUrl,invalid,listenAddress,localHubUrl,port,readHubSettings,remoteAddress,restartFields,writeHubSettings} from './settings.js';
+import {hubUrl,invalid,listenAddress,localHubUrl,minutes,port,readHubSettings,remoteAddress,restartFields,writeHubSettings} from './settings.js';
 
 const delay=(ms:number)=>new Promise(r=>setTimeout(r,ms));
 const roaming=(c:Pick<CommandContext,'appArguments'>)=>c.appArguments.RoamingAppDataDirectory;
@@ -46,6 +46,7 @@ export async function runHubProcess(o:Record<string,unknown>,signal?:AbortSignal
   const autostart=platformAutostart(autostartName(appArguments.AppName));
   await mkdir(dataRoot,{recursive:true});
   const hub=await Hub.start({dataRoot,listen:o.listen?listenAddress(o.listen):settings.listen,port:o.port?port(o.port):settings.port,runtime,
+    ...(settings.ghidraIdleMinutes?{ghidraIdleStopMs:settings.ghidraIdleMinutes*60_000}:{}),
     log:hubLogger(hubLogPath(dataRoot)),autostartRegistered:async()=>(await autostart.probe()).installed});
   const stop=()=>void hub.shutdown();
   signal?.addEventListener('abort',stop);process.once('SIGINT',stop);process.once('SIGTERM',stop);
@@ -93,20 +94,23 @@ async function configSet(c:CommandContext,o:Record<string,unknown>){
   if(o.runtime!==undefined&&o.runtime!=='profile')invalid("--runtime takes 'profile' (the Ghidra runtime of the selected profile).");
   if(o.port!==undefined)next.port=port(o.port);
   if(o.dataRoot!==undefined){const v=String(o.dataRoot);if(v==='default')delete next.dataRoot;else next.dataRoot=isAbsolute(v)?resolve(v):resolve(c.cwd,v);}
+  if(o.ghidraIdleMinutes!==undefined)next.ghidraIdleMinutes=minutes(o.ghidraIdleMinutes);
   if(next.hub==='remote'&&!next.remote)invalid('--hub remote needs --remote <host:port>.');
-  const saved=await writeHubSettings(roaming(c),next);
-  const changed=restartFields.filter(f=>before[f]!==saved[f]);
-  const running=before.hub==='local'&&!!await probeStatus(localHubUrl(before));
-  // The hub keeps its Ghidra runtime; this is the explicit switch (needs no connected Ghidra clients).
+  // The hub keeps its Ghidra runtime; this is the explicit switch (needs no connected Ghidra clients). It runs before the
+  // settings are written, so a refused switch changes nothing.
   let runtime:Record<string,unknown>|undefined;
   if(o.runtime!==undefined){
-    if(saved.hub==='remote')invalid('This installation uses a remote hub; switch the runtime on the hub machine.');
+    if(next.hub==='remote')invalid('This installation uses a remote hub; switch the runtime on the hub machine.');
     const selected=profileRuntime(c);if(!selected)invalid('The selected profile has no installed Ghidra runtime.');
     const client=await connect({settings:before,dataRoot:hubDataRoot(c,before),runtime:selected,autostart:platformAutostart(autostartName(c.appArguments.AppName))});
     runtime=await client.admin('runtime',{...selected});
   }
-  return {settings:saved,path:hubSettingsPath(roaming(c)),changed,restartRequired:running&&changed.length>0,...(runtime?{runtime}:{}),
-    ...(running&&changed.length?{message:'A local hub is running with the previous settings; run `insight-cli hub stop` to apply them.'}:{})};
+  const saved=await writeHubSettings(roaming(c),next);
+  const changed=(['hub','remote','listen','port','dataRoot','ghidraIdleMinutes'] as const).filter(f=>before[f]!==saved[f]);
+  const restart=restartFields.filter(f=>before[f]!==saved[f]);
+  const running=before.hub==='local'&&!!await probeStatus(localHubUrl(before));
+  return {settings:saved,path:hubSettingsPath(roaming(c)),changed,restartRequired:running&&restart.length>0,...(runtime?{runtime}:{}),
+    ...(running&&restart.length?{message:'A local hub is running with the previous settings; run `insight-cli hub stop` to apply them.'}:{})};
 }
 
 async function service(c:CommandContext,action:'install'|'uninstall'|'status',at?:unknown){
@@ -223,6 +227,7 @@ export function hubCommands():CommandDefinition{
         {flags:'--listen <address>',description:"Own hub listen address: 127.0.0.1 (local only) or a shared address"},
         {flags:'--port <port>',description:'Own hub HTTP port'},
         {flags:'--data-root <dir>',description:"Own hub data root, or 'default'"},
+        {flags:'--ghidra-idle-minutes <minutes>',description:'Minutes without clients before the own hub stops its Ghidra Server (default 60)'},
         {flags:'--runtime <source>',description:"'profile': run the own hub's Ghidra Server with the selected profile's Ghidra runtime"}]})]),
     command('service','OS autostart registration of the hub',[
       command('install','Register `hub run` with the OS',({options},c)=>service(c,'install',options.at),{permission:Permission.Update,options:[

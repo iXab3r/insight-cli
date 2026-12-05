@@ -75,14 +75,14 @@ export class Hub {
     this.ghidra=o.ghidraChild?.(child)??new GhidraChild(child);
     const recorded=this.store.runtime();
     // A recorded runtime whose Java is gone (uninstalled) no longer binds the hub; the next local client offers its own.
-    if(recorded&&o.javaExists!==false&&!(o.javaExists??existsSync)(recorded.java))this.log(`Recorded Ghidra runtime ${recorded.fingerprint.slice(0,12)} is no longer installed (${recorded.java}).`);
+    if(recorded&&o.javaExists!==false&&!(o.javaExists??existsSync)(recorded.java))this.log(`Recorded Ghidra runtime ${recorded.fingerprint} is no longer installed (${recorded.java}).`);
     else if(recorded)this.ghidra.runtime={...recorded,fingerprint:currentIdentity(recorded)};
     if(!this.ghidra.runtime&&o.runtime)this.adopt(o.runtime);
   }
   /** Records the runtime the hub runs Ghidra Server with; only while it has none, or on an explicit replacement. */
   private adopt(runtime:HubRuntime){
     this.ghidra.runtime={java:runtime.java,ghidraHome:runtime.ghidraHome,fingerprint:runtime.fingerprint};this.store.setRuntime(this.ghidra.runtime);
-    this.log(`Ghidra runtime ${runtime.fingerprint.slice(0,12)} (${runtime.ghidraHome}).`);
+    this.log(`Ghidra runtime ${runtime.fingerprint} (${runtime.ghidraHome}).`);
   }
   /** Explicit runtime replacement from a local caller (`hub config set --runtime profile`): Ghidra Server must be free. */
   async replaceRuntime(body:Record<string,unknown>){

@@ -63,8 +63,9 @@ sync.
 **Ghidra Server only while used.** The hub process itself is light (Node, tens of MB, no CPU when
 idle). Ghidra Server is not: an idle Ghidra Server 12.1.2 JVM measured 170–200 MB working set
 (default heap and `-Xmx256m` alike). The hub therefore starts it on the first request that needs
-Ghidra (`POST /ghidra/ensure` before a client connects) and stops it after 10 minutes with no
-connected Ghidra clients, also in autostart mode. Starting it costs a few seconds once.
+Ghidra (`POST /ghidra/ensure` before a client connects) and stops it after 60 minutes with no
+connected Ghidra clients (`hub config set --ghidra-idle-minutes`), also in autostart mode. Starting it
+takes up to about a minute (it creates its self-signed certificate).
 
 In remote mode the CLI never starts anything; an unreachable hub is reported as unavailable.
 

@@ -115,7 +115,7 @@ export class GhidraChild {
     });
     const timeout=setTimeout(()=>{if(!this.ready)child.kill();},180_000);
     try{await ready;}finally{clearTimeout(timeout);}
-    this.o.log(`Ghidra Server ${runtime.fingerprint.slice(0,12)} ready on ${this.o.host}:${this.o.port} (pid ${child.pid}).`);
+    this.o.log(`Ghidra Server ${runtime.fingerprint} ready on ${this.o.host}:${this.o.port} (pid ${child.pid}).`);
   }
 
   /** One InsightHubServer call (create, adopt, drop, freeze, inspect, release, deleteItem, deleteVersion); starts the server if needed. */
