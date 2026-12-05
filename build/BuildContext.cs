@@ -28,11 +28,11 @@ public sealed class BuildContext : FrostingContext
         RepoRoot = FindRepoRoot();
         PackageRoot = Path.Combine(RepoRoot, "skills", "ghidra-coordinator");
         ArtifactsDirectory = Path.Combine(RepoRoot, "artifacts");
-        ReleaseMode = context.Arguments.GetArgument("release-mode") ?? "verify";
+        ReleaseMode = context.Arguments.GetArgument("release-mode") ?? System.Environment.GetEnvironmentVariable("RELEASE_MODE") ?? "verify";
         PackageVersion = context.Arguments.GetArgument("package-version");
     }
 
-    private static string FindRepoRoot()
+    public static string FindRepoRoot()
     {
         foreach (var start in new[] { Directory.GetCurrentDirectory(), AppContext.BaseDirectory })
             for (var directory = new DirectoryInfo(start); directory is not null; directory = directory.Parent)
