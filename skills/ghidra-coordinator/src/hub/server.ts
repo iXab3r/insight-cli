@@ -113,7 +113,8 @@ export class Hub {
   private addresses(){return hubAddresses(this.o.listen);}
   private listenOn(address:string){
     return new Promise<Server>((resolve,reject)=>{
-      const server=createServer((q,s)=>void this.handle(q,s));
+      // No overall request timeout: a long blob upload is not cut; headers still arrive within a minute.
+      const server=createServer({requestTimeout:0,headersTimeout:60_000},(q,s)=>void this.handle(q,s));
       server.once('error',reject);
       server.listen(this.o.port,address,()=>{server.off('error',reject);resolve(server);});
     });
@@ -203,9 +204,30 @@ export class Hub {
     this.projectQueue=task.catch(()=>{});return task;
   }
 
-  /** Changes that add blob references (target registration, extension writes) and hub gc's blob removal run one at a time. */
-  private blobQueue:Promise<unknown>=Promise.resolve();
-  blobReferences<T>(action:()=>Promise<T>):Promise<T>{const task=this.blobQueue.then(action);this.blobQueue=task.catch(()=>{});return task;}
+  /**
+   * Changes that add blob references (target registration, extension writes) run concurrently (shared); hub gc's blob
+   * removal runs alone (exclusive). SQLite serializes the writes themselves.
+   */
+  private shared=0;
+  private exclusive?:Promise<unknown>;
+  private sharedDrained?:()=>void;
+  async blobReferences<T>(action:()=>Promise<T>):Promise<T>{
+    while(this.exclusive)await this.exclusive.catch(()=>{});
+    this.shared++;
+    try{return await action();}
+    finally{if(--this.shared===0)this.sharedDrained?.();}
+  }
+  blobRemoval<T>(action:()=>Promise<T>):Promise<T>{
+    const previous=this.exclusive;
+    const task=(async()=>{
+      if(previous)await previous.catch(()=>{});
+      if(this.shared)await new Promise<void>(r=>{this.sharedDrained=r;});
+      this.sharedDrained=undefined;
+      return action();
+    })();
+    const held=task.finally(()=>{if(this.exclusive===held)this.exclusive=undefined;});
+    this.exclusive=held;return task;
+  }
 
   /** Admin operations run one at a time: they read and change repositories as a whole. */
   private adminQueue:Promise<unknown>=Promise.resolve();
@@ -232,7 +254,9 @@ export class Hub {
         const project=(id:string)=>{if(!states.has(id))states.set(id,projectIdPattern.test(id)?this.store.findProjectState(id):undefined);return states.get(id);};
         const check=(value:unknown)=>{if(typeof value==='string'&&project(value))gate(this,value,write,project(value));};
         parts.slice(1).forEach(check);
-        const handle=()=>extension.handle({method,parts:parts.slice(1),body:async()=>{const b=await json();check(b.projectId);return b;},client:String(q.headers['x-insight-client']??'unknown-client'),
+        // A write's body is read before it takes the blob lock: a slow upload does not hold hub gc.
+        const read=write?await json():undefined;
+        const handle=()=>extension.handle({method,parts:parts.slice(1),body:async()=>{const b=read??await json();check(b.projectId);return b;},client:String(q.headers['x-insight-client']??'unknown-client'),
           exists:id=>project(id)!==undefined});
         // A write may reference blobs, so it does not interleave with the blob removal of hub gc.
         return send(200,await (write?this.blobReferences(handle):handle()));

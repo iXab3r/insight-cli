@@ -39,7 +39,7 @@ export class HttpHubClient implements HubClient {
   connectedStatus?:HubStatus;
   private runtimeValue?:{value:HubRuntime|undefined};
   /** `runtime` is offered to a hub without one; a function is called only when it is needed. */
-  constructor(readonly url:string,private readonly runtimeSource?:Lazy<HubRuntime|undefined>,readonly client=clientUserName(),private readonly timeoutMs=30_000){}
+  constructor(readonly url:string,private readonly runtimeSource?:Lazy<HubRuntime|undefined>,readonly client=clientUserName(),private readonly timeoutMs=300_000){}
   get runtime():HubRuntime|undefined{return (this.runtimeValue??={value:resolveLazy(this.runtimeSource)}).value;}
   private async request(method:string,path:string,init:{body?:unknown;raw?:BodyInit;timeoutMs?:number;missing?:boolean}={}):Promise<Response>{
     let response:Response;
@@ -53,7 +53,7 @@ export class HttpHubClient implements HubClient {
     throw hubError(code as HubErrorCode,message);
   }
   private async json<T>(method:string,path:string,body?:unknown,timeoutMs?:number):Promise<T>{return await (await this.request(method,path,{body,timeoutMs})).json() as T;}
-  status(){return this.json<HubStatus>('GET','/status',undefined,5000);}
+  status(){return this.json<HubStatus>('GET','/status',undefined,30_000);}
   ensureGhidra(runtimeFingerprint:string,offer?:{java:string;ghidraHome:string}){
     // A local hub without this runtime may adopt it; the paths are offered only when they belong to that fingerprint.
     const own=offer??(this.runtime?.fingerprint===runtimeFingerprint?this.runtime:undefined);

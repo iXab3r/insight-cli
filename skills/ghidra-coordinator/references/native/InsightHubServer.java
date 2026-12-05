@@ -28,7 +28,7 @@ import javax.security.auth.login.LoginException;
 
 /**
  * Hub-owned Ghidra Server without authentication (docs/HUB.md, Identity). Every client name is provisioned on first
- * login and gets write access to every repository that is not frozen. Line protocol: stdin "call <id> <json>"; stdout
+ * login (once per server process) and gets write access to every repository that is not frozen. Line protocol: stdin "call <id> <json>"; stdout
  * lines prefixed "INSIGHT-HUB " (ready, clients <n>, reply <id> <json>). Arguments after the address name repositories
  * that start frozen (read-only for every client). The JVM exits when stdin closes, so a killed hub never leaves an
  * orphaned server.
@@ -37,6 +37,8 @@ public class InsightHubServer {
   static final String OWNER="insight-hub";
   static final Gson GSON=new Gson();
   static final Set<String> frozen=ConcurrentHashMap.newKeySet();
+  /** Users granted on every repository: at start, then on their first login. A new or adopted repository grants all users itself. */
+  static final Set<String> granted=ConcurrentHashMap.newKeySet();
   static RepositoryManager mgr;
   static final CountDownLatch ready=new CountDownLatch(1);
 
@@ -52,7 +54,7 @@ public class InsightHubServer {
     GhidraServer server=(GhidraServer)get(null,GhidraServer.class,"server");
     mgr=(RepositoryManager)get(server,GhidraServer.class,"mgr");
     set(server,GhidraServer.class,"authModule",new Open());
-    synchronized(mgr){for(Repository repository:repositories().values())grantAll(repository);}
+    synchronized(mgr){for(Repository repository:repositories().values())grantAll(repository);granted.addAll(Arrays.asList(mgr.getUserManager().getUsers()));}
     ready.countDown();
     say("ready");
     Thread clients=new Thread(InsightHubServer::clients,"insight-hub-clients");clients.setDaemon(true);clients.start();
@@ -189,11 +191,13 @@ public class InsightHubServer {
       GhidraPrincipal principal=GhidraPrincipal.getGhidraPrincipal(subject);
       String name=principal==null?null:principal.getName();
       if(name==null||!UserManager.isValidUserName(name)||OWNER.equals(name))throw new LoginException("invalid user name "+name);
+      if(granted.contains(name))return name;
       try{
         synchronized(mgr){
           if(!users.isValidUser(name))users.addUser(name);
           for(Repository repository:repositories().values())grant(repository,name);
         }
+        granted.add(name);
       }catch(Exception e){throw new LoginException(e.toString());}
       return name;
     }

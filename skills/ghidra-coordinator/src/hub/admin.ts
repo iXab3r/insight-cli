@@ -206,8 +206,13 @@ export async function collectGarbage(hub:Hub,body:Record<string,unknown>,now=Dat
   let blobs=await unreferenced();
   if(!dryRun){
     for(const c of calls)await hub.ghidra.call(c.op,{repository:c.repository,path:c.path,...(c.version===undefined?{}:{version:c.version})});
-    // References are read again right before the removal, which no target registration or extension write interleaves.
-    blobs=await hub.blobReferences(async()=>{const gone=await unreferenced();for(const b of gone)await hub.blobs.remove(b.sha256);return gone;});
+    // References are read again right before the removal, exclusive of target registrations and extension writes.
+    // The directory is listed before the lock: a blob added later is newer than the grace period anyway.
+    const listed=await hub.blobs.list();
+    blobs=await hub.blobRemoval(async()=>{
+      const referenced=await referencedBlobs(hub),gone=listed.filter(b=>!referenced.has(b.sha256)&&now-b.modified>=BLOB_GRACE_MS);
+      for(const b of gone)await hub.blobs.remove(b.sha256);return gone;
+    });
   }
   return {dryRun,items,versions,blobs:blobs.map(b=>({sha256:b.sha256,size:b.size})),skipped};
 }

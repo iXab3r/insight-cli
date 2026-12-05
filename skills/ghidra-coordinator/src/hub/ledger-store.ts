@@ -24,6 +24,7 @@ export function ledgerSchema(db:DatabaseSync){
  CREATE TABLE IF NOT EXISTS ledger_functions(scope TEXT NOT NULL,project TEXT NOT NULL,id TEXT NOT NULL,rva INTEGER NOT NULL,stage TEXT NOT NULL,data TEXT NOT NULL,
    PRIMARY KEY(scope,project,id));
  CREATE INDEX IF NOT EXISTS ledger_function_frontier ON ledger_functions(scope,project,stage,rva);
+ CREATE INDEX IF NOT EXISTS ledger_function_order ON ledger_functions(scope,project,rva);
  CREATE TABLE IF NOT EXISTS ledger_tasks(scope TEXT NOT NULL,id TEXT NOT NULL,project TEXT NOT NULL,status TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(scope,id));
  CREATE INDEX IF NOT EXISTS ledger_task_project ON ledger_tasks(scope,project,status);
  CREATE TABLE IF NOT EXISTS ledger_locks(scope TEXT NOT NULL,project TEXT NOT NULL,resource TEXT NOT NULL,task TEXT NOT NULL,PRIMARY KEY(scope,project,resource));
@@ -308,6 +309,9 @@ export class LedgerStore {
     if(fn.stage==='reconstructed'||fn.stage==='corpus_match')return true;
     return fn.stage==='partial'&&!!fn.source&&!fn.invalidated&&(!!fn.reviewRequired||fn.review?.sourceSha256!==fn.source.sha256);
   }
+  private static readonly reviewSql=`(stage IN ('reconstructed','corpus_match') OR stage='partial' AND json_extract(data,'$.source') IS NOT NULL
+    AND json_extract(data,'$.invalidated') IS NULL AND (json_extract(data,'$.reviewRequired') IS NOT NULL
+    OR json_extract(data,'$.review.sourceSha256') IS NOT json_extract(data,'$.source.sha256')))`;
   private static readonly reworkSql=`(stage IN ('discovered','mismatch') OR stage='partial' AND (json_extract(data,'$.source') IS NULL
     OR json_extract(data,'$.invalidated') IS NOT NULL OR json_extract(data,'$.review.approved')=0))`;
   plan(projectId:string,expectedRevision:number,count:number,kind:TaskKind,selected?:string[],afterRva=-1,epoch?:string,excludeAuthor?:string,discover?:DiscoverScope) {
@@ -323,15 +327,15 @@ export class LedgerStore {
     // automatic selection serves new functions first, then packages that need rework.
     const eligible=(fn:WorkFunction)=>kind==='review'?LedgerStore.reviewable(fn)
       :selected?['discovered','partial','mismatch'].includes(fn.stage):LedgerStore.needsRework(fn);
-    const lanes=kind==='review'?["stage IN ('reconstructed','corpus_match','partial')"]
-      :["stage='discovered'",`stage<>'discovered' AND ${LedgerStore.reworkSql}`];
-    const start=integer(afterRva,-1,0xffffffff);
+    const lanes=kind==='review'?[LedgerStore.reviewSql]:["stage='discovered'",`stage<>'discovered' AND ${LedgerStore.reworkSql}`];
+    const start=integer(afterRva,-1,0xffffffff),own=kind==='review'&&excludeAuthor!==undefined;
     const accepted:WorkFunction[]=[],resources=new Set<string>(),holders=new Set<string>();let scanned=0,skippedHubs=0,reserved=0,ownWork=0,lane=0,cursor=start;
+    // Automatic selection reads only eligible functions not reserved themselves (lock primary key), lane by lane in rva order.
+    const free=`NOT EXISTS(SELECT 1 FROM ledger_locks l WHERE l.scope=f.scope AND l.project=f.project AND l.resource=f.id)`;
     const page=()=>selected?selected.map(id=>this.function(project.id,id)):
-      this.all(`SELECT data FROM ledger_functions WHERE scope=? AND project=? AND rva>? AND ${lanes[lane]} ORDER BY rva LIMIT 5000`,project.id,cursor)
-        .map(row=>JSON.parse(String(row.data)) as WorkFunction);
-    // Automatic selection walks bounded pages lane by lane until the slice is full; explicit selection is exact.
-    for(let pages=0;accepted.length<count&&pages<(selected?1:20);pages++){
+      this.all(`SELECT data FROM ledger_functions f WHERE scope=? AND project=? AND rva>? AND ${lanes[lane]} AND ${free}${own?" AND json_extract(data,'$.author') IS NOT ?":''}
+        ORDER BY rva LIMIT 256`,project.id,cursor,...(own?[excludeAuthor!]:[])).map(row=>JSON.parse(String(row.data)) as WorkFunction);
+    scan:while(accepted.length<count){
       const candidates=page();
       if(!candidates.length){if(selected||++lane>=lanes.length)break;cursor=start;continue;}
       scanned+=candidates.length;
@@ -348,7 +352,7 @@ export class LedgerStore {
         }
         const keys=[...new Set([fn.id,...fn.resources,...derived])];
         if(new Set([...resources,...keys]).size>10000){
-          if(selected||!accepted.length)fail('limit','Assignment resource set exceeds 10000; reduce the function count.');break;
+          if(selected||!accepted.length)fail('limit','Assignment resource set exceeds 10000; reduce the function count.');break scan;
         }
         const holder=keys.map(key=>this.holder(project.id,key)).find(Boolean);
         if(holder){
@@ -360,6 +364,14 @@ export class LedgerStore {
       if(selected)break;
     }
     if(!accepted.length){
+      if(!selected){
+        // Functions reserved themselves were not read; the reply still names them and their holders.
+        const any=`(${lanes.join(' OR ')})`,locked=`SELECT l.task FROM ledger_functions f JOIN ledger_locks l ON l.scope=f.scope AND l.project=f.project AND l.resource=f.id
+          WHERE f.scope=? AND f.project=? AND ${any}`;
+        reserved+=Number(this.get(`SELECT count(*) n FROM (${locked})`,project.id)!.n);
+        for(const row of this.all(`SELECT DISTINCT task FROM (${locked}) LIMIT 20`,project.id))holders.add(String(row.task));
+        if(own)ownWork+=Number(this.get(`SELECT count(*) n FROM ledger_functions f WHERE scope=? AND project=? AND ${any} AND ${free} AND json_extract(data,'$.author')=?`,project.id,excludeAuthor!)!.n);
+      }
       const waiting=Number(this.get(`SELECT count(*) n FROM ledger_functions WHERE scope=? AND project=? AND ${LedgerStore.reworkSql}`,project.id)!.n);
       const waitingIds=this.all(`SELECT id FROM ledger_functions WHERE scope=? AND project=? AND ${LedgerStore.reworkSql} ORDER BY rva LIMIT 20`,project.id).map(row=>String(row.id));
       // Name who holds the reservations: a released lease keeps its scope until claimed again or cancelled.
@@ -370,7 +382,7 @@ export class LedgerStore {
         :ownWork?'Remaining review candidates are your own reconstructions; another worker must review them.'
         :kind==='review'&&waiting?`${waiting} functions need (re)construction before review; take --kind reconstruct work.`
         :'No eligible function remains for this work kind.';
-      fail('noWork','No unreserved eligible function was found. '+hint,{scanned,reserved,ownWork,skippedHubs,awaitingReconstruction:waiting,awaitingReconstructionIds:waitingIds,reservedBy,scanBound:100000});
+      fail('noWork','No unreserved eligible function was found. '+hint,{scanned,reserved,ownWork,skippedHubs,awaitingReconstruction:waiting,awaitingReconstructionIds:waitingIds,reservedBy});
     }
     if(Buffer.byteLength(stable([...resources]))>512*1024)fail('limit','Assignment resource bytes exceed 512 KiB; reduce the function count.');
     const task:Task={id:'w_'+randomUUID(),project:project.id,kind,status:'queued',
