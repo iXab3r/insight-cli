@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,rm,readFile,readdir,stat,writeFile} from 'node:fs/promises';
+import {mkdtemp,rm,readFile,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -15,7 +15,8 @@ test('persistent tool is durably registered before execution and stop/kill verif
  const root=await fixture(t),marker=join(root,'started');
  const child=await launchProcess(root,{tool:'fixture',role:'service',installation:'fixture',session:'s_a',target:'t_a'},process.execPath,['-e','require("node:fs").writeFileSync(process.argv[1],"started");setInterval(()=>{},1000)',marker],{detached:process.platform!=='win32',stdio:'ignore'});
  t.after(()=>{if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');});
- for(let i=0;i<100;i++){try{await stat(marker);break;}catch{await delay(20);}}
+ // The child creates the file before it writes it: wait for the content.
+ for(let i=0;i<250;i++){try{if(await readFile(marker,'utf8')==='started')break;}catch{}await delay(20);}
  assert.equal(await readFile(marker,'utf8'),'started');const record=await processStatus(root,child.toolProcessId);assert.equal(record.state,'running');assert.equal(record.pid,child.pid);assert.ok(record.identity);assert.equal((await listProcesses(root,{session:'s_a'})).length,1);
  await assert.rejects(terminateProcess(root,'../foreign',true),/Invalid/);
  const path=join(root,'runtime/processes',record.id+'.json');await atomicWrite(path,{...record,identity:'synthetic-reused-birth'});
