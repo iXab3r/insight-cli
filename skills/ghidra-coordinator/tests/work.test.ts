@@ -169,3 +169,26 @@ test('a project checkpoint lists functions, tasks and events in one consistent r
   assert.ok(rows.filter(row=>row.record==='event').every(row=>row.data.client==='tester.HOST'&&!('request' in row.data)));
   assert.equal(f.store.events('demo',0,1).items.length,1);assert.ok(f.store.events('demo',0,1).nextAfter);
 });
+
+test('work next hands out released and expired tasks before planning new ones; never a review of the worker own functions',async t=>{
+  const f=await fixture(t,6),{store:s,mutate:m}=f;
+  const a=m(()=>s.next('demo','agent-a',2,'reconstruct',30)).task;
+  m(()=>s.release(a.id,'agent-a',a.fence));
+  const b=m(()=>s.next('demo','agent-b',2,'reconstruct',30)).task;
+  assert.equal(b.id,a.id,'a released task goes to the next worker');assert.equal(b.fence,a.fence+1);
+  f.tick(1000);
+  const c=m(()=>s.next('demo','agent-c',2,'reconstruct',30)).task;
+  assert.notEqual(c.id,a.id);
+  f.tick(31001);
+  const d=m(()=>s.next('demo','agent-d',2,'reconstruct',60)).task;
+  assert.equal(d.id,a.id,'the oldest expired lease goes out first');
+  assert.throws(()=>m(()=>s.heartbeat(b.id,'agent-b',b.fence,30)),(e:any)=>e.code==='work.staleFence');
+  const e=m(()=>s.next('demo','agent-e',2,'reconstruct',60)).task;
+  assert.equal(e.id,c.id,'then the next expired one');
+  for(const [task,worker] of [[d,'agent-d'],[e,'agent-e']] as const)
+    m(()=>s.submit(task.id,worker,task.fence,task.functions.map(id=>({id,source:f.attachment,contract:f.attachment,passport:passport()}))));
+  const review=m(()=>s.next('demo','agent-x',4,'review',30)).task;
+  m(()=>s.release(review.id,'agent-x',review.fence));
+  assert.throws(()=>m(()=>s.next('demo','agent-d',1,'review',30)),(e:any)=>e.code==='work.noWork','a released review is not handed to an author of its functions');
+  assert.equal(m(()=>s.next('demo','agent-y',1,'review',30)).task.id,review.id,'another reviewer gets it');
+});

@@ -374,8 +374,8 @@ export class LedgerStore {
       // Name who holds the reservations: a released lease keeps its scope until claimed again or cancelled.
       const reservedBy=[...holders].slice(0,20).map(id=>{const t=this.task(id);
         return {task:t.id,status:t.status,worker:t.worker??null,leaseUntil:t.leaseUntil||null,functions:t.functions.length};});
-      const hint=reserved?'Eligible functions are reserved by outstanding tasks (reservedBy); a queued (released) task keeps its scope until '
-        +'claimed with work claim --task ID or cancelled with work cancel. Retry after they are submitted or cancelled.'
+      const hint=reserved?'Eligible functions are reserved by tasks in progress (reservedBy); a released or expired task is handed out by the '
+        +'next work next. Retry after they are submitted, released or expire.'
         :ownWork?'Remaining review candidates are your own reconstructions; another worker must review them.'
         :kind==='review'&&waiting?`${waiting} functions need (re)construction before review; take --kind reconstruct work.`
         :'No eligible function remains for this work kind.';
@@ -431,6 +431,17 @@ export class LedgerStore {
         const held=JSON.parse(String(row.data)) as Task;
         if(held.worker===worker&&held.kind===kind&&held.leaseUntil>this.clock()&&stable([...held.functions].sort())===wanted&&stable(held.discover??null)===stable(discover??null))
           return {task:held,revision:project.revision,lease:leaseToken(held)};
+      }
+    }
+    // Outstanding work goes out first: a released task, or one whose lease expired (its agent stopped or crashed), keeps
+    // its reservation and is handed to the next worker with a new fence, oldest first.
+    if(!selected){
+      const now=this.clock();
+      for(const row of this.all("SELECT data FROM ledger_tasks WHERE scope=? AND project=? AND status IN ('queued','leased') ORDER BY json_extract(data,'$.createdAt'),id",project.id)){
+        const open=JSON.parse(String(row.data)) as Task;
+        if(kind==='discover'||open.kind!==kind||open.epoch!==project.epoch||open.status==='leased'&&open.leaseUntil>now)continue;
+        if(kind==='review'&&open.functions.some(id=>this.function(project.id,id).author===worker))continue;
+        return this.claim(open.id,worker,ttl);
       }
     }
     // A worker retry may only take packages that still need rework; plan --functions remains the orchestrator override.

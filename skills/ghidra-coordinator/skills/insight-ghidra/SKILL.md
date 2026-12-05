@@ -13,6 +13,8 @@ each session and target has its own working copy on this machine.
 - Research commands take `--session` and `--target`. `ghidra merge` publishes the working copy; repeating it
   is safe (`unchanged`). `ghidra refresh` receives others' versions; conflicts are reported, never guessed.
 - `ghidra changes discard`, `ghidra close [--release]` and `ghidra gc` manage working copies.
+- With the Work ledger: `work next`, edit the leased functions, `ghidra merge`, then `work submit`, and `ghidra refresh`
+  before the next `work next`.
 - Debugger, GUI, version tracking and archive commands report `not_available` in this build.
 
 Generated `--help` is the syntax authority: `insight-cli --help`, then `--help` on any group or command.
