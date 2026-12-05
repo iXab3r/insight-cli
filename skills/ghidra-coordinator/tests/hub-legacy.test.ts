@@ -61,7 +61,6 @@ test('legacy import: dry run changes nothing; the import keeps ids, rewrites own
     assert.equal(await readFile(join(copy,'wc.rep','idata','00','~00000000.db','db.2.gbf'),'utf8'),'local database');
     const record=JSON.parse(await readFile(join(localPaths(analysis,roaming).contexts,session,target+'.json'),'utf8')) as Record<string,unknown>;
     assert.deepEqual([record.session,record.target,record.name,record.sha256,record.mode],[session,target,'game.exe',sha256,'headless']);
-    assert.deepEqual(record.repository,{host:'127.0.0.1',port:24120,repository,runtimeFingerprint:'fp-1'},'the bound address of the copy, for an offline worker start');
     assert.deepEqual(await hashTree(p.workspace),before,'the old profile data is unchanged');
 
     const again=await importLegacyProfile({...options,dryRun:false});

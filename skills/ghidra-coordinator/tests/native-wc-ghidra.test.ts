@@ -30,11 +30,11 @@ test('working copies publish, merge, refuse conflicts, re-bind and release with 
   const a:WorkingCopy={root:join(directory,'copies','a'),programPath:PROGRAM},b:WorkingCopy={root:join(directory,'copies','b'),programPath:PROGRAM};
   const call=(w:NativeWorker,method:'GET'|'POST',path:string,p:Record<string,unknown>={})=>w.request(method,path,{program:PROGRAM,...p}) as Promise<Record<string,unknown>>;
   const edit=async(n:JvmNativeGhidra,copy:WorkingCopy,action:(w:NativeWorker)=>Promise<unknown>)=>{
-    const w=await n.startWorker(repo,copy,'headless');try{await action(w);await w.save();}finally{await w.stop();}
+    const w=await n.startWorker(copy,'headless');try{await action(w);await w.save();}finally{await w.stop();}
   };
   const rename=(n:JvmNativeGhidra,copy:WorkingCopy,from:string,to:string)=>edit(n,copy,async w=>assert.equal((await call(w,'POST','/rename_function',{old_name:from,new_name:to})).status,'success'));
   const view=async(n:JvmNativeGhidra,copy:WorkingCopy)=>{
-    const w=await n.startWorker(repo,copy,'headless');
+    const w=await n.startWorker(copy,'headless');
     try{
       const functions=(await call(w,'GET','/find_functions')).functions as {name:string;address:string}[];
       const comment=(await call(w,'GET','/get_comment',{address:'0x401000'})).eol??null;
@@ -84,12 +84,12 @@ test('working copies publish, merge, refuse conflicts, re-bind and release with 
   assert.equal((await view(bob,b)).names['00401020'],'gamma_from_alice');
 
   // A running worker holds its copy.
-  const worker=await alice.startWorker(repo,a,'headless');
+  const worker=await alice.startWorker(a,'headless');
   try{
     await rejectsWith(alice.checkin(repo,a,'busy'),'native.busy');
     const other=new JvmNativeGhidra(alice.runtime);layers.push(other);await rejectsWith(other.update(repo,a),'native.busy');
     assert.equal((await alice.status(repo,a)).version,4);
-    await rejectsWith(alice.startWorker(repo,a,'headless'),'native.busy');
+    await rejectsWith(alice.startWorker(a,'headless'),'native.busy');
   }finally{await worker.stop();}
 
   // The server moves to another port: the copy re-binds and keeps its unpublished edits.
@@ -132,7 +132,7 @@ test('working copies publish, merge, refuse conflicts, re-bind and release with 
   await alice.checkout(repo,c);await bob.checkout(repo,d);
   const names=async(w:NativeWorker)=>Object.fromEntries(((await call(w,'GET','/find_functions')).functions as {name:string;address:string}[]).map(f=>[f.address,f.name]));
   const renameIn=async(w:NativeWorker,from:string,to:string)=>assert.equal((await call(w,'POST','/rename_function',{old_name:from,new_name:to})).status,'success');
-  const wc=await alice.startWorker(repo,c,'headless'),wd=await bob.startWorker(repo,d,'headless');
+  const wc=await alice.startWorker(c,'headless'),wd=await bob.startWorker(d,'headless');
   try{
     await renameIn(wc,'entry_lost_reply','entry_in_worker');await wc.save();
     assert.deepEqual(await wc.checkin!(repo,'in worker'),{state:'published',version:7});

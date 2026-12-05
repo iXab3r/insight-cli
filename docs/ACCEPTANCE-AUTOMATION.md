@@ -30,12 +30,8 @@ and lockfile review. Setup may need network; offline scenarios do not need Ghidr
 | Command | Scenarios | Needs |
 | --- | --- | --- |
 | `npm run test:acceptance` | `@offline @technical`: isolated npm package/CLI/IPC and session CLI integration | Nothing native; fake Ghidra backend |
-| `npm run test:acceptance:native` | `@native @facade`: installed multi-agent CLI/IPC, two EXEs/four contexts, merge/refresh/conflicts, owner/server restart | Real Ghidra, synthetic EXEs |
-| `npm run test:acceptance:full` | `@native @full`: the combined facade gate (`scripts/acceptance-full.mjs`) with its fault phases | Full GUI/keyring prerequisites |
 | `npm run test:business` | `@business @native` BS-01–BS-25 agent workflows, see [business acceptance](BUSINESS-ACCEPTANCE.md) | Installed public CLI, real Ghidra, versioned PE fixtures |
 | `npm run test:business:server` | `@server-business`, see [server business acceptance](SERVER-BUSINESS-ACCEPTANCE.md) | Real disposable Ghidra Server |
-| `--tag runtime` | Managed runtime delivery (`ManagedRuntime.feature`) | See below |
-| `--tag tool-runtime` | Shared tool runtime (`SharedToolRuntime.feature`) | See below |
 | `--tag toolbox`, `--tag tshark`, `--tag ghidra-debugger` | Toolbox developer gates (`Toolbox.feature`) | Private manifest, see below |
 
 Run a tag with:
@@ -44,17 +40,10 @@ Run a tag with:
 npm run automation -- test --suite acceptance --tag TAG --property RestoreLockedMode=true --timeout-seconds 3600
 ```
 
-Native selections require explicit disposable-fixture authorization and tool paths, and fail when
-they are missing:
-
-```sh
-INSIGHT_NATIVE_DISPOSABLE=1 \
-INSIGHT_JAVA=/absolute/path/to/java \
-INSIGHT_GHIDRA_HOME=/absolute/path/to/ghidra \
-INSIGHT_CLANG=/absolute/path/to/clang \
-INSIGHT_LLD=/absolute/path/to/lld-link \
-npm run test:acceptance:native
-```
+Real-Ghidra coverage of the hub model (working copies, in-worker merge/refresh, research on a real
+worker, project move and legacy import) is in the native node tests of `skills/ghidra-coordinator/tests`
+(`native-wc-ghidra`, `native-wave2`, `hub-move-native`, `hub-legacy-native`); they run when
+`INSIGHT_TEST_GHIDRA_HOME` and `INSIGHT_TEST_JAVA` are set and are skipped otherwise.
 
 Empty selections, all-skipped runs and missing TRX evidence never produce a passing run.
 
@@ -67,25 +56,6 @@ A failed execution stays a failure even when process cleanup succeeds. Keep sele
 TRX only; never commit dependency assemblies, build trees or private logs.
 
 ## Prerequisites per gate
-
-### Managed runtime (`@runtime`)
-
-Runner: `scripts/proof-managed-runtime.mjs`. It covers fresh acquisition without configured
-Java/Ghidra, native decompilation/server checks, two-agent publication/refresh on a real 7zr.exe,
-live-process deletion guards, local archives, reinstall continuation and an external launcher.
-Set `INSIGHT_GLOBAL_CLI`, `INSIGHT_RUNTIME_EXE` (the static 7zr fixture), `INSIGHT_EXTERNAL_GHIDRA`
-(an external launcher) and `INSIGHT_GHIDRA_ARCHIVE` (the official pinned 12.1.2 zip). The globally
-installed CLI must match the built candidate. The scenario downloads public runtime artifacts.
-
-### Shared tool runtime (`@tool-runtime`)
-
-Runner: `scripts/proof-tool-runtime.mjs`. It first runs the managed-runtime gate, then verifies
-parallel clients, conflicts/refresh, owner replacement, process stop/kill, server failure with
-saved private work, and ILSpy research, archives, external executable selection and uninstall.
-In addition to the managed-runtime variables set `INSIGHT_MANAGED_ASSEMBLY`, `INSIGHT_ILSPY_ARCHIVE`
-and `INSIGHT_DOTNET_ARCHIVE`. Build the managed fixture into a disposable directory outside the tree:
-`dotnet build tests/acceptance/fixtures/managed/ResearchFixture.csproj -c Release -o /absolute/output`.
-The runner clears global Java/Ghidra/.NET selectors and uses a PATH without a global `dotnet`.
 
 ### Toolbox (`@toolbox`, `@tshark`, `@ghidra-debugger`)
 
@@ -114,8 +84,6 @@ These local-only scripts are not wired into a Gherkin feature. Run them with `no
 argument parsing and guards are the authoritative usage (opt-in switch, required paths, platform
 and CI refusal), so read them before running.
 
-- `scripts/acceptance-initial-import.mjs` — crashes a real first import at successive phases
-  through the installed CLI and checks snapshot reuse, one canonical version and no second create.
 - `scripts/benchmark-cli-before-after.mjs` — counterbalanced comparison of two packages using
   `scripts/benchmark-cli-overhead.mjs` (one-shot versus persistent transport).
 

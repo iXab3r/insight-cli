@@ -117,11 +117,11 @@ export async function debuggerEnvironment(r:NativeRuntime,temp:string,host?:Nati
   return {INSIGHT_DEBUGGER_PYTHON:python,PYTHONPATH:python,PYTHONNOUSERSITE:'1',PYTHONDONTWRITEBYTECODE:'1',PYTHONPYCACHEPREFIX:join(python,'isolated-cache')};
 }
 
-export async function startWorker(r:NativeRuntime,repository:RepositoryRef,copy:WorkingCopy,mode:'headless'|'gui',host:NativeHost|undefined,stopped:()=>void):Promise<JvmWorker>{
+export async function startWorker(r:NativeRuntime,copy:WorkingCopy,mode:'headless'|'gui',host:NativeHost|undefined,stopped:()=>void):Promise<JvmWorker>{
   await mkdir(r.temp,{recursive:true});const temp=await mkdtemp(join(r.temp,'worker-')),port=await freePort();
   let child:ChildProcess|undefined;const stdout=new Tail(),stderr=new Tail();
   try{
-    const request={...repositoryRequest(repository),root:copy.root,programPath:copy.programPath,mode,bridgePort:String(port)};
+    const request={root:copy.root,programPath:copy.programPath,mode,bridgePort:String(port)};
     // The JVM's user.home is `temp` (jvmArguments), so this is the ~/ghidra_scripts the bridge resolves helperEntry in.
     await mkdir(join(temp,'ghidra_scripts'));await copyFile(helperEntrySource,join(temp,'ghidra_scripts',helperEntry));
     const agents=mode==='gui'?await debuggerEnvironment(r,temp,host):{};

@@ -8,7 +8,6 @@ import {CliError} from '@eyeauras/cli-factory';
 import type {HubClient,HubProject,HubStatus,HubTarget} from '../hub/contract.js';
 import type {CheckoutStatus,LoaderInputs,NativeConflict,NativeGhidra,NativeWorker,RepositoryRef,WorkingCopy} from '../native/contract.js';
 import {localPaths,programPath} from './layout.js';
-import {properties} from '../hub/repository.js';
 
 export interface Scope {session:string;target:string}
 export type ToolMode='headless'|'gui';
@@ -23,11 +22,8 @@ export interface CoordinatorOptions {
   /** Idle minutes after the last call before a context worker stops (default 15). */
   idleMinutes?:number;
 }
-/**
- * Minimal local context list: what was opened, nothing about operations. `repository` is the last repository address
- * the copy was bound to; a worker starts from it while the hub is unavailable.
- */
-interface ContextRecord {session:string;target:string;name:string;sha256:string;mode:ToolMode;openedAt:string;closedAt?:string;repository?:RepositoryRef}
+/** Minimal local context list: what was opened, nothing about operations. */
+interface ContextRecord {session:string;target:string;name:string;sha256:string;mode:ToolMode;openedAt:string;closedAt?:string}
 interface Running {worker:NativeWorker;mode:ToolMode;timer?:NodeJS.Timeout}
 
 function failure(code:string,message:string,result?:unknown):never {throw new CliError(message,{code,...(result===undefined?{}:{result})});}
@@ -155,8 +151,8 @@ export class Coordinator {
         if(current&&current.mode!==mode)await this.stopWorker(s);
         // A running worker holds the copy, which is checked out already: reopening only reads its status and keeps the worker.
         const reuse=this.running.has(key),status=reuse?await native.status(ref,this.copy(s)):await native.checkout(ref,this.copy(s));
-        await this.save({session,target:target.id,name:target.name,sha256:target.sha256,mode,openedAt:previous&&!previous.closedAt?previous.openedAt:new Date().toISOString(),repository:ref});
-        if(reuse)this.touch(s);else await this.startWorker(s,native,ref,mode);
+        await this.save({session,target:target.id,name:target.name,sha256:target.sha256,mode,openedAt:previous&&!previous.closedAt?previous.openedAt:new Date().toISOString()});
+        if(reuse)this.touch(s);else await this.startWorker(s,native,mode);
         return {session,target:target.id,name:target.name,sha256:target.sha256,uploaded,registered,published,mode,...this.view(status)};
       });
     }catch(error){throw this.surface(error);}
@@ -184,7 +180,7 @@ export class Coordinator {
     return this.ordered(s,async()=>{
       const record=await this.context(s);if(record.mode===mode&&this.running.has(this.key(s)))return;
       await this.save({...record,mode});await this.stopWorker(s);
-      const {native,ref}=await this.workerRepository(s,record);await this.startWorker(s,native,ref,mode);
+      await this.startWorker(s,await this.localNative(),mode);
     });
   }
   /** Saves the worker's program and writes it as a packed GZF at `output` (the working copy, not the server). */
@@ -230,14 +226,13 @@ export class Coordinator {
     return {hub,native,contexts,runningWorkers:this.running.size};
   }
 
-  /** Runs a research step on the context's worker. A stopped worker starts again, which needs the hub. */
+  /** Runs a research step on the context's worker. A stopped worker starts again from the working copy alone, without the hub. */
   async withWorker<T>(s:Scope,action:(worker:NativeWorker)=>Promise<T>):Promise<T> {
     return this.ordered(s,async()=>{
       const record=await this.context(s);
       let current=this.running.get(this.key(s));
       if(!current){
-        const {native,ref}=await this.workerRepository(s,record);
-        await this.startWorker(s,native,ref,record.mode);current=this.running.get(this.key(s))!;
+        await this.startWorker(s,await this.localNative(),record.mode);current=this.running.get(this.key(s))!;
       }
       this.touch(s);
       return action(current.worker);
@@ -247,34 +242,12 @@ export class Coordinator {
   /** Saves the worker's program into the working copy (not to the server). */
   saveWorkingCopy(s:Scope){return this.withWorker(s,async worker=>{await worker.save();return {...s,state:'saved'};});}
 
-  /**
-   * Where a new worker binds: the hub's current address, or, while the hub is unavailable, the copy's last known address.
-   * The worker opens the working copy locally and tolerates an unreachable server, so research continues offline.
-   */
-  private async workerRepository(s:Scope,record:ContextRecord):Promise<{native:NativeGhidra;ref:RepositoryRef}> {
-    try{
-      const {native,ref}=await this.repository();
-      if(record.repository?.host!==ref.host||record.repository.port!==ref.port||record.repository.repository!==ref.repository)await this.save({...record,repository:ref});
-      return {native,ref};
-    }catch(error){
-      const e=this.surface(error);if(!isUnavailable(e))throw e;
-      let native:NativeGhidra,runtimeFingerprint:string;
-      try{({native,runtimeFingerprint}=await this.o.native());}catch(nativeError){throw this.surface(nativeError);}
-      // Older records (and legacy imports) name no address: the working copy's Ghidra project keeps the one it is bound to.
-      const ref=record.repository??await this.boundRepository(s,runtimeFingerprint);
-      if(!ref)failure('hub.unavailable','Hub unavailable and this context has no known repository address; open it again once the hub is back.',{...s});
-      return {native,ref};
-    }
+  /** The native layer for work on a local copy alone (no hub, no server). */
+  private async localNative():Promise<NativeGhidra>{
+    try{return (await this.o.native()).native;}catch(error){throw this.surface(error);}
   }
-  /** Repository address stored in the working copy's Ghidra project (`wc.rep/project.prp`: SERVER, PORT_NUMBER, REPOSITORY_NAME). */
-  private async boundRepository(s:Scope,runtimeFingerprint:string):Promise<RepositoryRef|undefined>{
-    let text:string;try{text=await readFile(join(this.copy(s).root,'wc.rep','project.prp'),'utf8');}catch{return;}
-    const p=properties(text),port=Number(p.PORT_NUMBER);
-    if(!p.SERVER||!p.REPOSITORY_NAME||!Number.isSafeInteger(port)||port<1)return;
-    return {host:p.SERVER,port,repository:p.REPOSITORY_NAME,runtimeFingerprint};
-  }
-  private async startWorker(s:Scope,native:NativeGhidra,ref:RepositoryRef,mode:ToolMode){
-    const key=this.key(s),worker=await native.startWorker(ref,this.copy(s),mode),entry:Running={worker,mode};
+  private async startWorker(s:Scope,native:NativeGhidra,mode:ToolMode){
+    const key=this.key(s),worker=await native.startWorker(this.copy(s),mode),entry:Running={worker,mode};
     this.running.set(key,entry);this.touch(s);
     // A worker that exits on its own (crash, killed) is forgotten: the next call starts a new one, and merge or close do not save through it.
     void worker.exited?.then(()=>{if(this.running.get(key)===entry){if(entry.timer)clearTimeout(entry.timer);this.running.delete(key);}});

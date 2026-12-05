@@ -24,21 +24,19 @@ import javax.swing.SwingUtilities;
  * `INSIGHT_WC_REPLY <json>` line each: native check-in and Update run on the open program, which Ghidra moves onto the
  * new version itself, so nothing is reopened. `{"state":"reopen"}` means this worker cannot (another repository address,
  * a lost check-in, an open transaction): the owner stops it and repeats the request through InsightWcOps.
- * Args: <request json> with root, programPath, port, mode and optionally host, port, repository.
+ * Args: <request json> with root, programPath, bridgePort and mode.
  */
 public final class InsightWcWorker {
     static Object field(Object owner,String name)throws Exception {var f=owner.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(owner);}
-    /** Re-binds the copy and applies recovery data while no one else holds it; an unreachable server is no reason to refuse local work. */
-    static void prepare(JsonObject q)throws Exception {
-        var locator=InsightWcOps.locator(q);
-        Project project=InsightWcOps.open(locator);
-        try{
-            if(q.has("host"))try{var repository=InsightWcOps.repository(q);try{project=InsightWcOps.bind(project,repository);}finally{repository.disconnect();}}
-            catch(InsightWcOps.Refusal unavailable){if(!unavailable.code.equals("unavailable"))throw unavailable;}
-            DomainFile file=InsightWcOps.file(project,InsightWcOps.text(q,"programPath"));
-            if(file==null||!file.isCheckedOut())throw new InsightWcOps.Refusal("not_found","The working copy has no checkout");
-            InsightWcOps.recover(file);
-        }finally{project.close();}
+    /**
+     * The copy's program, with Ghidra recovery data of an interrupted session applied, in the project the bridge serves.
+     * The worker needs no server: the copy keeps the address it is bound to, and a check-in or Update on another address
+     * answers `reopen`, so the owner re-binds through InsightWcOps.
+     */
+    static DomainFile recovered(Project project,String path)throws Exception {
+        DomainFile file=InsightWcOps.file(project,path);
+        if(file==null||!file.isCheckedOut())throw new InsightWcOps.Refusal("not_found","The working copy has no checkout");
+        InsightWcOps.recover(file);return file;
     }
     /** One check-in or Update of the open program; the owner saved it first. */
     static Map<String,Object> operate(Project project,String path,JsonObject q)throws Exception {
@@ -80,7 +78,6 @@ public final class InsightWcWorker {
             if(InsightWcOps.text(q,"mode").equals("gui")){
                 var configuration=new GhidraApplicationConfiguration();configuration.setShowSplashScreen(false);
                 Application.initializeApplication(new GhidraApplicationLayout(),configuration);
-                prepare(q);
                 Project[] opened=new Project[1];
                 SwingUtilities.invokeAndWait(()->{
                     try{
@@ -96,6 +93,7 @@ public final class InsightWcWorker {
                         frontend.addPlugin("com.xebyte.GhidraMCPPlugin");frontend.setVisible(true);
                     }catch(Exception failure){throw new RuntimeException(failure);}
                 });
+                recovered(opened[0],path);
                 // The caller opens the program in a tool through the bridge and saves through it before stopping.
                 active[0]=opened[0];
                 stop=()->{try{SwingUtilities.invokeAndWait(()->opened[0].close());}catch(Exception failure){failure.printStackTrace(System.err);}};
@@ -109,10 +107,9 @@ public final class InsightWcWorker {
                 bridge.start();
                 for(long deadline=System.nanoTime()+180_000_000_000L;!(field(server,"programProvider")!=null&&Boolean.TRUE.equals(field(server,"running")));Thread.sleep(50))
                     if(System.nanoTime()>deadline||!bridge.isAlive())throw new IllegalStateException("The GhidraMCP bridge did not start");
-                prepare(q);
                 HeadlessProgramProvider provider=(HeadlessProgramProvider)field(server,"programProvider");
                 if(!provider.openProject(InsightWcOps.locator(q).getMarkerFile().getAbsolutePath()))throw new IllegalStateException("The working copy could not be opened");
-                DomainFile file=InsightWcOps.file(provider.getProject(),path);
+                DomainFile file=recovered(provider.getProject(),path);
                 // The provider's own open writes nothing, so an untouched checkout stays unmodified.
                 Program program=provider.openDomainFile(file);
                 active[0]=provider.getProject();

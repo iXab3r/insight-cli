@@ -54,10 +54,10 @@ export class JvmNativeGhidra implements NativeGhidra {
   }
   async checkout(repository:RepositoryRef,copy:WorkingCopy){this.idle(copy);return checkoutStatus(await this.copy('checkout',repository,copy));}
   async status(repository:RepositoryRef,copy:WorkingCopy){return checkoutStatus(await this.copy('status',repository,copy));}
-  async startWorker(repository:RepositoryRef,copy:WorkingCopy,mode:'headless'|'gui'):Promise<NativeWorker>{
+  async startWorker(copy:WorkingCopy,mode:'headless'|'gui'):Promise<NativeWorker>{
     const key=this.key(copy);this.idle(copy);
     let worker:JvmWorker|undefined;
-    worker=await startWorker(this.runtime,repository,copy,mode,this.host,()=>{if(worker&&this.workers.get(key)===worker)this.workers.delete(key);});
+    worker=await startWorker(this.runtime,copy,mode,this.host,()=>{if(worker&&this.workers.get(key)===worker)this.workers.delete(key);});
     if(worker.running)this.workers.set(key,worker);return worker;
   }
   async checkin(repository:RepositoryRef,copy:WorkingCopy,comment:string){

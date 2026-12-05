@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdir,mkdtemp,readdir,readFile,rm,stat,utimes,writeFile} from 'node:fs/promises';
+import {mkdtemp,readdir,rm,stat,utimes,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {CliError} from '@eyeauras/cli-factory';
@@ -199,22 +199,11 @@ test('hub unavailable: running workers keep reading; anything that needs the hub
   await assert.rejects(a.open({file:w.file.path,session:'new'}),code('hub.unavailable'));
   await assert.rejects(a.targets(),code('hub.unavailable'));
   assert.equal((await a.status(s)).hub,'unavailable');
-  // The same storage after an owner restart (or an idle stop) has no running worker: it starts from the copy at its last known address.
+  // The same storage after an owner restart (or an idle stop) has no running worker: it starts from the copy alone, without the hub.
   await a.dispose();const restarted=w.machine('a');
   assert.equal(await get(restarted,s,'y'),'still local');
-  assert.deepEqual(w.native.workerRefs.at(-1),{host:'127.0.0.1',port:13101,runtimeFingerprint:'fp-1',repository:(await w.hub.projectsByName.get('demo'))!.repository});
   await restarted.setMode(s,'gui');assert.equal(await get(restarted,s,'y'),'still local');
   await assert.rejects(restarted.merge(s),code('hub.unavailable'));
-  // A record without an address (older, or a legacy import) starts from the address in the copy's Ghidra project.
-  const paths=localPaths(join(w.root,'a','analysis'),join(w.root,'a','roaming')),recordPath=join(paths.contexts,s.session,s.target+'.json');
-  const {repository:_,...older}=JSON.parse(await readFile(recordPath,'utf8'));await writeFile(recordPath,JSON.stringify(older));
-  await mkdir(join(paths.context(s.session,s.target),'wc.rep'),{recursive:true});
-  await writeFile(join(paths.context(s.session,s.target),'wc.rep','project.prp'),'<FILE_INFO><BASIC_INFO><STATE NAME="OWNER" TYPE="string" VALUE="tester.HOST" />'+
-    '<STATE NAME="SERVER" TYPE="string" VALUE="old-host" /><STATE NAME="REPOSITORY_NAME" TYPE="string" VALUE="insight_old" /><STATE NAME="PORT_NUMBER" TYPE="int" VALUE="13201" /></BASIC_INFO></FILE_INFO>');
-  await restarted.dispose();const third=w.machine('a');
-  assert.equal(await get(third,s,'y'),'still local');
-  assert.deepEqual(w.native.workerRefs.at(-1),{host:'old-host',port:13201,repository:'insight_old',runtimeFingerprint:'fp-1'});
-  await third.dispose();
   w.hub.available=true;
   assert.equal(await get(restarted,s,'y'),'still local');
   assert.deepEqual(await restarted.merge(s),{...s,state:'published',version:2});

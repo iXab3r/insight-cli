@@ -160,12 +160,9 @@ async function importCopy(c:LegacyCopy,user:string,target:HubTarget|undefined,o:
     await setProperty(join(stage,'wc.rep','project.prp'),'OWNER',user);
     await rm(c.destination,{recursive:true,force:true});await rename(stage,c.destination);
   }finally{await rm(stage,{recursive:true,force:true});}
-  // The address the copy is bound to (the old server until the first checkout re-binds it): a worker can start from it offline.
-  const bound=properties(await readFile(join(c.destination,'wc.rep','project.prp'),'utf8')),port=Number(bound.PORT_NUMBER);
-  const repository=bound.SERVER&&bound.REPOSITORY_NAME&&Number.isSafeInteger(port)&&port>0?{host:bound.SERVER,port,repository:bound.REPOSITORY_NAME,runtimeFingerprint:o.runtimeFingerprint??''}:undefined;
   // The coordinator's context record: what was opened (core/coordinator.ts ContextRecord).
   const record=join(localPaths(o.analysis,o.roaming).contexts,c.session,c.target+'.json');
   if(!await exists(record)){await mkdir(join(localPaths(o.analysis,o.roaming).contexts,c.session),{recursive:true});
-    await writeFile(record,JSON.stringify({session:c.session,target:c.target,name:target?.name??c.target,sha256:target?.sha256??'',mode:'headless',openedAt:c.openedAt,...(repository?{repository}:{})},null,1));}
+    await writeFile(record,JSON.stringify({session:c.session,target:c.target,name:target?.name??c.target,sha256:target?.sha256??'',mode:'headless',openedAt:c.openedAt},null,1));}
   return {...result,state:'copied'};
 }

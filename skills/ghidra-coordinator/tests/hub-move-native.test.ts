@@ -24,7 +24,7 @@ async function nativeHub(root:string,name:string,port:number){
   return {hub,client,async repository(project:string):Promise<RepositoryRef>{return {...await client.ensureGhidra(FP),repository:project};}};
 }
 async function comment(n:JvmNativeGhidra,repo:RepositoryRef,copy:WorkingCopy,text:string){
-  const w=await n.startWorker(repo,copy,'headless');
+  const w=await n.startWorker(copy,'headless');
   try{assert.equal((await w.request('POST','/set_comment',{program:copy.programPath,address:'0x401000',comment:text,type:'eol'}) as {status:string}).status,'success');await w.save();}
   finally{await w.stop();}
 }

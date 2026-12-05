@@ -54,8 +54,8 @@ export class FeatureNative implements NativeGhidra {
     if(name==='InsightTraceState'){const request=scriptArgs(p);this.traces.push(request);return {success:true,console_output:'INSIGHT_TRACE_STATE '+JSON.stringify({items:[],...request})};}
     return {success:true,console_output:'INSIGHT_QUERY:'+JSON.stringify({value:{helper:name,...scriptArgs(p)}})};
   }
-  async startWorker(r:RepositoryRef,copy:WorkingCopy,mode:'headless'|'gui'):Promise<NativeWorker>{
-    const inner=await this.base.startWorker(r,copy);
+  async startWorker(copy:WorkingCopy,mode:'headless'|'gui'):Promise<NativeWorker>{
+    const inner=await this.base.startWorker(copy);
     return {pid:inner.pid,program:copy.programPath,save:()=>inner.save(),stop:()=>inner.stop(),
       request:async(method,path,parameters)=>{
         this.requests.push({method,path,parameters,mode,program:copy.programPath});

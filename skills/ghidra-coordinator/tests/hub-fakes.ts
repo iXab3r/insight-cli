@@ -57,13 +57,11 @@ export class FakeNative implements NativeGhidra {
     if(!this.copies.has(copy.root)){await mkdir(copy.root,{recursive:true});this.copies.set(copy.root,{base:item.versions.length,fields:{...item.versions.at(-1)!},modified:false});}
     return this.view(r,copy);}
   async status(r:RepositoryRef,copy:WorkingCopy){return this.view(r,copy);}
-  /** Repository addresses workers were started with (a worker opens its copy locally even when that address is unreachable). */
-  readonly workerRefs:RepositoryRef[]=[];
   /** Workers publish and update on their open program (like the real worker); `workerReopen` makes them decline. */
   workerOps=false;workerReopen=false;
   readonly workerCalls:string[]=[];
-  async startWorker(r:RepositoryRef,copy:WorkingCopy){this.idle(copy);
-    const c=this.copies.get(copy.root);if(!c)throw new Error('no checkout');this.workerRefs.push(r);
+  async startWorker(copy:WorkingCopy){this.idle(copy);
+    const c=this.copies.get(copy.root);if(!c)throw new Error('no checkout');
     const w=new FakeWorker(c,()=>{if(this.workers.get(copy.root)===w)this.workers.delete(copy.root);});this.workers.set(copy.root,w);
     if(this.workerOps){
       w.checkin=async(ref)=>{this.workerCalls.push('checkin');return this.workerReopen?undefined:this.publish(ref,copy);};

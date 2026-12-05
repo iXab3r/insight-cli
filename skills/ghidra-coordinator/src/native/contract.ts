@@ -72,8 +72,11 @@ export interface NativeGhidra {
    */
   checkout(repository:RepositoryRef,copy:WorkingCopy):Promise<CheckoutStatus>;
   status(repository:RepositoryRef,copy:WorkingCopy):Promise<CheckoutStatus>;
-  /** Starts a headless (or GUI) worker on the working copy. At most one worker per copy. */
-  startWorker(repository:RepositoryRef,copy:WorkingCopy,mode:'headless'|'gui'):Promise<NativeWorker>;
+  /**
+   * Starts a headless (or GUI) worker on the working copy. At most one worker per copy. It needs no server: the copy keeps
+   * the address it is bound to, and its checkin/update decline another address, so the caller re-binds through checkout.
+   */
+  startWorker(copy:WorkingCopy,mode:'headless'|'gui'):Promise<NativeWorker>;
   /**
    * Publishes the working copy's changes with Ghidra's native merge, keeping the checkout.
    * Unmodified copy -> 'unchanged' with the current version (this is what makes repeats safe).

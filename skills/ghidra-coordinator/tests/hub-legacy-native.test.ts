@@ -43,7 +43,7 @@ test('a legacy profile becomes a hub project; its copied working copy re-binds a
   assert.equal((await publisher.importPublish({repository:old,file:pe,programPath:programPath(target),name:'tiny.exe',analysis:false})).state,'published');
   const legacyCopy:WorkingCopy={root:legacyRoot,programPath:programPath(target)};
   const checkout=(await publisher.checkout(old,legacyCopy)).checkoutId!;
-  const w=await publisher.startWorker(old,legacyCopy,'headless');
+  const w=await publisher.startWorker(legacyCopy,'headless');
   try{await w.request('POST','/set_comment',{program:legacyCopy.programPath,address:'0x401000',comment:'legacy work',type:'eol'});await w.save();}finally{await w.stop();}
   await server.stop();server=undefined;
   // The old checkouts were Ghidra projects named `view`; its OWNER is another name than this client.

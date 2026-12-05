@@ -245,7 +245,8 @@ listed and released by an explicit command.
   Ghidra or the hub reports an outcome.
 - **Hub unavailable:** open contexts keep working locally (reads, analysis, edits in the working
   copy). A context whose worker stopped (idle, owner restart) starts it again from the working copy
-  at its last known repository address. `merge`/refresh, new targets, binary download and `work` fail with an explicit
+  alone: a worker needs neither the hub nor Ghidra Server, and its copy keeps the address it is bound to until the
+  next open, merge or refresh re-binds it. `merge`/refresh, new targets, binary download and `work` fail with an explicit
   "hub unavailable" error. Nothing is queued silently.
 
 ## Moving between hubs
