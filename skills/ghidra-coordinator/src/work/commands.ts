@@ -1,4 +1,4 @@
-// `insight-cli work`: the shared reconstruction ledger on the hub (docs/WORK.md). Every command is one hub request;
+// `insight-cli work`: the shared reconstruction ledger on the hub. Every command is one hub request;
 // files are uploaded as hub blobs first. There is no local ledger: an unreachable hub fails with hub.unavailable.
 import {command,Permission,type CommandContext,type OptionDefinition} from '@eyeauras/cli-factory';
 import {dirname,join,resolve} from 'node:path';

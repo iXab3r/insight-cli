@@ -1,7 +1,6 @@
 # Contributing
 
-Read [AGENTS](AGENTS.md) and the [design](docs/DESIGN.md) first. The [README](README.md) has the
-repository map.
+Read [AGENTS](AGENTS.md) first. The [README](README.md) has the repository map.
 
 ## Build and test
 
@@ -10,7 +9,7 @@ Use Node 24+.
 ```sh
 npm ci                 # locked dependencies (separate from offline execution)
 npm run build          # compiles skills/ghidra-coordinator to dist/ and prepares package resources
-npm test               # build, coverage audit, offline unit tests, release/admission checks
+npm test               # build, offline unit tests, release/admission checks
 ```
 
 `npm test` runs only offline synthetic scenarios: no Ghidra, no network, no existing profile.
@@ -20,17 +19,13 @@ To run one compiled test file after a build:
 node --test skills/ghidra-coordinator/dist/tests/work.test.js
 ```
 
-A few tests stay skipped unless you point them at a real Ghidra and JDK with
-`INSIGHT_TEST_RECEIPTS_GHIDRA_HOME` and `INSIGHT_TEST_RECEIPTS_JAVA`.
+The native tests stay skipped unless you point them at a real Ghidra and JDK with
+`INSIGHT_TEST_GHIDRA_HOME` and `INSIGHT_TEST_JAVA`.
 
 **Tests are platform-agnostic.** A test never skips or changes its assertions by operating
 system; only fixture details may adapt (an `.exe` suffix, a junction for a directory link). If a
-test can only pass on one platform, fix it or delete it. Platform-only behavior (a host debugger,
-a Windows job object, a Linux tracer) is verified by a native [Gherkin scenario](docs/ACCEPTANCE-AUTOMATION.md).
-
-Native acceptance (real Ghidra, business workflows, toolbox gates) is a separate local suite;
-see [Gherkin acceptance](docs/ACCEPTANCE-AUTOMATION.md). Use only explicitly created disposable
-fixtures and publish sanitized counts/assertions rather than raw logs.
+test can only pass on one platform, fix it or delete it. Use only explicitly created disposable
+fixtures.
 
 ## Run from source
 
@@ -59,7 +54,6 @@ is refused when the next owner starts.
 - Public command changes include skill/reference updates in the same change.
 - The root README is canonical. After editing it run `node scripts/sync-package-readme.mjs` to
   update the npm copy with GitHub links; builds reject a stale copy.
-- `docs/GHIDRA-COVERAGE.md` is parsed by `scripts/audit-coverage.mjs`; keep its table format.
 - Do not commit AppData, personal runtime paths, private logs or credentials.
 - Factory Core and IPC (`@eyeauras/cli-factory`, `@eyeauras/cli-factory-ipc`) are exact npm
   versions released together; IPC pins the same Core. Upgrade both in the root and the skill
@@ -73,5 +67,5 @@ is refused when the next owner starts.
 `npm run cache:factory` downloads the Factory archives and platform-specific keyring binaries once
 (network) and checks them against the lockfile integrity;
 then `npm run pack:cli` prepares immutable artifacts offline and `npm run test:package` checks an
-isolated installation. Releases go through [release CI](docs/RELEASE-CI.md); do not publish npm packages
+isolated installation. Releases go through `build/teamcity.sh`; do not publish npm packages
 as part of a source PR.

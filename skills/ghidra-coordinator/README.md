@@ -70,7 +70,7 @@ insight-cli -p RE work import --project client --file functions.json --request-i
 insight-cli -p RE work next --project client --worker agent-a --request-id agent-a-next-1 --json
 ```
 
-[Work ledger](https://github.com/iXab3r/insight-cli/blob/main/docs/WORK.md) explains the model; `insight-cli work --help` has the commands.
+`insight-cli work --help` has the commands.
 
 ## Development
 
@@ -83,8 +83,7 @@ npm test        # build + offline tests (no Ghidra, no network)
 node skills/ghidra-coordinator/dist/src/bin.js --help
 ```
 
-[Contributing](https://github.com/iXab3r/insight-cli/blob/main/CONTRIBUTING.md) covers running from source, test rules, packaging and the
-native acceptance suites.
+[Contributing](https://github.com/iXab3r/insight-cli/blob/main/CONTRIBUTING.md) covers running from source, test rules and packaging.
 
 | Path | Contents |
 | --- | --- |
@@ -93,13 +92,7 @@ native acceptance suites.
 | `…/tests/` | Offline `node:test` suites, compiled to `dist/tests` |
 | `…/SKILL.md`, `…/skills/` | Agent skill entrypoint and short per-tool skills shipped in the package |
 | `…/runtime/` | Tool catalog (`toolbox.json`), pinned distributions and native helper binaries |
-| `scripts/` | Build, packaging, release, coverage audit and native acceptance runners |
-| `tests/acceptance/` | Gherkin acceptance (Reqnroll/.NET) for native, business and toolbox gates |
+| `scripts/` | Build, packaging and release |
 | `vendor/` | Note on Factory provenance; Factory Core and IPC now come from npm |
-| `docs/` | Design and maintainer documentation |
+| `docs/` | [Hub design](https://github.com/iXab3r/insight-cli/blob/main/docs/HUB.md) |
 | `build/teamcity.sh` | CI entrypoint for verification and npm release |
-
-Documentation: [design](https://github.com/iXab3r/insight-cli/blob/main/docs/DESIGN.md), [CLI scenarios](https://github.com/iXab3r/insight-cli/blob/main/docs/CLI-SCENARIOS.md),
-[Work ledger](https://github.com/iXab3r/insight-cli/blob/main/docs/WORK.md), [hub (accepted direction)](https://github.com/iXab3r/insight-cli/blob/main/docs/HUB.md), [tool runtime](https://github.com/iXab3r/insight-cli/blob/main/docs/TOOL-RUNTIME.md),
-[adding tools](https://github.com/iXab3r/insight-cli/blob/main/docs/ADDING-TOOLS.md), [Gherkin acceptance](https://github.com/iXab3r/insight-cli/blob/main/docs/ACCEPTANCE-AUTOMATION.md),
-[release CI](https://github.com/iXab3r/insight-cli/blob/main/docs/RELEASE-CI.md).
