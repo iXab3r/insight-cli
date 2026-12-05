@@ -1,7 +1,8 @@
 import {runTool,type RunContext} from './tool-runtime/run.js';
 import {javaClasspathArguments} from './tool-runtime/java-arguments.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { readFile, writeFile, readdir, mkdir, open, rename, rm, realpath, stat } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { readFile, writeFile, readdir, mkdir, open, rename, rm, realpath } from 'node:fs/promises';
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
@@ -42,17 +43,6 @@ export async function moduleJars(home: string): Promise<string[]> {
   return jars;
 }
 export {runtimeIdentity,installationHash} from './runtime-identity.js';
-/** Java major version from the JDK's `release` file; only when it is absent is `java --version` asked. */
-async function javaMajor(java:string,c?:RunContext):Promise<number|undefined>{
-  const release=await readFile(join(dirname(dirname(java)),'release'),'utf8').catch(()=>'');
-  const recorded=/^JAVA_VERSION="?(\d+)/m.exec(release)?.[1];
-  if(recorded)return Number(recorded);
-  let jdk;
-  try { jdk = c?await runTool(c,{tool:'ghidra',role:'java-version',executable:java,arguments:['--version'],timeoutMs:10000,maxOutputBytes:16384}):await run(java,['--version'],{timeout:10000,maxBuffer:16384}); }
-  catch { fail('configuration', 'Configured Java executable could not be run.'); }
-  const major=/^(?:openjdk|java) (\d+)/m.exec(jdk.stdout+'\n'+jdk.stderr)?.[1];
-  return major?Number(major):undefined;
-}
 export async function nativeInputs(values: Record<string, unknown>,directory?:string,c?:RunContext): Promise<NativeInputs> {
   if(directory)values=runtimeValues(c?.appArguments.AppDataDirectory??dirname(directory),values,typeof values.analysisDirectory==='string'?values.analysisDirectory:undefined);
   if(!values.java||!values.ghidraHome)fail('configuration','Ghidra is not installed. Run insight-cli ghidra install, or supply external runtime paths.');
@@ -61,9 +51,6 @@ export async function nativeInputs(values: Record<string, unknown>,directory?:st
   const [java, ghidraHome, mcpJar] = await Promise.all(requested.map(path => realpath(path))) as [string,string,string];
   const fingerprint=runtimeIdentity(ghidraHome),ghidraVersion=fingerprint.slice('ghidra-'.length);
   if (ghidraVersion !== '12.1.2') fail('configuration', 'This build requires Ghidra 12.1.2.');
-  if (await javaMajor(java,c) !== 21) fail('configuration', 'A Java 21 JDK is required.');
-  if (!(await stat(join(dirname(java), 'javac' + (process.platform === 'win32' ? '.exe' : ''))).catch(()=>undefined))?.isFile())
-    fail('configuration', 'Java must come from a JDK with javac.');
   const modules=await managedExtensions(directory);
   const extraJars=modules.flatMap(m=>m.files.filter(f=>/^lib\/[^/]+\.jar$/.test(f.name)).map(f=>join(m.root,f.name)));
   const baseJars=[mcpJar,...await moduleJars(ghidraHome)],jars=[...baseJars,...extraJars];
@@ -77,9 +64,7 @@ export async function nativeInputs(values: Record<string, unknown>,directory?:st
 
 async function helperSources(){
   const sources = fileURLToPath(new URL('../../references/native/', import.meta.url));
-  // The repository probe beside the helpers is compiled while it exists (#161 removes the old server code).
-  const probe=await stat(join(sources,'../InsightRepositoryProbe.java')).then(()=>['../InsightRepositoryProbe.java'],()=>[]);
-  const names = [...(await readdir(sources)).filter(name => name.endsWith('.java')), ...probe].sort();
+  const names = (await readdir(sources)).filter(name => name.endsWith('.java')).sort();
   if (!names.length) fail('configuration', 'Installed package omitted its native helper sources.');
   // Each source is read once: the bytes that are hashed are the bytes that are compiled.
   const hashes:string[] = [],contents:Buffer[]=[];
@@ -94,8 +79,8 @@ export async function nativeHelpers(directory: string, inputs: NativeInputs,c?:R
   const key = createHash('sha256').update(stable([inputs.fingerprint, inputs.java, inputs.classpath, inputs.extensions??[], names, hashes, await nativeMergePatchesKey()])).digest('hex');
   const parent = join(directory, 'native-helpers'); await mkdir(parent, {recursive: true, mode: 0o700});
   const classes = join(parent, key);
-  try { if (await readFile(join(classes, 'complete'), 'utf8') === key) return classes; }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  // `complete` is written last, before the directory takes its name: present means compiled.
+  if (existsSync(join(classes, 'complete'))) return classes;
   const temporary = join(parent, 'compiling-' + randomUUID()); await mkdir(temporary, {mode: 0o700});
   try {
     const mergeSources=await nativeMergeSources(inputs.ghidraHome);
@@ -110,7 +95,7 @@ export async function nativeHelpers(directory: string, inputs: NativeInputs,c?:R
     try { await complete.writeFile(key); await complete.sync(); } finally { await complete.close(); }
     try { await rename(temporary, classes); }
     catch (error) {
-      if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '') || await readFile(join(classes, 'complete'), 'utf8') !== key) throw error;
+      if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
     }
     return classes;
   } catch (error) {

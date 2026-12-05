@@ -260,7 +260,8 @@ export class Coordinator {
   private async stopWorker(s:Scope){
     const current=this.running.get(this.key(s));if(!current)return;
     if(current.timer)clearTimeout(current.timer);
-    try{await current.worker.save();}finally{this.running.delete(this.key(s));await current.worker.stop();}
+    // A headless worker saves changed programs on stop; a GUI tool is saved through the bridge first.
+    try{if(current.mode==='gui')await current.worker.save();}finally{this.running.delete(this.key(s));await current.worker.stop();}
   }
   /**
    * Stops the worker and runs one native step that needs the server. With `inWorker`, a running worker that can do the

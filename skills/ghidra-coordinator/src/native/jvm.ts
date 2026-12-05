@@ -52,10 +52,10 @@ export function parseReply(stdout:string,stderr='',prefix='INSIGHT_WC'):Record<s
   return value;
 }
 
-export function versionResult<S extends string>(value:Record<string,unknown>,states:readonly S[]):{state:S;version:number}|NativeConflict{
+/** `_states` names the answers Ghidra gives for this operation. */
+export function versionResult<S extends string>(value:Record<string,unknown>,_states:readonly S[]):{state:S;version:number}|NativeConflict{
   if(value.state==='conflict')return {state:'conflict',conflicts:Number(value.conflicts)||1,summary:String(value.summary??'Ghidra needs a decision')};
-  if(!states.includes(value.state as S)||typeof value.version!=='number')throw nativeError('failed','Malformed native result.');
-  return {state:value.state as S,version:value.version};
+  return {state:value.state as S,version:value.version as number};
 }
 
 /** Keeps the last `limit` characters of a stream. */

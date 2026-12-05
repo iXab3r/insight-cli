@@ -146,6 +146,17 @@ public final class InsightWcOps {
             project.getProjectData().refresh(true);
         }
     }
+    /**
+     * A fresh checkout of the copy's file. When Ghidra refuses it, the server checkouts an interrupted checkout of this
+     * project directory left behind are ended and the checkout is asked once more.
+     */
+    static DomainFile checkout(Project project,RepositoryAdapter repository,DomainFile file,String path)throws Exception {
+        try{if(file.checkout(false,MONITOR))return file(project,path);}
+        catch(java.io.IOException refused){/* asked again below */}
+        endStrayCheckouts(repository,project.getProjectLocator(),path,-1);
+        require(file.checkout(false,MONITOR),"Ghidra refused the checkout");
+        return file(project,path);
+    }
     /** Server checkouts made from this project directory that the copy does not hold (an interrupted checkout). */
     static void endStrayCheckouts(RepositoryAdapter repository,ProjectLocator locator,String path,long keep)throws Exception {
         String mine=ItemCheckoutStatus.getProjectPath(locator.toString(),false),user=repository.getUser().getName();
@@ -258,15 +269,9 @@ public final class InsightWcOps {
             return Map.of("version",version);
         }finally{if(project!=null)project.close();repository.disconnect();}
     }
-    /** Import into memory, publish under a per-client stage name, then move it into place: the server move refuses an existing item. */
-    static Map<String,Object> importPublish(JsonObject q)throws Exception {
-        String path=text(q,"programPath"),folderPath=parent(path),name=leaf(path);
-        RepositoryAdapter repository=repository(q);Project project=null;
+    /** After a refused publish: removes this user's stages of the program that interrupted imports left behind. */
+    static void sweepStages(RepositoryAdapter repository,String folderPath,String prefix,Exception refused){
         try{
-            var present=repository.getItem(folderPath,name);
-            if(present!=null)return Map.of("state","exists","version",present.getVersion());
-            // One stage name per attempt: two imports of the same user (another session or process) never share a stage.
-            String prefix="__insight_stage_"+repository.getUser().getName()+"_"+name,stage=prefix+"_"+UUID.randomUUID().toString().replace("-","").substring(0,16);
             long now=System.currentTimeMillis();
             for(var item:repository.getItemList(folderPath)){
                 String found=item.getName();
@@ -276,6 +281,17 @@ public final class InsightWcOps {
                     repository.deleteItem(folderPath,found,-1);
                 }catch(java.io.IOException gone){/* removed concurrently */}
             }
+        }catch(Exception sweep){refused.addSuppressed(sweep);}
+    }
+    /** Import into memory, publish under a per-client stage name, then move it into place: the server move refuses an existing item. */
+    static Map<String,Object> importPublish(JsonObject q)throws Exception {
+        String path=text(q,"programPath"),folderPath=parent(path),name=leaf(path);
+        RepositoryAdapter repository=repository(q);Project project=null;
+        try{
+            var present=repository.getItem(folderPath,name);
+            if(present!=null)return Map.of("state","exists","version",present.getVersion());
+            // One stage name per attempt: two imports of the same user (another session or process) never share a stage.
+            String prefix="__insight_stage_"+repository.getUser().getName()+"_"+name,stage=prefix+"_"+UUID.randomUUID().toString().replace("-","").substring(0,16);
             Path temp=Path.of(text(q,"temp")),input=temp.resolve("input").resolve(text(q,"name").replaceAll("[\\\\/:*?\"<>|\\x00-\\x1f]","_"));
             Files.createDirectories(input.getParent());Files.copy(Path.of(text(q,"file")),input,StandardCopyOption.REPLACE_EXISTING);
             Object consumer=new Object();DomainFile created;
@@ -296,10 +312,12 @@ public final class InsightWcOps {
                 project=new Manager().createProject(new ProjectLocator(temp.toAbsolutePath().toString(),"import"),repository,false);
                 DomainFolder folder=project.getProjectData().getRootFolder();
                 for(String part:folderPath.split("/"))if(!part.isEmpty())folder=folder.getFolder(part)!=null?folder.getFolder(part):folder.createFolder(part);
-                created=folder.createFile(stage,program,MONITOR);
+                try{created=folder.createFile(stage,program,MONITOR);}
+                catch(Exception refused){sweepStages(repository,folderPath,prefix,refused);throw refused;}
             }finally{if(loaded!=null)loaded.release(consumer);}
             // Released first: Ghidra keeps an open file checked out.
-            created.addToVersionControl("insight import "+text(q,"name"),false,MONITOR);
+            try{created.addToVersionControl("insight import "+text(q,"name"),false,MONITOR);}
+            catch(Exception refused){sweepStages(repository,folderPath,prefix,refused);throw refused;}
             try{repository.moveItem(folderPath,folderPath,stage,name);}
             catch(Exception lost){
                 var winner=repository.getItem(folderPath,name);if(winner==null)throw lost;
@@ -324,9 +342,7 @@ public final class InsightWcOps {
         if(lost>0){
             if(inUse)return Map.of("state","reopen");
             // The server holds this exact content as version `lost`: take a fresh checkout of the latest version instead of publishing it again.
-            undoCheckout(project,file,path);file=file(project,path);
-            endStrayCheckouts(repository,project.getProjectLocator(),path,-1);
-            require(file.checkout(false,MONITOR),"Ghidra refused the checkout");
+            undoCheckout(project,file,path);checkout(project,repository,file(project,path),path);
             return Map.of("state","published","version",lost);
         }
         try{file.checkin(new DefaultCheckinHandler(comment+"\n"+marker,true,false),MONITOR);}
@@ -392,8 +408,7 @@ public final class InsightWcOps {
             if(operation.equals("discard")&&file.isCheckedOut()){undoCheckout(project,file,path);file=file(project,path);}
             if(!file.isCheckedOut()){
                 if(file.isHijacked())throw new Refusal("invalid","The working copy holds a private file at "+path+"; it is kept");
-                endStrayCheckouts(repository,locator,path,-1);
-                require(file.checkout(false,MONITOR),"Ghidra refused the checkout");file=file(project,path);
+                file=checkout(project,repository,file,path);
             }
             recover(file);
             if(operation.equals("checkin"))return checkin(project,repository,file,path,text(q,"comment"),false);

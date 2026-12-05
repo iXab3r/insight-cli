@@ -173,14 +173,11 @@ export async function runOperation(host:NativeHost,r:NativeRuntime,request:Recor
   let temp:string|undefined;
   if(scratchOperations.has(String(request.operation))){await mkdir(r.temp,{recursive:true});temp=await mkdtemp(join(r.temp,'op-'));}
   try{
-    const value=await host.call({kind:'op',request:temp?{...request,temp}:request},timeoutMs);
-    if(!value||typeof value!=='object'||Array.isArray(value))throw nativeError('failed','Malformed native answer.');
-    return value as Record<string,unknown>;
+    return await host.call({kind:'op',request:temp?{...request,temp}:request},timeoutMs) as Record<string,unknown>;
   }finally{if(temp)await rm(temp,{recursive:true,force:true}).catch(()=>{});}
 }
 /** Runs one file-level helper (`<main>.run(request)`) in the host; returns its value. */
 export async function runHelper(host:NativeHost,main:string,request:Record<string,unknown>,timeoutMs=host.operationMs):Promise<unknown>{
-  if(!/^Insight[A-Za-z]+$/.test(main))throw nativeError('invalid','Unsupported native helper.');
   try{return await host.call({kind:'helper',main,request},timeoutMs);}
   catch(error){(error as Error).message=main+' failed: '+(error as Error).message;throw error;}
 }

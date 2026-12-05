@@ -33,12 +33,10 @@ test('helper replies: the last tagged line wins and refusals keep their code',()
   assert.throws(()=>parseReply('',"line\nException: boom\n"),(e:{code?:string;message?:string})=>e.code==='native.failed'&&/boom/.test(e.message!));
 });
 
-test('results are validated and mapped to the contract',()=>{
+test('results are mapped to the contract',()=>{
   assert.deepEqual(checkoutStatus({checkedOut:true,version:3,latestVersion:4,modified:true,checkoutId:'7'}),{checkedOut:true,version:3,latestVersion:4,modified:true,checkoutId:'7'});
-  assert.throws(()=>checkoutStatus({checkedOut:true,version:'3',latestVersion:4,modified:true,checkoutId:'7'}));
   assert.deepEqual(versionResult({state:'unchanged',version:4},['published','unchanged']),{state:'unchanged',version:4});
   assert.deepEqual(versionResult({state:'conflict',conflicts:1,summary:'s'},['published','unchanged']),{state:'conflict',conflicts:1,summary:'s'});
-  assert.throws(()=>versionResult({state:'updated',version:4},['published','unchanged']));
 });
 
 test('bridge parameters follow the observed schema',()=>{

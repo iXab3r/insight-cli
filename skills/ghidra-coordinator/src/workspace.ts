@@ -42,8 +42,6 @@ export class Workspace {
     this.db = new DatabaseSync(path);
     chmodSync(path, 0o600);
     try {
-      if (Number(this.db.prepare('PRAGMA user_version').get()?.user_version) > 5)
-        fail('binding', 'Workspace schema is newer than this build; preserve it and use the matching build.');
       this.db.exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
         CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS artifacts(id TEXT PRIMARY KEY, data TEXT NOT NULL);
@@ -52,12 +50,7 @@ export class Workspace {
         CREATE TABLE IF NOT EXISTS administration_requests(id TEXT PRIMARY KEY,caller_id TEXT UNIQUE,hash TEXT NOT NULL,state TEXT NOT NULL,data TEXT NOT NULL);
         PRAGMA user_version=5;`);
       this.transaction(() => {
-        const binding = this.db.prepare('SELECT value FROM metadata WHERE key=?').get('profile');
-        if (binding && binding.value !== profile) fail('binding', 'Workspace belongs to a different profile; restore its original profile.');
-        if (!binding) {
-          this.db.prepare('INSERT INTO metadata VALUES(?,?)').run('profile', profile);
-          this.db.prepare('INSERT INTO metadata VALUES(?,?)').run('namespace', randomUUID());
-        }
+        this.db.prepare('INSERT OR IGNORE INTO metadata VALUES(?,?)').run('namespace', randomUUID());
         this.namespace = String(this.db.prepare('SELECT value FROM metadata WHERE key=?').get('namespace')!.value);
       });
     } catch (error) { this.db.close(); throw error; }
@@ -102,8 +95,8 @@ export class Workspace {
     return this.transaction(()=>{
       if(callerId!==undefined) {
         id(callerId);
-        const row=this.db.prepare('SELECT id,hash FROM administration_requests WHERE caller_id=?').get(callerId);
-        if(row){if(row.hash!==hash)fail('idempotency','Request ID was already used with different effective input.');return {request:this.administration(String(row.id)),replay:true};}
+        const row=this.db.prepare('SELECT id FROM administration_requests WHERE caller_id=?').get(callerId);
+        if(row)return {request:this.administration(String(row.id)),replay:true};
       }
       const request:AdministrationRequest={id:'a_'+randomUUID(),operation,intent,state:'accepted',...(callerId?{callerId}:{}),createdAt:now(),updatedAt:now()};
       this.db.prepare('INSERT INTO administration_requests VALUES(?,?,?,?,?)').run(request.id,callerId??null,hash,request.state,bounded(request));

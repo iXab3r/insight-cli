@@ -42,11 +42,11 @@ export class JvmWorker implements NativeWorker {
   private lines='';
   readonly exited:Promise<void>;
   constructor(private readonly child:ChildProcess,readonly pid:number,readonly endpoint:string,readonly program:string,
-    private readonly temp:string,private readonly stopped:()=>void,private readonly requestMs=OPERATION_MINUTES*60_000){
+    private readonly temp:string,private readonly requestMs=OPERATION_MINUTES*60_000){
     this.exited=new Promise(resolve=>{if(child.exitCode!==null||child.signalCode!==null)resolve();else child.once('close',()=>resolve());});
     void this.exited.then(()=>{
       for(const p of this.pending.splice(0))p.reject(nativeError('failed','The worker exited before answering.'));
-      this.stopped();return rm(temp,{recursive:true,force:true}).catch(()=>{});
+      return rm(temp,{recursive:true,force:true}).catch(()=>{});
     });
     child.stdout?.on('data',(chunk:Buffer)=>{
       const parts=(this.lines+chunk.toString()).split(/\r?\n/);this.lines=parts.pop()??'';
@@ -117,7 +117,7 @@ export async function debuggerEnvironment(r:NativeRuntime,temp:string,host?:Nati
   return {INSIGHT_DEBUGGER_PYTHON:python,PYTHONPATH:python,PYTHONNOUSERSITE:'1',PYTHONDONTWRITEBYTECODE:'1',PYTHONPYCACHEPREFIX:join(python,'isolated-cache')};
 }
 
-export async function startWorker(r:NativeRuntime,copy:WorkingCopy,mode:'headless'|'gui',host:NativeHost|undefined,stopped:()=>void):Promise<JvmWorker>{
+export async function startWorker(r:NativeRuntime,copy:WorkingCopy,mode:'headless'|'gui',host:NativeHost|undefined):Promise<JvmWorker>{
   await mkdir(r.temp,{recursive:true});const temp=await mkdtemp(join(r.temp,'worker-')),port=await freePort();
   let child:ChildProcess|undefined;const stdout=new Tail(),stderr=new Tail();
   try{
@@ -141,7 +141,7 @@ export async function startWorker(r:NativeRuntime,copy:WorkingCopy,mode:'headles
       proc.once('error',error=>{clearTimeout(timer);reject(error);});
       proc.once('close',()=>{clearTimeout(timer);try{parseReply(stdout.text,stderr.text);reject(nativeError('failed','The worker exited during startup.'));}catch(error){reject(error);}});
     });
-    const worker=new JvmWorker(proc,proc.pid!,`http://127.0.0.1:${port}/`,copy.programPath,temp,stopped,(r.operationMinutes??OPERATION_MINUTES)*60_000);
+    const worker=new JvmWorker(proc,proc.pid!,`http://127.0.0.1:${port}/`,copy.programPath,temp,(r.operationMinutes??OPERATION_MINUTES)*60_000);
     if(mode==='gui'){
       for(const deadline=Date.now()+120_000;;){
         try{await worker.request('GET','/mcp/instance_info',{});break;}

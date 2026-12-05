@@ -22,7 +22,6 @@ async function entry(archive:string,name:string):Promise<string>{
   file.on('end',()=>{if(!found)failed(new Error('Pinned native source is absent'));});
   file.on('entry',(item:zip.Entry)=>{
    if(item.fileName!==name){file.readEntry();return;}found=true;
-   if(item.uncompressedSize>2*1024*1024){failed(new Error('Native source exceeds bound'));return;}
    file.openReadStream(item,(error,stream)=>{if(error){failed(error);return;}const chunks:Buffer[]=[];
     stream!.on('error',failed);stream!.on('data',(bytes:Buffer)=>chunks.push(bytes));stream!.on('end',()=>{file.close();ok(Buffer.concat(chunks).toString('utf8'));});});
   });file.readEntry();

@@ -10,7 +10,6 @@ import java.util.Arrays;
 public class InsightHelperCall extends GhidraScript {
     @Override public void run() throws Exception {
         String[] args=getScriptArgs();
-        if(args.length<1||!args[0].matches("Insight[A-Za-z]+"))throw new IllegalArgumentException("Unsupported helper");
         GhidraScript helper=(GhidraScript)Class.forName(args[0],true,ClassLoader.getSystemClassLoader()).getDeclaredConstructor().newInstance();
         helper.setScriptArgs(Arrays.copyOfRange(args,1,args.length));
         helper.execute(getState(),getControls());

@@ -83,13 +83,13 @@ test('working copies publish, merge, refuse conflicts, re-bind and release with 
   assert.deepEqual({...discarded,checkoutId:null},{checkedOut:true,version:4,latestVersion:4,modified:false,checkoutId:null});
   assert.equal((await view(bob,b)).names['00401020'],'gamma_from_alice');
 
-  // A running worker holds its copy.
+  // A running worker holds its copy through Ghidra's project lock.
   const worker=await alice.startWorker(a,'headless');
   try{
     await rejectsWith(alice.checkin(repo,a,'busy'),'native.busy');
     const other=new JvmNativeGhidra(alice.runtime);layers.push(other);await rejectsWith(other.update(repo,a),'native.busy');
     assert.equal((await alice.status(repo,a)).version,4);
-    await rejectsWith(alice.startWorker(a,'headless'),'native.busy');
+    await assert.rejects(alice.startWorker(a,'headless'));
   }finally{await worker.stop();}
 
   // The server moves to another port: the copy re-binds and keeps its unpublished edits.

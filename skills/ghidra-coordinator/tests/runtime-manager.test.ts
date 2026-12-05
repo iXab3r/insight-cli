@@ -56,8 +56,8 @@ test('a runtime selection reads the same through a directory alias',async t=>{
 });
 test('explicit selection fails closed after uninstall instead of falling back to configured external paths',async t=>{
  const root=await temporary(t),id='a'.repeat(64),selection={schema:1,mode:'managed',id,ghidraHome:join(root,'runtime/installations',id,'ghidra'),java:join(root,'runtime/installations',id,'jdk/bin/java'),fingerprint:'b'.repeat(64),selectedAt:'now'};
- await runtimeWrite(join(root,'runtime/selection.json'),selection);assert.throws(()=>runtimeValues(root,{java:'/external/java',ghidraHome:'/external/ghidra'}),/not installed/);
- await runtimeWrite(join(root,'runtime/installations',id,'ready.json'),{});assert.equal(runtimeValues(root,{}).java,selection.java);
+ await runtimeWrite(join(root,'runtime/selection.json'),selection);assert.equal(runtimeValues(root,{}).java,selection.java);
+ await runtimeWrite(join(root,'runtime/selection.json'),{...selection,uninstalledAt:'later'});assert.throws(()=>runtimeValues(root,{java:'/external/java',ghidraHome:'/external/ghidra'}),/uninstalled/);
 });
 test('catalog pins complete platform artifacts and never selects an unsupported architecture silently',()=>{
  for(const [os,arch]of [['darwin','arm64'],['darwin','x64'],['linux','x64'],['win32','x64']]){const catalog=runtimeCatalog(os,arch,'25.0');for(const item of [catalog.java,catalog.ghidra]){assert.match(item.sha256,/^[a-f0-9]{64}$/);assert.match(item.url,/^https:/);}}
