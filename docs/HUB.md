@@ -1,0 +1,319 @@
+# Insight hub
+
+Status: accepted direction (owner, 2026-12-04). Implementation is tracked in #161 (hub core),
+a follow-up issue for the Work ledger, and later for saved artifacts. This document supersedes
+the per-profile owned Ghidra Server, its credentials and roles; see [#158](https://github.com/iXab3r/insight-cli/issues/158)
+for why they are removed.
+
+## Goal
+
+Several machines work on the same executable at the same time to speed up reverse engineering.
+One machine can also work alone with no network. Both use the same code: a **hub** holds
+everything that is shared, and a machine either runs its own hub or uses a remote one.
+
+insight-cli runs on a trusted private network (Tailscale). The hub has no authentication,
+no secrets and no roles. The listen address is the only boundary.
+
+## Hub
+
+The hub is an insight-cli server process, one per installation that hosts it. It owns:
+
+- **Ghidra repositories.** The hub runs Ghidra Server as its child process on a neighbouring
+  port. Programs, version history and checkouts live there.
+- **Projects.** Project = one Ghidra repository plus insight metadata (name, settings).
+- **Targets.** Registry `sha256 -> target id, name, size, uploaded by/at`. The hub assigns target
+  ids; a target is unique per project by `sha256`.
+- **Binaries.** Content-addressed store by `sha256` for the original input files.
+- **Work ledger** (follow-up issue). Tasks, leases, packages, review, with fencing tokens issued by
+  the hub and lease time measured by the hub clock.
+- **Saved artifacts** (later, optional).
+
+The hub is a separate long-running process (`insight-cli hub run`), not the Factory IPC owner.
+The IPC owner idles out and restarts on CLI upgrade (it verifies the package build once when it
+starts; ordinary CLI calls do not rehash the package); remote machines must not lose their hub
+because of that.
+
+## Lifecycle
+
+Principle: the user never has to think about the hub. A command that needs it finds it running
+or starts it. The hub keeps almost no lifecycle state of its own.
+
+**State on disk.** Only `hub.lock` in the data root: an OS file lock that guarantees one hub per
+data root, with the hub PID inside. No receipts, identity tokens or supervisor records. A hub started
+detached or by the OS writes its log to `hub.log` in the data root (one previous file is kept as
+`hub.log.1`) and runs with the data root as its working directory. Whether a
+hub is running is answered by connecting to the configured port: `GET /status` returns hub id,
+version, data root and PID.
+
+**On-demand start** (mode local or shared):
+1. Connect to the configured address. If it answers, use it.
+2. If an autostart registration exists, ask the OS to start it; otherwise start `hub run`
+   detached. Wait until `/status` answers.
+3. Idle exit: after 30 minutes without requests (and none in progress, e.g. a long upload) and
+   without a running Ghidra Server the hub
+   checks the OS for an autostart registration of this installation. Registered: it keeps
+   running. Not registered: it exits.
+
+The decision is made at the moment of exit from the OS registration, not from a launch flag or a
+mode stored in the process. So `hub service install` while an on-demand hub works keeps that hub
+alive without a restart or handover, and `hub service uninstall` (or someone else removing the
+registration) lets a running hub exit after its next idle period. There is nothing to keep in
+sync.
+
+**Ghidra Server only while used.** The hub process itself is light (Node, tens of MB, no CPU when
+idle). Ghidra Server is not: an idle Ghidra Server 12.1.2 JVM measured 170–200 MB working set
+(default heap and `-Xmx256m` alike). The hub therefore starts it on the first request that needs
+Ghidra (`POST /ghidra/ensure` before a client connects) and stops it after 60 minutes with no
+connected Ghidra clients (`hub config set --ghidra-idle-minutes`), also in autostart mode. Starting it
+takes up to about a minute (it creates its self-signed certificate).
+
+In remote mode the CLI never starts anything; an unreachable hub is reported as unavailable.
+
+**Ghidra Server child.** The hub starts Ghidra Server as a child JVM and passes it a pipe. The JVM
+exits when the pipe closes, so a killed hub never leaves an orphaned Ghidra Server, on every OS,
+without process records. The hub restarts a child that exits unexpectedly.
+
+**Stop.** `hub stop` asks the local hub to shut down (`POST /shutdown`). The hub stops Ghidra
+Server and exits. `hub stop --force` kills the PID from `hub.lock` when the hub does not answer.
+Working copies and open contexts survive a stop; operations that need the hub fail until it is
+back. Clients do not stop a remote hub.
+
+**Autostart.** Optional, cross-platform, managed only by explicit commands:
+
+| Command | Effect |
+|---|---|
+| `hub service install [--at logon\|boot]` | Registers `insight-cli hub run` with the OS |
+| `hub service uninstall` | Removes the registration |
+| `hub service status` | Reads the registration from the OS |
+
+| OS | Registration | `logon` | `boot` |
+|---|---|---|---|
+| Windows | Task Scheduler task | at user logon, no admin | at startup, `S4U` logon, needs admin once |
+| Linux | systemd user unit | `systemctl --user enable` | plus `loginctl enable-linger` |
+| macOS | launchd LaunchAgent | at login | not supported; use `logon` |
+
+The OS registration is the only record. insight-cli does not store an "installed" flag, so a
+registration removed by someone else is simply "not installed" and is never recreated unless the
+user runs `install` again. On-demand start still works without it. The registration runs the
+installed CLI entry point, so a CLI upgrade takes effect on the next hub start.
+
+**Binding at boot.** A configured listen address may not exist yet at boot (e.g. Tailscale is
+still starting). The hub retries binding until the address appears and reports this in `/status`.
+
+**Upgrade.** Clients compare the hub version with their own. A local hub of an older version is
+restarted by a newer CLI when no Ghidra client is connected and no other request is in progress;
+until then a compatible API is used and `hub status` shows the pending restart. An older CLI never
+restarts a newer hub, so two installations do not restart it back and forth. An incompatible remote hub is refused with both versions
+in the message.
+
+**Configuration.** `hub config` shows and sets mode, remote address, listen address, port and data
+root. A change that needs a restart says so; it does not restart a running hub on its own.
+
+**Ghidra runtime of the hub.** The hub records the Ghidra runtime (Java, Ghidra home, identity)
+it runs Ghidra Server with in `hub.db` and uses it on every start, including a start by the OS
+registration or a version restart. A hub without one adopts the runtime of the first local client
+(`hub service install` and a detached start also pass the caller's runtime as the initial one). A
+client with another runtime is refused with `hub.runtime_mismatch` naming both; the hub never
+switches silently. `hub config set --runtime profile` on the hub machine switches it to the selected
+profile's runtime while no Ghidra client is connected. A recorded runtime whose Java is gone is
+dropped, so the next local client provides one. Creating a project needs Ghidra Server (its
+repository is created with the row). When neither the hub nor the local client has a runtime, or
+only a remote client offers one, creation fails with `hub.runtime_missing`, which says to run
+`insight-cli ghidra install` or to start Ghidra on the hub machine. Lookups never create a project, so
+they need no runtime.
+
+## Storage and garbage collection
+
+Hub data root:
+
+```
+<hub root>/
+  hub.lock
+  hub.db        projects, targets, binary references, ledger, the hub's Ghidra runtime
+  hub.log       log of a detached or OS-started hub
+  ghidra/       Ghidra Server repositories and users
+  blobs/        binaries by sha256
+```
+
+`hub storage move --to <dir>` moves the hub data root, e.g. to another disk: stop the hub, copy
+(nothing writes the source meanwhile), switch the setting, start, and then delete the source. The source
+`hub.lock` is held from the copy until the setting is switched, and the source is deleted only
+while its lock is free again: a hub that started there meanwhile keeps it.
+`--keep-source` keeps it. Machine-local storage (working copies, binary cache, runtime) keeps its
+own `storage move`.
+
+GC runs on both sides and only removes what nothing references:
+
+| Command | Removes |
+|---|---|
+| `hub gc` | Ghidra items of deleted targets; binaries that no target and no extension data (Work ledger attachments) references; tombstones older than their notice period |
+| `hub gc --versions <keep>` | Older Ghidra versions of each program beyond `<keep>` (explicit only) |
+| `gc` (machine) | Closed and released working copies; cached binaries that no open context of this profile uses and that were not used for a day (the cache is shared by the installation's profiles; files in use are skipped) |
+
+Checkouts left by a machine that no longer exists are listed by `hub checkouts` and released by
+`hub checkouts release` (explicit). GC never deletes unpublished work.
+
+## Modes
+
+| Mode | Hub | Listen | Used by |
+|---|---|---|---|
+| Local (default) | own | `127.0.0.1` | this machine |
+| Shared | own | configured address, e.g. Tailscale | this machine and others |
+| Remote | another machine's | — | this machine; no own hub |
+
+There is no separate local implementation of the registry or ledger. Offline work is a local hub.
+
+The listen address is a concrete address. Wildcards (`0.0.0.0`, `::`) are refused: Ghidra Server
+hands its listen address to clients as the address to dial. A hub on a non-loopback address also
+binds the loopback of the same family; clients on the hub machine, `hub status` and `hub stop` dial
+`127.0.0.1`, or `[::1]` for an IPv6 listen address. A remote IPv6 hub is written in brackets,
+e.g. `remote [fd7a:115c::5]:13100`.
+
+Installation settings: `hub` = `local` or `remote <host:port>`; for an own hub also data root,
+listen address and port. Profile setting: project name on the hub.
+
+## Machine-local state
+
+Sessions, contexts and working copies (checkouts), the
+Ghidra/JDK runtime, and a cache of downloaded binaries. Saved artifacts stay local until moved to
+the hub.
+
+## Identity
+
+- **Client user name** is `<os user>.<machine>`, e.g. `Xab3r.HOSTA`. Ghidra allows only
+  `[A-Za-z0-9][A-Za-z0-9._-]*`; other characters are replaced with `-`. Every Ghidra JVM that
+  insight-cli starts gets `-Duser.name=<client user name>`, so the local project owner and the
+  server user are the same name.
+- **Ghidra Server runs without `-a`** ("No authentication"). Stock Ghidra rejects unknown users in
+  this mode and `-autoProvision` applies only to authenticated modes. The hub wrapper therefore
+  installs its own authentication module right after start: it accepts the client name, adds it
+  to the user list if absent and grants it write access to every repository. This touches Ghidra
+  internals (`GhidraServer.server`, `mgr`, `authModule`, `RepositoryManager.repositoryMap`), so a
+  native test pins it to the runtime version. Verified on Ghidra 12.1.2: first login provisions,
+  later logins and restarts keep users, invalid names are rejected.
+- No keystore: Ghidra generates a temporary self-signed certificate on each start.
+- **Repository identity is separate from its address.** Records keep a project id; the current hub
+  address is applied when a checkout is opened (`ProjectData.updateRepositoryInfo`).
+
+## Flows
+
+**Open a new executable.** The CLI hashes the file and asks the hub for that `sha256` in the
+project. If absent, it uploads the binary, the hub registers the target
+atomically and returns its id; the machine imports, optionally analyses, and publishes version 1.
+If present, there is no upload and no import: the machine takes a checkout. When two machines open
+the same new file at once, the second receives the registered target.
+
+**Work on another machine.** `ghidra targets list` shows the project's targets;
+`ghidra open --target <id>` opens one. Ghidra work needs only the checkout. Tools that need the
+file itself (debugger, ILSpy) download it into the local cache once.
+
+**Publish and refresh.** Unchanged: one context and checkout per agent, `merge` checks in,
+refresh updates, Ghidra's multi-user merge resolves conflicts. Machines differ only by user name.
+A running worker saves its program and runs the check-in or Update on it, as Ghidra's GUI does: Ghidra moves
+the open program onto the new version, so the context keeps serving without a reopen. When the worker
+cannot (another repository address, a check-in whose reply was lost, an open transaction), it is
+stopped and the step runs on the closed working copy.
+
+**Ghidra processes on a client.** Two kinds, and none started per command: one worker per open
+context (its program stays open), and one native host per profile in the CLI owner
+(`InsightNativeHost`). The host runs every operation that needs no open program — checkout,
+status, closed-copy check-in/Update, import, export, release — and the file-level helpers (formats,
+function databases, version tracking), each request on its own thread. It starts on the first such
+request and stops after 10 minutes without one, when the owner exits, or before a runtime or profile
+change; on stop, running operations finish first. A request over its time limit stops the host
+(a Java thread cannot be stopped safely), so the next request starts a new one.
+
+**Cleanup.** Working copies: `merge --close`, idle cool-down, `gc`, as today. Binary cache: an
+entry may be removed when no context uses its target; it can be downloaded again. The hub deletes
+nothing by itself: removing a target, a project or history is an explicit command; a binary is
+removed with the last target that references it. Checkouts left by a machine that disappeared are
+listed and released by an explicit command.
+
+## Protocol
+
+- HTTP + JSON for projects, targets, binaries and ledger; Ghidra Server protocol for repository data.
+- Changing requests are idempotent by their content (see Determinism): registering a known
+  `sha256` returns the existing target, uploading a present binary is a no-op.
+- On connect the client checks the hub API version and the Ghidra runtime identity, which is the Ghidra
+  version (`ghidra-12.1.2`) read from `application.properties`; a mismatch is a clear refusal, never a
+  silent database upgrade. Installations are never hashed: the same version matches on every machine and
+  operating system, and no file of an installation, cache, bundle or copy is re-hashed to detect tampering
+  or corruption. A sha256 is computed only where it names content (a new binary, a cache key).
+- The CLI owner connects once and keeps the connection and the hub project it looked up; it connects again
+  (which starts a local hub that idled out) only after a request found the hub unavailable, and looks the
+  project up again when the hub no longer knows it. A changing Ghidra step still asks for Ghidra Server
+  (`POST /ghidra/ensure`) each time, because Ghidra Server stops when idle. Nothing is read back after
+  Ghidra or the hub reports an outcome.
+- **Hub unavailable:** open contexts keep working locally (reads, analysis, edits in the working
+  copy). A context whose worker stopped (idle, owner restart) starts it again from the working copy
+  alone: a worker needs neither the hub nor Ghidra Server, and its copy keeps the address it is bound to until the
+  next open, merge or refresh re-binds it. `merge`/refresh, new targets, binary download and `work` fail with an explicit
+  "hub unavailable" error. Nothing is queued silently.
+
+## Moving between hubs
+
+A project can move from one hub to another, e.g. from a local hub to a shared hub on another
+machine:
+
+1. The project is frozen on the source hub: no new checkouts, check-ins or ledger writes (ledger
+   reads keep working).
+2. Export bundles the repository directory, target registry, referenced binaries (targets and
+   ledger attachments) and ledger. Import on the destination hands the repository to Ghidra Server before
+   activation. Project id, target ids and ledger fencing counters are preserved.
+3. The destination activates the project. The source hub accepts the tombstone only after the
+   destination lists the project id, and keeps a tombstone "moved to <address>" so a
+   machine still pointing at the old hub gets an explicit error naming the new address.
+4. Machines switch their `hub` setting; checkouts re-bind to the new address on next open.
+   Unpublished edits stay in the working copies.
+5. Source data is deleted only by a separate explicit command (`hub purge`: repository, targets
+   and ledger data; `hub gc` then removes the binaries nothing references any more).
+
+Import refuses a project id that already exists on the destination. Binaries are deduplicated by
+hash. Both hubs must run the same Ghidra version.
+
+The migration of current per-profile servers uses the same import path: a legacy profile is an
+export source (its repository, its `materials` inputs, its targets with their existing ids, its
+ledger). Profile owners are rewritten from `publisher`/the OS user to the client user name.
+`ec2-native` migrates last.
+
+## Removed
+
+Reader/publisher passwords and roles, keystore and its password, identity token, context worker
+tokens, external authenticated server mode (`auth login --role`), `ghidra server admin`,
+`server connect|disconnect`, and the #160 credential recovery.
+
+## Determinism: no journals, receipts or unknown states
+
+The system has one source of truth per kind of state: Ghidra Server and the working copy for
+programs (versions, checkouts, modified flag), `hub.db` for the registry, the OS for processes
+and autostart. Every command reads that truth and acts on it. Nothing else is persisted about
+an operation in progress.
+
+- No intent journals, completion receipts, process receipts, request ledgers or tickets.
+- No `blocked`/`unknown` outcomes. A command either does its work or fails with a concrete
+  reason (hub unavailable, merge conflict, invalid input).
+- Changing operations are idempotent by construction, not by stored request ids. Example: merge
+  publishes the working copy's changes; if a previous merge already checked them in, the checkout
+  is unmodified and merge returns the current version. If the reply of that check-in was lost after
+  the server committed it, the copy still has its old base and its changes; each check-in comment
+  names its checkout and local version, so the repeat finds that version in the repository history,
+  takes a fresh checkout instead of publishing again and returns that version.
+- An interrupted operation leaves either the old or the new Ghidra state (check-in, checkout and
+  version creation are atomic on the server). The next command observes which one.
+- Ghidra recovery data after a crash is applied automatically on open.
+- `hub.db` writes are single SQLite transactions.
+
+Existing coordinator journals and receipts are removed in a follow-up issue; new hub code adds
+none.
+
+## Agent documentation
+
+The current skill references (about 21,500 words, mostly internal receipts and edge cases) are
+deleted. New agent documentation is written after the hub and the coordinator simplification,
+in a separate issue. Until then the skills keep only a short entry pointing to generated help.
+
+## Out of scope
+
+Authentication, authorization and encryption beyond Ghidra's own TLS. A native Windows service
+(Task Scheduler covers autostart without a service wrapper). Sharing sessions or contexts between
+machines.

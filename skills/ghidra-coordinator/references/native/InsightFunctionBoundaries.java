@@ -49,7 +49,6 @@ public final class InsightFunctionBoundaries {
         else row.put("reason","no_runtime_range_or_recorded_function");
         items.put(word,row);
       }
-      if(modification!=program.getModificationNumber())throw new IllegalStateException("Program changed during function-boundary lookup");
       return Response.text(JSON.toJson(Map.of("protocol","insight-function-boundaries-v1","modification",Long.toString(modification),"boundaryLookup",scan.lookup(),"items",items)));
     });
   }

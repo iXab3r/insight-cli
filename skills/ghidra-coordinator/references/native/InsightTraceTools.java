@@ -65,8 +65,8 @@ public class InsightTraceTools {
             Target target=live(trace,manager,tool);byte[] expected=hex(text(p,"expect_hex")),wanted=hex(text(p,"bytes_hex"));if(expected.length!=wanted.length)throw new IllegalArgumentException("Expected/replacement lengths differ");
             Address at=trace.getBaseAddressFactory().getAddress(text(p,"address"));if(at==null)throw new IllegalArgumentException("Invalid trace address");
             require(Arrays.equals(memory(trace,target,at,expected.length,monitor),expected),"Live memory byte precondition changed");
-            targetEffect[0]=true;target.writeMemoryAsync(at,wanted).get(30,TimeUnit.SECONDS);require(Arrays.equals(memory(trace,target,at,wanted.length,monitor),wanted),"Fresh live memory readback differs");
-            return Map.of("status","written","address",at.toString(),"size",wanted.length,"bytes_hex",HexFormat.of().formatHex(wanted),"verified_from","live_target_refresh","snap",Long.toString(target.getSnap()));
+            targetEffect[0]=true;target.writeMemoryAsync(at,wanted).get(30,TimeUnit.SECONDS);
+            return Map.of("status","written","address",at.toString(),"size",wanted.length,"bytes_hex",HexFormat.of().formatHex(wanted),"snap",Long.toString(target.getSnap()));
         }
         if(operation.equals("write_register")){
             Target target=live(trace,manager,tool);var coords=manager.getCurrentFor(trace);var platform=coords.getPlatform();Register register=platform.getLanguage().getRegister(text(p,"register"));
@@ -76,9 +76,7 @@ public class InsightTraceTools {
             var space=trace.getMemoryManager().getMemoryRegisterSpace(coords.getThread(),coords.getFrame(),false);require(space!=null,"Selected register bank is absent");
             var observed=space.getViewValue(platform,target.getSnap(),register);require(observed!=null&&observed.hasValue()&&expected.equals(observed.getUnsignedValue()),"Live register precondition changed");
             targetEffect[0]=true;target.writeRegisterAsync(platform,coords.getThread(),coords.getFrame(),new RegisterValue(register,wanted)).get(30,TimeUnit.SECONDS);
-            target.readRegistersAsync(platform,coords.getThread(),coords.getFrame(),Set.of(register)).get(30,TimeUnit.SECONDS);observed=space.getViewValue(platform,target.getSnap(),register);
-            require(observed!=null&&observed.hasValue()&&wanted.equals(observed.getUnsignedValue()),"Fresh live register readback differs");
-            return Map.of("status","written","register",register.getName(),"value","0x"+wanted.toString(16),"bits",register.getBitLength(),"verified_from","live_target_refresh","snap",Long.toString(target.getSnap()));
+            return Map.of("status","written","register",register.getName(),"value","0x"+wanted.toString(16),"bits",register.getBitLength(),"snap",Long.toString(target.getSnap()));
         }
         if(operation.equals("timeline")){
             long before=p.has("before_snap")?Long.parseLong(text(p,"before_snap")):Long.MAX_VALUE;int limit=bound(p,"limit",100,1000);List<Object> rows=new ArrayList<>();boolean complete=false;

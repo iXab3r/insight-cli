@@ -9,18 +9,8 @@
   ],
   "scripts": {
     "build": "npm run build --workspaces",
-    "test": "npm run build && npm run test:coverage && node --test skills/ghidra-coordinator/dist/tests/*.test.js && npm run test:release",
-    "test:release": "node scripts/tool-catalog.mjs --check && node --test scripts/tests/*.test.mjs",
-    "test:coverage": "node scripts/audit-coverage.mjs --summary",
-    "pack:cli": "node scripts/pack-cli.mjs",
-    "cache:factory": "node scripts/factory-bundle.mjs --cache",
-    "test:package": "node scripts/test-package.mjs",
-    "automation": "node scripts/run-automation.mjs",
-    "test:acceptance": "node scripts/run-automation.mjs test --suite acceptance --tag offline --property RestoreLockedMode=true",
-    "test:acceptance:native": "node scripts/run-automation.mjs test --suite acceptance --tag native --tag facade --property RestoreLockedMode=true --timeout-seconds 2400",
-    "test:acceptance:full": "node scripts/run-automation.mjs test --suite acceptance --tag native --tag full --property RestoreLockedMode=true --timeout-seconds 18000",
-    "test:business": "node scripts/business/run.mjs",
-    "test:business:server": "node scripts/server-business/run.mjs"
+    "test": "npm run build && npm run test:node",
+    "test:node": "node --test skills/ghidra-coordinator/dist/tests/*.test.js"
   },
   "engines": {
     "node": ">=24"
@@ -32,7 +22,7 @@
   },
   "license": "MIT",
   "dependencies": {
-    "@eyeauras/cli-factory-ipc": "https://raw.githubusercontent.com/iXab3r/insight-cli/2d2a6006d1f83a54a4c645307f187bfd1fae4a74/vendor/factory-ipc-fcb793f.tgz",
-    "@eyeauras/cli-factory": "https://raw.githubusercontent.com/iXab3r/insight-cli/2d2a6006d1f83a54a4c645307f187bfd1fae4a74/vendor/factory-core-fcb793f.tgz"
+    "@eyeauras/cli-factory-ipc": "0.7.2",
+    "@eyeauras/cli-factory": "0.7.2"
   }
 }

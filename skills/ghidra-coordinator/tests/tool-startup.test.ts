@@ -54,8 +54,8 @@ async function exercise(mode:string,root:string){
   return {mode,pid:process.pid,failure:failure!.code,record,next};
  }
  if(mode==='callback-write-fault'||mode==='empty-callback-write-fault'){
-  // Receipts are renamed inside the physical directory; compare with it, not with a symlinked temporary spelling.
-  const receipts=join(await realpath(root),'runtime/processes');
+  // Receipts are renamed at their logical path inside the profile directory.
+  const receipts=join(root,'runtime/processes');
   const originalRename=fs.rename;let injected=false,held:ChildProcess|undefined,closed:Promise<void>|undefined;
   const adapter=mode==='callback-write-fault'?Object.assign(new Error('Disposable adapter rejected startup'),{code:'EADAPTER'}):undefined;
   fs.rename=async(from,to)=>{

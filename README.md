@@ -4,7 +4,8 @@ A CLI/API for reverse-engineering agents. Spend more time understanding a progra
 less time managing Ghidra processes or writing scripts around missing analysis metadata.
 
 - Search raw strings and code references, and inspect functions in sparse Ghidra databases.
-- Give each agent an isolated research context, with saved work and explicit merge/refresh.
+- Give each agent its own working copy, with explicit merge/refresh through a shared hub, on one
+  machine or several ([hub](docs/HUB.md)).
 - Coordinate several agents reconstructing one program with the `work` ledger.
 - Use structured JSON results and a persistent client for sequences of research calls.
 
@@ -21,15 +22,15 @@ insight-cli ghidra install
 ```
 
 The last command downloads and verifies compatible Ghidra and JDK runtimes. No source
-checkout or separate Java installation is needed. See [runtime setup](skills/ghidra-coordinator/references/managed-runtime.md)
-for existing installations and offline setup.
+checkout or separate Java installation is needed. `insight-cli ghidra install --help` covers
+existing installations and offline setup.
 
-For an AI agent, [connect the packaged skills](skills/ghidra-coordinator/references/agent-setup.md).
-For repeated API calls, use the [persistent client](skills/ghidra-coordinator/references/persistent.md).
+Agent skills ship with the package (`insight-cli skill`); generated `--help` is the syntax
+authority while the agent documentation is rewritten (#165).
 
 ## Quick example
 
-Open a binary in a new private research context:
+Open a binary in a new session (the hub starts on demand):
 
 ```sh
 insight-cli ghidra open ./client.exe --session new --json
@@ -40,13 +41,14 @@ Reuse the returned session and target IDs in place of `SESSION` and `TARGET`:
 ```sh
 insight-cli ghidra strings anchors --session SESSION --target TARGET \
   --text config --encodings ascii,utf16le --json
-insight-cli sessions status SESSION --target TARGET --json
+insight-cli ghidra status --session SESSION --target TARGET --json
+insight-cli ghidra merge --session SESSION --target TARGET --json
 ```
 
 The search reads raw literal bytes, so it does not require defined Ghidra strings.
 Results include scan coverage and a continuation cursor when incomplete. New imports
 skip full automatic analysis by default; add `--analysis` to the first `open` to opt in.
-Continue with the [research guide](skills/ghidra-coordinator/references/research.md).
+Another machine continues with `ghidra targets list` and `ghidra open --target TARGET --session new`.
 
 ## Other tools
 
@@ -68,8 +70,7 @@ insight-cli -p RE work import --project client --file functions.json --request-i
 insight-cli -p RE work next --project client --worker agent-a --request-id agent-a-next-1 --json
 ```
 
-The [work tracking reference](skills/ghidra-coordinator/references/work-tracking.md) has the complete
-workflow and input formats; [Work ledger](docs/WORK.md) explains the model.
+`insight-cli work --help` has the commands.
 
 ## Development
 
@@ -82,23 +83,15 @@ npm test        # build + offline tests (no Ghidra, no network)
 node skills/ghidra-coordinator/dist/src/bin.js --help
 ```
 
-[Contributing](CONTRIBUTING.md) covers running from source, test rules, packaging and the
-native acceptance suites.
+[Contributing](CONTRIBUTING.md) covers running from source, test rules and packaging.
 
 | Path | Contents |
 | --- | --- |
 | `skills/ghidra-coordinator/` | The CLI package `@eyeauras/insight-cli` (npm workspace) |
 | `…/src/` | TypeScript sources; `work/` and `tool-runtime/` are the Work ledger and shared tool runtime |
 | `…/tests/` | Offline `node:test` suites, compiled to `dist/tests` |
-| `…/SKILL.md`, `…/references/`, `…/skills/` | Agent skill entrypoint, references and per-tool skills shipped in the package |
+| `…/SKILL.md`, `…/skills/` | Agent skill entrypoint and short per-tool skills shipped in the package |
 | `…/runtime/` | Tool catalog (`toolbox.json`), pinned distributions and native helper binaries |
-| `scripts/` | Build, packaging, release, coverage audit and native acceptance runners |
-| `tests/acceptance/` | Gherkin acceptance (Reqnroll/.NET) for native, business and toolbox gates |
-| `vendor/` | Prepared Factory dependency tarballs with provenance |
-| `docs/` | Design and maintainer documentation |
-| `build/teamcity.sh` | CI entrypoint for verification and npm release |
-
-Documentation: [design](docs/DESIGN.md), [CLI scenarios](docs/CLI-SCENARIOS.md),
-[Work ledger](docs/WORK.md), [tool runtime](docs/TOOL-RUNTIME.md),
-[adding tools](docs/ADDING-TOOLS.md), [Gherkin acceptance](docs/ACCEPTANCE-AUTOMATION.md),
-[release CI](docs/RELEASE-CI.md).
+| `vendor/` | Note on Factory provenance; Factory Core and IPC now come from npm |
+| `docs/` | [Hub design](docs/HUB.md) |
+| `build.csproj`, `build/` | Cake Frosting build: `Compile`, `PrepareRelease`, `Publish`; see [Contributing](CONTRIBUTING.md) |

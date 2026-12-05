@@ -1,58 +1,48 @@
+// GUI of a working copy (#161 wave 2): the context's worker runs in GUI mode and the GhidraMCP plugin serves the
+// tool. A UI command switches a headless context to GUI first (the worker saves and restarts on the same copy).
 import {command,Permission,type CommandContext,type CommandDefinition} from '@eyeauras/cli-factory';
-import {Workspace,type Scope} from './workspace.js';
-import {Research,scope,address,number,type ResearchBackend} from './research.js';
-import {id,text,object,fail} from './model.js';
+import type {Coordinator,Scope} from './core/coordinator.js';
 import {selectedOptions} from './arguments.js';
+import {address,helperScript,markedLine,number,scope} from './research.js';
+import {fail,object,text} from './model.js';
+import {uiResult} from './ui-results.js';
+
+const paths={cursor:'/get_ui_cursor',tools:'/tool/running_tools',goto:'/tool/goto_address',prompt_policy:'/prompt_policy'} as const;
+type Operation=keyof typeof paths|'plugins_list'|'plugins_set';
+
 export class UserInterface {
-  constructor(private readonly workspace:Workspace,private readonly research:Research,private readonly backend:()=>Promise<ResearchBackend>){}
-  async read(selected:Scope,operation:'cursor'|'tools'|'plugins_list',facet='all'){
-    return this.research.ordered(selected,async()=>{const backend=await this.backend();await backend.open(selected);
-      if(operation==='tools'||operation==='plugins_list')await backend.mode(selected,'gui');if(!backend.ui)fail('configuration','Selected backend lacks the UI adapter.');
-      const value=await backend.ui(selected,operation,{});
-      return {...selected,value:operation==='cursor'&&facet!=='all'?{[facet]:value[facet],...(value[facet]===null?{reason:value[facet+'_unavailable']}:{})}:value};
+  constructor(private readonly core:Coordinator){}
+  async call(s:Scope,operation:Operation,p:Record<string,unknown>={}):Promise<Record<string,unknown>>{
+    await this.core.setMode(s,'gui');
+    return this.core.withWorker(s,async worker=>{
+      if(operation==='plugins_list'||operation==='plugins_set')
+        return markedLine(await helperScript(worker,'InsightPlugins',Buffer.from(JSON.stringify({...p,operation:operation==='plugins_list'?'list':'set'})).toString('base64')),'INSIGHT_PLUGINS:');
+      const value=await worker.request(operation==='cursor'||operation==='tools'?'GET':'POST',paths[operation],operation==='cursor'?{type:'all'}:p);
+      return object(uiResult(operation,value,s,s.target));
     });
   }
-  async change(selected:Scope,operation:'goto'|'prompt_policy'|'plugins_set',p:Record<string,unknown>,callerId?:string){
-    const reserved=this.workspace.reserveRequest(selected,'ghidra.ui.'+operation,p,callerId);
-    return this.research.ordered(selected,async()=>{
-      const request=this.workspace.request(reserved.request.id);
-      if(reserved.replay&&request.state!=='accepted'){if(request.state==='applied')return request.result;fail('unknown','UI effect is retained and is not repeated.',request.result);}
-      const backend=await this.backend();await backend.open(selected);await backend.mode(selected,'gui');
-      if(!backend.ui)fail('configuration','Selected backend lacks the UI adapter.');const context=this.workspace.context(selected);
-      this.workspace.startRequest(request.id,{kind:'ui',operation,generation:context.generation});
-      try{
-        const value=await backend.ui(selected,operation,p);
-        if(operation==='goto'){
-          const cursor=await backend.ui(selected,'cursor',{}),location=object(cursor.address);
-          if(location.session!==selected.session||location.target!==selected.target||address(location.address)!==address(p.address))fail('partial','Cursor did not reach the requested context and address.');
-        }
-        const plugin=operation==='plugins_set',snapshot=plugin?await backend.saved(selected):undefined;
-        const complexChanges=plugin?[...context.complexChanges,request.id]:context.complexChanges;
-        const result={...selected,state:'applied',value,...(plugin?{sharedState:'pending',pendingChanges:context.scalars.length+complexChanges.length}:{})};
-        this.workspace.completeSavedRequest(selected,request.id,context.generation,plugin?{workingSnapshot:snapshot,complexChanges}:{},result);return result;
-      }catch(error){this.workspace.recordRequest(request.id,'unknown',{...selected,state:'unknown',operation});throw error;}
-    });
-  }
-}
-export function uiCommands(service:(c:CommandContext)=>UserInterface):CommandDefinition[]{
-  const request={flags:'--request-id <id>',description:'Retrieve the recorded UI result without repeating it'};
-  return [command('ui','Inspect and control the selected context interface',[
-    command('cursor','Read the focused address, function, selection and program',({options:o},c)=>{
-      const type=text(o.type);if(!['all','address','function','selection','program'].includes(type))fail('invalid','Cursor type must be all, address, function, selection or program.');
-      return service(c).read(scope(o),'cursor',type);
-    },{permission:Permission.ReadOnly,options:[...selectedOptions,{flags:'--type <facet>',description:'Cursor facet or all',defaultValue:'all'}]}),
-    command('tools','Read tools in the owned GUI context',({options:o},c)=>service(c).read(scope(o),'tools'),{permission:Permission.ReadOnly,options:selectedOptions}),
-    command('goto','Navigate the owned browser and verify the cursor',({options:o},c)=>service(c).change(scope(o),'goto',{address:address(o.address)},o.requestId===undefined?undefined:id(o.requestId,'--request-id')),
-      {permission:Permission.Update,options:[...selectedOptions,{flags:'--address <address>',description:'Explicit address',required:true},request]}),
-    command('prompt-policy','Temporarily control the owned GUI prompt policy',({options:o},c)=>{
-      const action=text(o.action);if(!['status','enable','disable'].includes(action))fail('invalid','Prompt policy action must be status, enable or disable.');
-      return service(c).change(scope(o),'prompt_policy',{action,reason:text(o.reason,512),seconds:number(o.seconds,300,1)},o.requestId===undefined?undefined:id(o.requestId,'--request-id'));
-    },{permission:Permission.Update,options:[...selectedOptions,{flags:'--action <action>',description:'status, enable or disable',defaultValue:'status'},
-      {flags:'--reason <text>',description:'Recorded policy reason',defaultValue:'automation'},{flags:'--seconds <count>',description:'Requested duration (1–300 seconds)',defaultValue:120},request]}),
-  ])];
 }
 
-export function pluginCommands(service:(c:CommandContext)=>UserInterface):CommandDefinition[]{return [command('plugins','Configure plugins from enabled managed modules in an owned GUI',[
-  command('list','Read enabled managed plugins in this GUI tool',({options:o},c)=>service(c).read(scope(o),'plugins_list'),{permission:Permission.ReadOnly,options:selectedOptions}),
-  command('set','Enable or disable one installed managed plugin with immediate readback',({options:o},c)=>{if(o.enabled!=='true'&&o.enabled!=='false')fail('invalid','enabled must be true or false.');return service(c).change(scope(o),'plugins_set',{plugin:text(o.plugin,512),enabled:o.enabled==='true'},o.requestId===undefined?undefined:id(o.requestId,'--request-id'));},{permission:'Destructive',options:[...selectedOptions,{flags:'--plugin <class>',description:'Managed plugin ID from extensions capabilities',required:true},{flags:'--enabled <boolean>',description:'true or false',required:true},{flags:'--request-id <id>',description:'Retrieve the original plugin outcome without replay'}]})
-])];}
+export function uiCommands(service:(c:CommandContext)=>UserInterface):CommandDefinition[]{
+  return [command('ui','Inspect and control the context GUI (switches the context to GUI mode)',[
+    command('cursor','Read the focused address, function, selection and program',async({options:o},c)=>{
+      const type=text(o.type);if(!['all','address','function','selection','program'].includes(type))fail('invalid','Cursor type must be all, address, function, selection or program.');
+      const s=scope(o),value=await service(c).call(s,'cursor');
+      return {...s,value:type==='all'?value:{[type]:value[type],...(value[type]===null?{reason:value[type+'_unavailable']}:{})}};
+    },{permission:Permission.ReadOnly,options:[...selectedOptions,{flags:'--type <facet>',description:'Cursor facet or all',defaultValue:'all'}]}),
+    command('tools','Read the tools of the context GUI',async({options:o},c)=>({...scope(o),value:await service(c).call(scope(o),'tools')}),{permission:Permission.ReadOnly,options:selectedOptions}),
+    command('goto','Navigate the GUI to an address',async({options:o},c)=>({...scope(o),state:'applied',value:await service(c).call(scope(o),'goto',{address:address(o.address)})}),
+      {permission:Permission.Update,options:[...selectedOptions,{flags:'--address <address>',description:'Explicit address',required:true}]}),
+    command('prompt-policy','Read or temporarily control the GUI prompt policy',async({options:o},c)=>{
+      const action=text(o.action);if(!['status','enable','disable'].includes(action))fail('invalid','Prompt policy action must be status, enable or disable.');
+      return {...scope(o),value:await service(c).call(scope(o),'prompt_policy',{action,reason:text(o.reason,512),seconds:number(o.seconds,300,1)})};
+    },{permission:Permission.Update,options:[...selectedOptions,{flags:'--action <action>',description:'status, enable or disable',defaultValue:'status'},
+      {flags:'--reason <text>',description:'Policy reason',defaultValue:'automation'},{flags:'--seconds <count>',description:'Duration (1–300 seconds)',defaultValue:120}]}),
+  ]),command('plugins','Plugins of managed extension modules in the context GUI',[
+    command('list','Read enabled managed plugins in the GUI tool',async({options:o},c)=>({...scope(o),value:await service(c).call(scope(o),'plugins_list')}),{permission:Permission.ReadOnly,options:selectedOptions}),
+    command('set','Enable or disable one managed plugin',async({options:o},c)=>{
+      if(o.enabled!=='true'&&o.enabled!=='false')fail('invalid','enabled must be true or false.');
+      return {...scope(o),state:'applied',value:await service(c).call(scope(o),'plugins_set',{plugin:text(o.plugin,512),enabled:o.enabled==='true'})};
+    },{permission:'Destructive',options:[...selectedOptions,{flags:'--plugin <class>',description:'Managed plugin ID from extensions capabilities',required:true},{flags:'--enabled <boolean>',description:'true or false',required:true}]}),
+  ])];
+}

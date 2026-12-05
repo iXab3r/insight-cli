@@ -33,35 +33,14 @@ export function entryRequest(parameters:Record<string,unknown>,options:EntryOpti
   if(parameters.function&&parameters.functions)fail('invalid','Supply --function or --functions, not both, for address resolution.');
   return {addresses:[...new Set(functionSelectors(parameters).map(entryAddress))],maximum};
 }
-const misses=new Set(['address_out_of_range','address_not_in_initialized_executable_block','no_preceding_entry','entry_outside_block','entry_distance_exceeded']);
-/** The authenticated native lookup supplies DB facts, never inferred semantic membership. */
-export function locatedEntries(raw:unknown,request:LegacyEntryRequest,modification:string):Map<string,LocatedEntry>{
-  const result=object(raw),items=object(result.items);
-  if(result.protocol!=='insight-function-entries-v1'||typeof result.modification!=='string')fail('partial','Function-entry lookup returned malformed protocol facts.');
-  if(result.modification!==modification)fail('binding','Native view changed during function-entry lookup.',{reason:'changed_view'});
-  if(Object.keys(items).length!==request.addresses.length||
-    request.addresses.some(at=>!Object.hasOwn(items,at)))fail('binding','Function-entry lookup returned another view or selector set.',{reason:'selector_mismatch'});
-  const out=new Map<string,LocatedEntry>();
+/** Ghidra's function-entry lookup (DB facts, never inferred semantic membership) by requested address. */
+export function locatedEntries(raw:unknown,request:LegacyEntryRequest):Map<string,LocatedEntry>{
+  const items=object(object(raw).items),out=new Map<string,LocatedEntry>();
   for(const at of request.addresses){
     const row=object(items[at]);
-    if(row.status==='not_found'){
-      if(typeof row.reason!=='string'||!misses.has(row.reason))fail('partial','Function-entry lookup returned an invalid policy miss.');
-      out.set(at,{reason:row.reason});continue;
-    }
-    if(row.status!=='resolved'||typeof row.entryPoint!=='string'||! /^[a-f0-9]{1,16}$/.test(row.entryPoint)||
-      entryAddress(row.entryPoint)!==row.entryPoint||typeof row.recordedBodyContainsAddress!=='boolean')fail('partial','Function-entry lookup returned malformed entry facts.');
-    const entry=row.entryPoint,contains=row.recordedBodyContainsAddress,kind=row.kind;
-    // Address strings are hexadecimal even when they contain digits only.
-    const actualDistance=BigInt('0x'+at)-BigInt('0x'+entry);
-    if(kind==='exact-entry'){
-      if(entry!==at||!contains||row.distanceBytes!==0)fail('partial','Function-entry lookup returned inconsistent exact-entry facts.');
-    }else if(kind==='recorded-containing'){
-      if(entry===at||!contains||row.distanceBytes!==undefined)fail('partial','Function-entry lookup returned inconsistent recorded containment.');
-    }else if(kind==='preceding-entry-candidate'){
-      if(contains||actualDistance<1n||actualDistance>BigInt(request.maximum)||row.distanceBytes!==Number(actualDistance))
-        fail('partial','Function-entry lookup returned an out-of-policy candidate.');
-    }else fail('partial','Function-entry lookup returned an unknown resolution kind.');
-    out.set(at,{entry,resolution:{requestedAddress:at,kind,recordedBodyContainsAddress:contains,...(kind==='recorded-containing'?{}:{distanceBytes:row.distanceBytes as number})}});
+    if(row.status==='not_found'){out.set(at,{reason:String(row.reason)});continue;}
+    const kind=String(row.kind);
+    out.set(at,{entry:String(row.entryPoint),resolution:{requestedAddress:at,kind,recordedBodyContainsAddress:row.recordedBodyContainsAddress===true,...(kind==='recorded-containing'?{}:{distanceBytes:row.distanceBytes as number})}});
   }
   return out;
 }

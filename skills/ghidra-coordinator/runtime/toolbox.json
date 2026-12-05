@@ -5,230 +5,151 @@
       "name": "insight-cli",
       "title": "insight-cli",
       "path": "SKILL.md",
-      "resources": {
-        "references/agent-execution.md": "references/agent-execution.md",
-        "references/storage.md": "references/storage.md",
-        "references/recovery.md": "references/recovery.md",
-        "references/persistent.md": "references/persistent.md",
-        "references/persistent-client.mjs": "dist/src/persistent-client.js"
-      }
+      "resources": {}
     },
     {
       "name": "insight-re",
       "title": "Insight RE",
       "path": "skills/insight-re/SKILL.md",
-      "resources": {
-        "references/work-tracking.md": "references/work-tracking.md",
-        "references/recovery.md": "references/recovery.md",
-        "references/artifacts.md": "references/artifacts.md",
-        "references/agent-execution.md": "references/agent-execution.md",
-        "references/storage.md": "references/storage.md",
-        "references/persistent.md": "references/persistent.md",
-        "references/persistent-client.mjs": "dist/src/persistent-client.js"
-      }
+      "resources": {}
     },
     {
       "name": "insight-ghidra",
       "title": "Insight Ghidra",
       "path": "skills/insight-ghidra/SKILL.md",
-      "resources": {
-        "references/setup.md": "references/setup.md",
-        "references/research.md": "references/research.md",
-        "references/sparse-navigation.md": "references/sparse-navigation.md",
-        "references/query-semantics.md": "references/query-semantics.md",
-        "references/native-workflows.md": "references/native-workflows.md",
-        "references/recovery.md": "references/recovery.md",
-        "references/managed-runtime.md": "references/managed-runtime.md",
-        "references/administration.md": "references/administration.md",
-        "references/debugger.md": "references/debugger.md",
-        "references/archive.md": "references/archive.md",
-        "references/extensions-and-sync.md": "references/extensions-and-sync.md",
-        "references/artifacts.md": "references/artifacts.md",
-        "references/agent-execution.md": "references/agent-execution.md",
-        "references/storage.md": "references/storage.md",
-        "references/persistent.md": "references/persistent.md",
-        "references/persistent-client.mjs": "dist/src/persistent-client.js"
-      }
+      "resources": {}
     },
     {
       "name": "insight-ilspy",
       "title": "Insight ILSpy",
       "path": "skills/insight-ilspy/SKILL.md",
-      "resources": {
-        "references/ilspy.md": "references/ilspy.md",
-        "references/agent-execution.md": "references/agent-execution.md"
-      }
+      "resources": {}
     },
     {
       "name": "insight-artifacts",
       "title": "Insight Artifacts",
       "path": "skills/insight-artifacts/SKILL.md",
-      "resources": {
-        "references/artifacts.md": "references/artifacts.md",
-        "references/agent-execution.md": "references/agent-execution.md",
-        "references/storage.md": "references/storage.md",
-        "references/recovery.md": "references/recovery.md"
-      }
+      "resources": {}
     },
     {
       "name": "insight-sevenzip",
       "title": "Insight 7-Zip",
       "path": "skills/insight-sevenzip/SKILL.md",
-      "resources": {
-        "references/agent-execution.md": "references/agent-execution.md"
-      }
+      "resources": {}
     },
     {
       "name": "insight-llvm",
       "title": "Insight LLVM",
       "path": "skills/insight-llvm/SKILL.md",
-      "resources": {
-        "references/agent-execution.md": "references/agent-execution.md"
-      }
+      "resources": {}
     },
     {
       "name": "insight-dotnet-dump",
       "title": "Insight .NET Dump",
       "path": "skills/insight-dotnet-dump/SKILL.md",
-      "resources": {
-        "references/agent-execution.md": "references/agent-execution.md"
-      }
+      "resources": {}
     },
     {
       "name": "insight-dotnet-stack",
       "title": "Insight .NET Stack",
       "path": "skills/insight-dotnet-stack/SKILL.md",
-      "resources": {
-        "references/agent-execution.md": "references/agent-execution.md"
-      }
+      "resources": {}
     },
     {
       "name": "insight-dotnet-trace",
       "title": "Insight .NET Trace",
       "path": "skills/insight-dotnet-trace/SKILL.md",
-      "resources": {
-        "references/agent-execution.md": "references/agent-execution.md"
-      }
+      "resources": {}
     },
     {
       "name": "insight-die",
       "title": "Insight Detect It Easy",
       "path": "skills/insight-die/SKILL.md",
-      "resources": {
-        "references/agent-execution.md": "references/agent-execution.md"
-      }
+      "resources": {}
     },
     {
       "name": "insight-lldb",
       "title": "Insight LLDB",
       "path": "skills/insight-lldb/SKILL.md",
-      "resources": {
-        "references/agent-execution.md": "references/agent-execution.md"
-      }
+      "resources": {}
     },
     {
       "name": "insight-frida",
       "title": "Insight Frida",
       "path": "skills/insight-frida/SKILL.md",
-      "resources": {
-        "references/agent-execution.md": "references/agent-execution.md"
-      }
+      "resources": {}
     },
     {
       "name": "insight-windbg",
       "title": "Insight WinDbg",
       "path": "skills/insight-windbg/SKILL.md",
-      "resources": {
-        "references/agent-execution.md": "references/agent-execution.md"
-      }
+      "resources": {}
     },
     {
       "name": "insight-strace",
       "title": "Insight strace",
       "path": "skills/insight-strace/SKILL.md",
-      "resources": {
-        "references/agent-execution.md": "references/agent-execution.md"
-      }
+      "resources": {}
     },
     {
       "name": "insight-procmon",
       "title": "Insight ProcMon",
       "path": "skills/insight-procmon/SKILL.md",
-      "resources": {
-        "references/agent-execution.md": "references/agent-execution.md"
-      }
+      "resources": {}
     },
     {
       "name": "insight-dnspy",
       "title": "Insight dnSpyEx",
       "path": "skills/insight-dnspy/SKILL.md",
-      "resources": {
-        "references/agent-execution.md": "references/agent-execution.md"
-      }
+      "resources": {}
     },
     {
       "name": "insight-tshark",
       "title": "Insight TShark",
       "path": "skills/insight-tshark/SKILL.md",
-      "resources": {
-        "references/agent-execution.md": "references/agent-execution.md"
-      }
+      "resources": {}
     },
     {
       "name": "insight-mitmproxy",
       "title": "Insight mitmproxy",
       "path": "skills/insight-mitmproxy/SKILL.md",
-      "resources": {
-        "references/agent-execution.md": "references/agent-execution.md"
-      }
+      "resources": {}
     },
     {
       "name": "insight-managed-metadata",
       "title": "Insight Managed Metadata",
       "path": "skills/insight-managed-metadata/SKILL.md",
-      "resources": {
-        "references/agent-execution.md": "references/agent-execution.md"
-      }
+      "resources": {}
     },
     {
       "name": "insight-managed-heap",
       "title": "Insight Managed Heap",
       "path": "skills/insight-managed-heap/SKILL.md",
-      "resources": {
-        "references/agent-execution.md": "references/agent-execution.md"
-      }
+      "resources": {}
     },
     {
       "name": "insight-binary",
       "title": "Insight Binary",
       "path": "skills/insight-binary/SKILL.md",
-      "resources": {
-        "references/agent-execution.md": "references/agent-execution.md"
-      }
+      "resources": {}
     },
     {
       "name": "insight-interop",
       "title": "Insight Interop",
       "path": "skills/insight-interop/SKILL.md",
-      "resources": {
-        "references/agent-execution.md": "references/agent-execution.md"
-      }
+      "resources": {}
     },
     {
       "name": "insight-capture",
       "title": "Insight Capture",
       "path": "skills/insight-capture/SKILL.md",
-      "resources": {
-        "references/agent-execution.md": "references/agent-execution.md"
-      }
+      "resources": {}
     },
     {
       "name": "insight-overview",
       "title": "Insight Overview",
       "path": "skills/insight-overview/SKILL.md",
-      "resources": {
-        "references/agent-execution.md": "references/agent-execution.md"
-      }
+      "resources": {}
     }
   ],
   "tools": [
@@ -237,7 +158,7 @@
       "namespace": "ghidra",
       "kind": "analytical",
       "skill": "insight-ghidra",
-      "purpose": "Investigate and edit native code in isolated shared analysis contexts",
+      "purpose": "Investigate and edit native code in working copies shared through the hub",
       "inputs": [
         "PE",
         "ELF",
@@ -248,9 +169,7 @@
         "strings and cross-references",
         "functions and decompilation",
         "types and program edits",
-        "multi-agent merge/refresh",
-        "managed server and GUI",
-        "native debugger and retained traces"
+        "multi-agent and multi-machine merge/refresh"
       ],
       "platforms": [
         "darwin-arm64",
@@ -265,16 +184,16 @@
       ],
       "workflowCommands": [
         "ghidra open",
+        "ghidra targets",
         "ghidra functions",
         "ghidra strings",
         "ghidra merge",
-        "ghidra refresh",
-        "ghidra debugger"
+        "ghidra refresh"
       ],
       "limitations": [
-        "GUI/debugger native acceptance is macOS-specific; imported Windows code is not executable on macOS",
-        "Publication is explicit; preserve uncertain journals",
-        "Archive exchange requires a separately configured service"
+        "Debugger, GUI, version tracking and archive return in a later wave",
+        "Publication is explicit; conflicts are reported for Ghidra resolution",
+        "Merge, refresh and new targets need the hub"
       ],
       "evaluationCase": {
         "id": "native-shared-research",
@@ -975,7 +894,7 @@
       ],
       "dependencies": [
         "Microsoft WinDbg CDB 10.x console runtime",
-        "stock Windows PowerShell/.NET Framework"
+        "packaged insight-windows-x64 helper"
       ],
       "workflowCommands": [
         "windbg inspect"

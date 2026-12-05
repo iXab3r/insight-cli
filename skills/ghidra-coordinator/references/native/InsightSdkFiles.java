@@ -54,10 +54,8 @@ class InsightSdkFiles {
             return Map.of("supported",rows,"all_loader_names",LoaderService.getAllLoaderNames());
         }
     }
-    static void phase(TaskMonitor monitor,String phase)throws Exception{if(monitor instanceof InsightImportProgress progress)progress.phase(phase);}
     static Object importProgram(JsonObject p) throws Exception {return importProgram(p,TaskMonitor.DUMMY);}
     static Object importProgram(JsonObject p,TaskMonitor monitor) throws Exception {
-        phase(monitor,"import");
         String selected=text(p,"loader");Object consumer=new Object();Loader loader=null;
         if(selected.isEmpty()){
             Language language=text(p,"language").isEmpty()?null:DefaultLanguageService.getLanguageService().getLanguage(new LanguageID(text(p,"language")));
@@ -91,7 +89,7 @@ class InsightSdkFiles {
     }
     static Object saveImport(Program program,JsonObject p,String loader,TaskMonitor monitor)throws Exception{
         boolean analyze=p.has("auto_analyze")&&p.get("auto_analyze").getAsBoolean();
-        if(analyze){phase(monitor,"analysis");ghidra.app.script.GhidraScriptUtil.acquireBundleHostReference();int tx=program.startTransaction("Initial analysis");boolean success=false;
+        if(analyze){ghidra.app.script.GhidraScriptUtil.acquireBundleHostReference();int tx=program.startTransaction("Initial analysis");boolean success=false;
             try{AutoAnalysisManager analysis=AutoAnalysisManager.getAnalysisManager(program);analysis.initializeOptions();analysis.reAnalyzeAll(null);analysis.startAnalysis(monitor);monitor.checkCancelled();success=true;}
             finally{program.endTransaction(tx,success);ghidra.app.script.GhidraScriptUtil.releaseBundleHostReference();}}
         if(p.has("image_base")){int tx=program.startTransaction("Initial image base");boolean success=false;
@@ -101,7 +99,7 @@ class InsightSdkFiles {
             int tx=program.startTransaction("Native publication protocol");
             try{program.getOptions("Insight").setString("Publication Engine","native-checkout-v1");}finally{program.endTransaction(tx,true);}
         }
-        phase(monitor,"save");program.saveToPackedFile(Path.of(text(p,"output")).toFile(),monitor);monitor.checkCancelled();
+        program.saveToPackedFile(Path.of(text(p,"output")).toFile(),monitor);monitor.checkCancelled();
         return Map.of("state","imported","loader",loader,"language",program.getLanguageID().toString(),"base_address",program.getImageBase().toString(),
             "compiler",program.getCompilerSpec().getCompilerSpecID().toString(),"sha256",program.getExecutableSHA256(),"auto_analyzed",analyze);
     }
@@ -120,15 +118,16 @@ class InsightSdkFiles {
                 if(start==null||end==null||!start.getAddressSpace().equals(end.getAddressSpace())||start.compareTo(end)>0)throw new IllegalArgumentException("Invalid export range");selection.add(start,end);}
             if(selection.isEmpty()||selection.getNumAddresses()>16777216)throw new IllegalArgumentException("Export selection must be 1–16 MiB");}
         exporter.setOptions(configured(exporter.getOptions(()->program),optionValues(p),program.getAddressFactory()));
-        long before=program.getModificationNumber();
-        if(!exporter.export(Path.of(text(p,"output")).toFile(),program,selection,TaskMonitor.DUMMY)||before!=program.getModificationNumber())throw new IllegalStateException("Native exporter did not complete a read-only export");
+        if(!exporter.export(Path.of(text(p,"output")).toFile(),program,selection,TaskMonitor.DUMMY))throw new IllegalStateException("Native exporter did not complete the export");
         return Map.of("state","exported","exporter",exporter.getClass().getName(),"format",exporter.getName(),"source_sha256",program.getExecutableSHA256(),"selected",selection!=null);
     }
     static Object archive(Program program,JsonObject p) throws Exception {
         JsonArray names=p.getAsJsonArray("types");if(names==null||names.isEmpty()||names.size()>256)throw new IllegalArgumentException("Choose 1–256 type paths");
         try(FileDataTypeManager archive=FileDataTypeManager.createFileArchive(Path.of(text(p,"output")).toFile(),program.getLanguageID(),program.getCompilerSpec().getCompilerSpecID())){
-            int transaction=archive.startTransaction("Export selected types");try{for(JsonElement name:names){DataType type=program.getDataTypeManager().getDataType(name.getAsString());if(type==null)throw new IllegalArgumentException("Type path does not exist");archive.resolve(type,DataTypeConflictHandler.DEFAULT_HANDLER);}}finally{archive.endTransaction(transaction,true);}
-            archive.save();List<Object> types=new ArrayList<>();for(JsonElement name:names){DataType original=program.getDataTypeManager().getDataType(name.getAsString()),copied=archive.getDataType(name.getAsString());if(copied==null||!original.isEquivalent(copied))throw new IllegalStateException("Exported type layout differs");types.add(Map.of("path",copied.getPathName(),"size",copied.getLength()));}
+            List<Object> types=new ArrayList<>();
+            int transaction=archive.startTransaction("Export selected types");try{for(JsonElement name:names){DataType type=program.getDataTypeManager().getDataType(name.getAsString());if(type==null)throw new IllegalArgumentException("Type path does not exist");
+                DataType copied=archive.resolve(type,DataTypeConflictHandler.DEFAULT_HANDLER);types.add(Map.of("path",copied.getPathName(),"size",copied.getLength()));}}finally{archive.endTransaction(transaction,true);}
+            archive.save();
             return Map.of("state","exported","format","GDT","archive_id",archive.getUniversalID().toString(),"types",types);
         }
     }
@@ -138,12 +137,5 @@ class InsightSdkFiles {
         ProgramDB program=new ProgramDB(db,OpenMode.IMMUTABLE,TaskMonitor.DUMMY,consumer);
         try {return switch(operation){case "exporters"->exporters(program);case "export"->export(program,p);case "archive-export"->archive(program,p);default->throw new IllegalArgumentException("Unknown SDK file operation");};}
         finally{program.release(consumer);}
-    }
-    public static void main(String[] args) {
-        var output=System.out;System.setOut(System.err);
-        try{Application.initializeApplication(new GhidraApplicationLayout(),new HeadlessGhidraApplicationConfiguration());
-            JsonObject request=JsonParser.parseString(Files.readString(Path.of(args[0]))).getAsJsonObject();Object value=run(request);InsightNativeReceipt.write(request,value);
-            output.println(new GsonBuilder().serializeNulls().create().toJson(Map.of("value",value)));System.exit(0);
-        }catch(Throwable failure){failure.printStackTrace(System.err);output.println("{\"error\":\"native_sdk_file_failed\"}");System.exit(1);}
     }
 }

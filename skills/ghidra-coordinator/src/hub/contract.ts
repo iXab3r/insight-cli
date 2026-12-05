@@ -1,0 +1,71 @@
+// Hub contract (#161). Owned by the integration lead; implementations live beside it in src/hub/.
+// HTTP + JSON, no authentication. Errors: non-2xx with {error:{code,message}}.
+
+export interface HubStatus {
+  hubId:string;
+  version:string;
+  apiVersion:number;
+  dataRoot:string;
+  pid:number;
+  listen:string;
+  port:number;
+  /** True while the configured listen address could not be bound yet (e.g. Tailscale still starting). */
+  waitingForAddress:boolean;
+  ghidra:{running:boolean;host:string;port:number;runtimeFingerprint:string|null};
+}
+
+export interface HubProject {id:string;name:string;repository:string;createdAt:string}
+
+export interface HubTarget {
+  id:string;
+  projectId:string;
+  sha256:string;
+  name:string;
+  size:number;
+  createdAt:string;
+  /** Client user name (`user.machine`) that registered it. */
+  createdBy:string;
+}
+
+/** Where a client connects to Ghidra Server. Returned by POST /ghidra/ensure after the server is running. */
+export interface GhidraEndpoint {host:string;port:number;runtimeFingerprint:string}
+
+/**
+ * HTTP routes (all JSON unless noted):
+ *   GET    /status                               -> HubStatus
+ *   POST   /shutdown                             -> {stopping:true}            (stops Ghidra Server, then exits)
+ *   POST   /ghidra/ensure  {runtimeFingerprint,java?,ghidraHome?} -> GhidraEndpoint (starts Ghidra Server if needed; 409 on fingerprint mismatch)
+ *   GET    /projects                             -> HubProject[]
+ *   POST   /projects {name}                      -> HubProject                 (idempotent by name; repository 'insight_<id hex>')
+ *   GET    /projects/:id/targets                 -> HubTarget[]
+ *   GET    /projects/:id/targets/:target         -> HubTarget
+ *   POST   /projects/:id/targets {sha256,name,createdBy} -> {target:HubTarget;created:boolean}
+ *                                                  (idempotent by sha256 within the project; the size is the stored binary's,
+ *                                                   a `size` field is accepted and ignored; 409 if the blob is absent)
+ *   HEAD   /blobs/:sha256                        -> 200 | 404
+ *   PUT    /blobs/:sha256   (octet-stream body)  -> {sha256,size}               (present blob = no-op)
+ *   GET    /blobs/:sha256                        -> octet-stream
+ *
+ * Target ids: 't_' + first 32 hex chars of sha256(projectId + ':' + sha256), so ids are stable across hubs.
+ * Every request carries header `x-insight-client: <clientUserName()>` for logging only.
+ */
+export interface HubClient {
+  /** The /status answer read while connecting this client (absent for clients that were not connected by `connect`). */
+  readonly connectedStatus?:HubStatus;
+  status():Promise<HubStatus>;
+  /** `offer`: the caller's Java and Ghidra home of that fingerprint, which a local hub without a runtime adopts. */
+  ensureGhidra(runtimeFingerprint:string,offer?:{java:string;ghidraHome:string}):Promise<GhidraEndpoint>;
+  projects():Promise<HubProject[]>;
+  project(name:string):Promise<HubProject>;
+  targets(projectId:string):Promise<HubTarget[]>;
+  target(projectId:string,targetId:string):Promise<HubTarget>;
+  registerTarget(projectId:string,input:{sha256:string;name:string;size?:number}):Promise<{target:HubTarget;created:boolean}>;
+  hasBlob(sha256:string):Promise<boolean>;
+  /** Streams the file unless the hub has it already; idempotent. True when this call uploaded it. */
+  putBlob(sha256:string,file:string):Promise<boolean>;
+  /** Downloads into `destination` (written atomically). */
+  getBlob(sha256:string,destination:string):Promise<void>;
+}
+
+/** Failure reasons surfaced to users. No 'unknown'/'blocked'. */
+export type HubErrorCode='hub.unavailable'|'hub.incompatible'|'hub.not_found'|'hub.invalid'|'hub.runtime_mismatch'|'hub.runtime_missing';

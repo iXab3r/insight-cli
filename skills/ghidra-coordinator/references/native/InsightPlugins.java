@@ -21,7 +21,6 @@ public class InsightPlugins extends GhidraScript {
                 Plugin existing=tool.getManagedPlugins().stream().filter(x->x.getClass().getName().equals(name)).findFirst().orElse(null);
                 boolean enabled=p.get("enabled").getAsBoolean();
                 if(enabled&&existing==null)tool.addPlugin(name);else if(!enabled&&existing!=null)tool.removePlugins(List.of(existing));
-                if(tool.getManagedPlugins().stream().anyMatch(x->x.getClass().getName().equals(name))!=enabled)throw new IllegalStateException("Plugin enablement readback differs");
                 value[0]=Map.of("plugin",name,"enabled",enabled,"lifetime","current-gui-tool");
             }else if(operation.equals("list")){
                 List<Object> rows=new ArrayList<>();for(Plugin plugin:tool.getManagedPlugins())if(InsightExtensions.managed(plugin.getClass()))rows.add(Map.of("id",plugin.getClass().getName(),"name",plugin.getName(),"enabled",true));

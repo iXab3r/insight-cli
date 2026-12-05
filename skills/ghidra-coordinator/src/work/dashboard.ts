@@ -1,9 +1,8 @@
-import {lstat,mkdir,realpath,rename,unlink,writeFile} from 'node:fs/promises';
-import {join,resolve} from 'node:path';
+import {mkdir,rename,unlink,writeFile} from 'node:fs/promises';
+import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {type Workspace} from '../workspace.js';
-import {type Snapshot,fail,identifier} from './model.js';
-import {type WorkStore} from './store.js';
+import {type Snapshot,identifier} from './model.js';
 
 const queues=new WeakMap<Workspace,Promise<unknown>>();
 const escape=(value:string)=>value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
@@ -20,7 +19,7 @@ export function dashboardHtml(snapshot:Snapshot,live=false):string {
 @media(max-width:1000px){.content{grid-template-columns:minmax(0,1fr) 270px}.secondary{display:none}.toolbar{flex-wrap:wrap}.scope{display:none}}@media(max-width:760px){.content{display:block}aside{border-left:0;border-top:1px solid var(--line)}.stats{grid-template-columns:repeat(3,1fr)}.stat:nth-child(n+4){border-top:1px solid var(--line)}.stat.strict{border-left:0;padding-left:0}.intro{padding-top:18px}.tabs{gap:22px}.tabs .mode{display:none}header,footer{padding-left:16px;padding-right:16px}header .crumb{display:none}.stats{margin-left:16px;margin-right:16px}.toolbar small{display:none}input{flex:1;width:140px}select{max-width:150px}footer{flex-wrap:wrap}footer span:last-child{margin-left:0}.intro h1{font-size:20px}.app{min-height:700px}}
 </style><div class="app"><header><div class="mark">⌘</div><span class="brand">insight</span><span class="crumb">/ Research ledger</span><span class="rev" id="revision"></span></header>
 <section class="intro"><div><div class="phase">Reverse engineering</div><h1 id="project"></h1><p class="sub" id="identity"></p></div><div class="scope"><div class="eyebrow">Scope</div><p class="sub">Pinned executable<br>Discovery remains open</p></div></section>
-<section class="stats" id="stats"></section><section class="workspace"><nav class="tabs" aria-label="Ledger views"><button data-tab="functions" class="active">Functions</button><button data-tab="tasks">Assignments</button><button data-tab="graph">Dependencies</button><button data-tab="events">Journal</button><span class="mode">READ ONLY</span></nav>
+<section class="stats" id="stats"></section><section class="workspace"><nav class="tabs" aria-label="Ledger views"><button data-tab="functions" class="active">Functions</button><button data-tab="tasks">Assignments</button><button data-tab="graph">Dependencies</button><button data-tab="events">Events</button><span class="mode">READ ONLY</span></nav>
 <div class="content"><main class="main"><div class="toolbar"><input id="search" aria-label="Search functions" placeholder="Search name or RVA…"><select id="stage" aria-label="Filter reconstruction stage"><option value="">All RE stages<option value="discovered">Discovered</option><option value="partial">Partial</option><option value="reconstructed">Reconstructed</option><option value="corpus_match">Corpus match</option><option value="reviewed">Reviewed</option><option value="mismatch">Mismatch</option></select><small id="slice"></small></div><div id="surface"></div></main><aside id="inspector"></aside></div></section>
 <footer><span id="stamp"></span><span>Snapshot of shared state · no edits from this view</span><span>1:1 acceptance is locked</span></footer></div>
 <script type="application/json" id="ledger" nonce="${nonce}">${data}</script><script nonce="${nonce}">
@@ -72,13 +71,13 @@ if(${live}&&location.protocol==='file:')setTimeout(()=>location.reload(),8000);
 </script></html>`;
 }
 
-export async function saveDashboard(workspace:Workspace,store:WorkStore,projectId:string,output?:string) {
+/** Writes the hub snapshot of one project into the profile's work-views (machine-local), or to `output`. */
+export async function saveDashboard(workspace:Workspace,read:()=>Promise<Snapshot>,projectId:string,output?:string) {
   identifier(projectId);
   const previous=queues.get(workspace)??Promise.resolve();
   const pending=previous.catch(()=>{}).then(async()=>{
-    const snapshot=store.snapshot(projectId),directory=join(workspace.directory,'work-views');
+    const snapshot=await read(),directory=join(workspace.directory,'work-views');
     await mkdir(directory,{recursive:true,mode:0o700});
-    if((await lstat(directory)).isSymbolicLink()||await realpath(directory)!==resolve(directory))fail('storage','Dashboard directory is not profile-owned.');
     const path=output??join(directory,projectId+'.html');
     if(output)await writeFile(path,dashboardHtml(snapshot),{flag:'wx',mode:0o600});
     else{

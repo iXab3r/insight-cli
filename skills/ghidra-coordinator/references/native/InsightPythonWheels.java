@@ -4,7 +4,8 @@ import java.util.*;
 
 /** Extract only the verified SDK's pure Python wheels into a fresh owned directory. */
 class InsightPythonWheels {
-  public static void main(String[] args)throws Exception{
+  /** Extracts and adapts the wheels into args[0]; args[1..3] are the verified wheel archives. Runs in the native host. */
+  static Map<String,Object> prepare(String[] args)throws Exception{
     if(args.length!=4)throw new IllegalArgumentException();Path root=Path.of(args[0]).toRealPath();int count=0;long total=0;
     for(int i=1;i<args.length;i++)try(ZipFile zip=new ZipFile(args[i])){
       var entries=zip.entries();while(entries.hasMoreElements()){
@@ -307,6 +308,6 @@ class InsightPythonWheels {
     if(architectureSource.indexOf(mapper)<0||architectureSource.indexOf(mapper)!=architectureSource.lastIndexOf(mapper))throw new IllegalArgumentException("Unexpected pinned LLDB register mapper");
     architectureSource=architectureSource.replace(mapper,mapper+"    if lang.startswith('AARCH64:'):\n        return InsightAarch64RegisterMapper('big' if ':BE:' in lang else 'little')\n")+registerAliases;
     Files.writeString(architecture,architectureSource,StandardOpenOption.TRUNCATE_EXISTING);
-    System.out.println("{\"state\":\"prepared\",\"lldb_memory_adapter\":\"insight-sbprocess-v1\",\"lldb_step_adapter\":\"insight-caller-dispatch-v2\"}");
+    return Map.of("state","prepared","lldb_memory_adapter","insight-sbprocess-v1","lldb_step_adapter","insight-caller-dispatch-v2");
   }
 }

@@ -28,10 +28,9 @@ export function crossCommands(research:(context:CommandContext)=>Research):Comma
   const documentation=groups.get('documentation')!;
   documentation.push(command('transfer','Copy documentation into a saved private destination; publish with explicit merge',({options:o},c)=>{
     const selected=scope(o),source={session:o.sourceSession===undefined?selected.session:id(o.sourceSession),target:id(o.sourceTarget)};
-    return research(c).transfer(selected,source,Boolean(o.dryRun),o.requestId===undefined?undefined:id(o.requestId,'--request-id'));
+    return research(c).transfer(selected,source,Boolean(o.dryRun));
   },{permission:'Destructive',options:[...selectedOptions,{flags:'--source-target <id>',description:'Documentation source target',required:true},
     {flags:'--source-session <id>',description:'Source context session (defaults to --session)'},
-    {flags:'--dry-run',description:'Preview transfer counts without applying documentation'},
-    {flags:'--request-id <id>',description:'Retrieve the prior transfer outcome after a lost response'}]}));
+    {flags:'--dry-run',description:'Preview transfer counts without applying documentation'}]}));
   return [...groups].map(([name,children])=>command(name,`${name} across two working contexts`,children));
 }

@@ -9,7 +9,7 @@ import {packageVersion} from '../src/package-version.js';
 test('toolbox discovery and all skills need no profile, native state or transport',async t=>{
  const f=await createCliFixture(t,{applicationId:'insight-cli'});
  const forbidden=new Proxy({}, {get(){return ()=>{throw Error('Profile, secret or native state must not be accessed');};}});
- const app=f.createApplication(runtime=>createInsightCli({runtime:{...runtime,profileStore:forbidden as never,secretStore:forbidden as never,fetch:async()=>{throw Error('No network');}},backend:()=>{throw Error('No native tool');}}));
+ const app=f.createApplication(runtime=>createInsightCli({runtime:{...runtime,profileStore:forbidden as never,secretStore:forbidden as never,fetch:async()=>{throw Error('No network');}},native:()=>{throw Error('No native tool');}}));
  const list=await f.json(app,['tools','list','--profile','missing']) as {version:string;items:{id:string;kind:string;skill:string}[]};
  assert.equal(list.version,packageVersion);assert.deepEqual(list.items.map(x=>x.id),['ghidra','ilspy','managed-metadata','managed-native-linkage','sevenzip','llvm','binary','dotnet-dump','managed-heap','dotnet-stack','dotnet-trace','die','lldb','frida','windbg','procmon','dnspy','strace','tshark','mitmproxy','capture','overview-drilldown','artifacts']);
  for(const tool of list.items){

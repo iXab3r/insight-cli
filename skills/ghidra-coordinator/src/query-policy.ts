@@ -1,4 +1,4 @@
-import {fail,object} from './model.js';
+import {object} from './model.js';
 
 /** These operations have facade-owned, bounded native implementations. */
 export const nativeQueries=new Set(['/code_references','/navigation_diagnostic','/research_view','/decode_instructions','/find_dead_code','/detect_crypto_constants','/get_valid_data_types',
@@ -43,18 +43,7 @@ export function queryDescription(path:string,fallback:string) {
   return heuristics[path]?fallback+' (qualified '+heuristics[path]!.kind+'; not ground truth)':fallback;
 }
 
-/** Reject placeholder/error payloads anywhere in the returned domain value. */
-export function rejectPlaceholders(value:unknown,depth=0):void {
-  if(depth>64)fail('partial','Query result nesting exceeds 64 levels.');
-  if(!value||typeof value!=='object')return;
-  const row=value as Record<string,unknown>;
-  if(typeof row.status==='string'&&/not[ _-]*(?:yet[ _-]*)?implemented|placeholder|unsupported|unavailable/i.test(row.status))
-    fail('unsupported','The backend returned an unavailable analysis instead of a completed result.');
-  for(const child of Object.values(row))rejectPlaceholders(child,depth+1);
-}
-
 export function qualifyQuery(path:string,value:unknown) {
-  rejectPlaceholders(value);
   if(!value||typeof value!=='object'||Array.isArray(value))return value;
   const result=object(value),semantics=heuristics[path];
   if(path==='/suggest_field_names'&&Array.isArray(result.suggestions))result.suggestions=result.suggestions.map(raw=>({

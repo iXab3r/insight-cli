@@ -1,0 +1,132 @@
+// hub.db (projects, targets) and the content-addressed blob store. Every write is one SQLite transaction.
+import {DatabaseSync} from 'node:sqlite';
+import {createHash,randomBytes,randomUUID} from 'node:crypto';
+import {createReadStream,createWriteStream} from 'node:fs';
+import {mkdir,readdir,rename,rm,stat} from 'node:fs/promises';
+import {dirname,join} from 'node:path';
+import type {Readable} from 'node:stream';
+import {pipeline} from 'node:stream/promises';
+import {hubPaths} from '../core/layout.js';
+import type {HubProject,HubTarget} from './contract.js';
+import {hubError,invalid} from './settings.js';
+
+export const isSha256=(value:unknown):value is string=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
+export const targetId=(projectId:string,sha256:string)=>'t_'+createHash('sha256').update(projectId+':'+sha256).digest('hex').slice(0,32);
+export const projectName=(value:unknown)=>{
+  if(typeof value!=='string'||!/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,127}$/.test(value))invalid('Project name must be 1-128 letters, digits, spaces, dots, dashes or underscores.');
+  return value as string;
+};
+const project=(r:Record<string,unknown>):HubProject=>({id:String(r.id),name:String(r.name),repository:String(r.repository),createdAt:String(r.created_at)});
+const target=(r:Record<string,unknown>):HubTarget=>({id:String(r.id),projectId:String(r.project_id),sha256:String(r.sha256),name:String(r.name),size:Number(r.size),createdAt:String(r.created_at),createdBy:String(r.created_by)});
+
+export interface ProjectState {state:'active'|'frozen'|'moved';movedTo:string|null}
+
+export class HubStore {
+  readonly db:DatabaseSync;
+  readonly hubId:string;
+  constructor(readonly dataRoot:string){
+    this.db=new DatabaseSync(hubPaths(dataRoot).db,{timeout:5000});
+    this.db.exec(`PRAGMA journal_mode=WAL;PRAGMA foreign_keys=ON;
+      CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,name TEXT NOT NULL UNIQUE,repository TEXT NOT NULL UNIQUE,created_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS targets(id TEXT PRIMARY KEY,project_id TEXT NOT NULL REFERENCES projects(id),sha256 TEXT NOT NULL,name TEXT NOT NULL,
+        size INTEGER NOT NULL,created_at TEXT NOT NULL,created_by TEXT NOT NULL,UNIQUE(project_id,sha256));
+      PRAGMA user_version=2;`);
+    // Version 2: a project is active, frozen by an export, or moved to another hub (tombstone).
+    if(!this.db.prepare('SELECT name FROM pragma_table_info(?) WHERE name=?').get('projects','state'))
+      this.db.exec("ALTER TABLE projects ADD COLUMN state TEXT NOT NULL DEFAULT 'active';ALTER TABLE projects ADD COLUMN moved_to TEXT;");
+    this.db.prepare('INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)').run('hubId',randomUUID());
+    this.hubId=String(this.db.prepare('SELECT value FROM meta WHERE key=?').get('hubId')!.value);
+  }
+  close(){this.db.close();}
+  /** The Ghidra runtime this hub runs Ghidra Server with, kept across restarts (`meta.runtime`). */
+  runtime():{java:string;ghidraHome:string;fingerprint:string}|undefined{
+    const row=this.db.prepare('SELECT value FROM meta WHERE key=?').get('runtime');if(!row)return;
+    try{const v=JSON.parse(String(row.value)) as Record<string,unknown>;
+      if(typeof v.java==='string'&&typeof v.ghidraHome==='string'&&typeof v.fingerprint==='string')return {java:v.java,ghidraHome:v.ghidraHome,fingerprint:v.fingerprint};}catch{}
+    return;
+  }
+  setRuntime(runtime:{java:string;ghidraHome:string;fingerprint:string}){
+    this.db.prepare('INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+      .run('runtime',JSON.stringify({java:runtime.java,ghidraHome:runtime.ghidraHome,fingerprint:runtime.fingerprint}));
+  }
+  projects(){return this.db.prepare('SELECT * FROM projects ORDER BY created_at,name').all().map(project);}
+  projectByName(name:string){const r=this.db.prepare('SELECT * FROM projects WHERE name=?').get(name);return r?project(r):undefined;}
+  project(id:string){const r=this.db.prepare('SELECT * FROM projects WHERE id=?').get(id);if(!r)throw hubError('hub.not_found','Project '+id+' does not exist on this hub.');return project(r);}
+  /** A fresh project identity; its repository must exist before insertProject records it. */
+  static newProject(name:string):HubProject{const id=randomBytes(16).toString('hex');return {id,name,repository:'insight_'+id,createdAt:new Date().toISOString()};}
+  insertProject(p:HubProject){
+    const {changes}=this.db.prepare('INSERT INTO projects(id,name,repository,created_at) VALUES(?,?,?,?) ON CONFLICT(name) DO NOTHING').run(p.id,p.name,p.repository,p.createdAt);
+    // Nothing inserted: another request created the name first.
+    return Number(changes)===1?p:this.projectByName(p.name)!;
+  }
+  // Targets of a project: callers look the project up once (the routes through gate, admin through projectRef).
+  targets(projectId:string){return this.db.prepare('SELECT * FROM targets WHERE project_id=? ORDER BY created_at,id').all(projectId).map(target);}
+  target(projectId:string,id:string){const r=this.db.prepare('SELECT * FROM targets WHERE project_id=? AND id=?').get(projectId,id);
+    if(!r)throw hubError('hub.not_found','Target '+id+' does not exist in project '+projectId+'.');return target(r);}
+  /** State of a project, or undefined when no project has this id. */
+  findProjectState(id:string):ProjectState|undefined{const r=this.db.prepare('SELECT state,moved_to FROM projects WHERE id=?').get(id);
+    return r?{state:String(r.state) as ProjectState['state'],movedTo:r.moved_to===null?null:String(r.moved_to)}:undefined;}
+  projectState(id:string):ProjectState{const state=this.findProjectState(id);
+    if(!state)throw hubError('hub.not_found','Project '+id+' does not exist on this hub.');return state;}
+  setProjectState(id:string,state:ProjectState['state'],movedTo:string|null=null){this.db.prepare('UPDATE projects SET state=?,moved_to=? WHERE id=?').run(state,movedTo,id);}
+  /** Activates an imported project with its target ids in one transaction. */
+  importProject(p:HubProject,targets:HubTarget[]){
+    this.transaction(()=>{
+      this.db.prepare('INSERT INTO projects(id,name,repository,created_at) VALUES(?,?,?,?)').run(p.id,p.name,p.repository,p.createdAt);
+      const insert=this.db.prepare('INSERT INTO targets(id,project_id,sha256,name,size,created_at,created_by) VALUES(?,?,?,?,?,?,?)');
+      for(const t of targets)insert.run(t.id,p.id,t.sha256,t.name,t.size,t.createdAt,t.createdBy);
+    });
+  }
+  removeTarget(projectId:string,id:string){return Number(this.db.prepare('DELETE FROM targets WHERE project_id=? AND id=?').run(projectId,id).changes)===1;}
+  removeTargets(projectId:string){this.db.prepare('DELETE FROM targets WHERE project_id=?').run(projectId);}
+  referencedBlobs(){return new Set(this.db.prepare('SELECT DISTINCT sha256 FROM targets').all().map(r=>String(r.sha256)));}
+  transaction<T>(action:()=>T):T{
+    this.db.exec('BEGIN IMMEDIATE');
+    try{const result=action();this.db.exec('COMMIT');return result;}catch(error){this.db.exec('ROLLBACK');throw error;}
+  }
+  /** Idempotent by sha256 within the project; the id is derived from both, so it is stable across hubs. The project must exist (foreign key). */
+  registerTarget(projectId:string,input:{sha256:string;name:string;size:number;createdBy:string}):{target:HubTarget;created:boolean}{
+    const t:HubTarget={id:targetId(projectId,input.sha256),projectId,sha256:input.sha256,name:input.name,size:input.size,createdAt:new Date().toISOString(),createdBy:input.createdBy};
+    const {changes}=this.db.prepare('INSERT INTO targets(id,project_id,sha256,name,size,created_at,created_by) VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING')
+      .run(t.id,projectId,t.sha256,t.name,t.size,t.createdAt,t.createdBy);
+    // Nothing inserted: the target exists (a repeat, or a concurrent registration).
+    return Number(changes)===1?{target:t,created:true}:{target:this.target(projectId,t.id),created:false};
+  }
+}
+
+export class BlobStore {
+  constructor(readonly dataRoot:string){}
+  path(sha256:string){return hubPaths(this.dataRoot).blob(sha256);}
+  async size(sha256:string):Promise<number|undefined>{
+    try{const s=await stat(this.path(sha256));return s.isFile()?s.size:undefined;}
+    catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}
+  }
+  /** Streams into a temporary file, then renames it into place. A present blob stays untouched. */
+  async put(sha256:string,body:Readable):Promise<{sha256:string;size:number}>{
+    const existing=await this.size(sha256);
+    if(existing!==undefined){body.resume();await new Promise(r=>{body.once('end',r);body.once('error',r);body.once('close',r);});return {sha256,size:existing};}
+    const temporary=join(hubPaths(this.dataRoot).blobs,'.incoming',randomUUID());
+    await mkdir(dirname(temporary),{recursive:true});
+    let size=0;
+    try{
+      body.on('data',(chunk:Buffer)=>{size+=chunk.length;});
+      await pipeline(body,createWriteStream(temporary,{flags:'wx'}));
+      await mkdir(dirname(this.path(sha256)),{recursive:true});
+      try{await rename(temporary,this.path(sha256));}catch(error){if(await this.size(sha256)===undefined)throw error;}
+      return {sha256,size};
+    }finally{await rm(temporary,{force:true});}
+  }
+  read(sha256:string){return createReadStream(this.path(sha256));}
+  /** Stored binaries (not uploads in progress). */
+  async list():Promise<{sha256:string;size:number;modified:number}[]>{
+    const root=hubPaths(this.dataRoot).blobs,blobs=[];
+    let prefixes:string[];try{prefixes=await readdir(root);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return [];throw error;}
+    for(const prefix of prefixes.filter(p=>/^[a-f0-9]{2}$/.test(p)))
+      for(const name of await readdir(join(root,prefix)))if(isSha256(name)&&name.startsWith(prefix)){
+        const s=await stat(join(root,prefix,name));if(s.isFile())blobs.push({sha256:name,size:s.size,modified:s.mtimeMs});
+      }
+    return blobs;
+  }
+  async remove(sha256:string){await rm(this.path(sha256),{force:true});}
+}

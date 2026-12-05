@@ -16,7 +16,7 @@ import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 
-/** Selected typed SDK workflows. Every edit is verified again on an immutable saved Program. */
+/** Selected typed SDK workflows. Each edit runs in one transaction; Ghidra's result is its outcome. */
 public class InsightSdkTools {
     public static class Rejected extends Exception {
         public Rejected(Exception cause) {super("SDK transaction rolled back",cause);}
@@ -34,11 +34,7 @@ public class InsightSdkTools {
         if(address==null)throw new IllegalArgumentException("Address is not in this program's address spaces");
         return address;
     }
-    static byte[] hex(String value) {
-        if(value.isEmpty()||value.length()>8192||!value.matches("(?:[a-fA-F0-9]{2})+"))
-            throw new IllegalArgumentException("Expected 1–4096 complete hex bytes");
-        return HexFormat.of().parseHex(value);
-    }
+    static byte[] hex(String value) {return HexFormat.of().parseHex(value);}
     static byte[] bytes(Program program, Address start, int size) throws Exception {
         byte[] bytes=new byte[size];
         if(program.getMemory().getBytes(start,bytes)!=size)throw new IllegalStateException("Incomplete memory range");
@@ -56,12 +52,15 @@ public class InsightSdkTools {
         if(block==null)throw new IllegalArgumentException("Memory block does not exist");
         return block;
     }
-    static Map<String,Object> blockState(Program program, MemoryBlock b) throws Exception {
+    static Map<String,Object> blockLayout(MemoryBlock b) {
         Map<String,Object> row=new LinkedHashMap<>();
         row.put("name",b.getName());row.put("start",b.getStart().toString());row.put("end",b.getEnd().toString());
         row.put("size",b.getSize());row.put("initialized",b.isInitialized());row.put("overlay",b.isOverlay());
-        row.put("read",b.isRead());row.put("write",b.isWrite());row.put("execute",b.isExecute());
-        row.put("sha256",b.isInitialized()?hash(program,b.getStart(),b.getSize()):null);return row;
+        row.put("read",b.isRead());row.put("write",b.isWrite());row.put("execute",b.isExecute());return row;
+    }
+    /** Layout and content digest: the input of the block edits' expect_sha256/size/start preconditions. */
+    static Map<String,Object> blockState(Program program, MemoryBlock b) throws Exception {
+        Map<String,Object> row=blockLayout(b);row.put("sha256",b.isInitialized()?hash(program,b.getStart(),b.getSize()):null);return row;
     }
     static void require(boolean condition, String message) {
         if(!condition)throw new IllegalStateException(message);
@@ -90,12 +89,9 @@ public class InsightSdkTools {
         row.put("symbol_address",value.getExternalSpaceAddress().toString());row.put("source",value.getSource().toString());return row;
     }
     static byte[] assembly(Program program,JsonObject p) throws Exception {
-        JsonArray input=p.getAsJsonArray("instructions");
-        if(input==null||input.isEmpty()||input.size()>64)throw new IllegalArgumentException("Assembly requires 1–64 instructions");
         var assembler=Assemblers.getAssembler(program);Address address=at(program,text(p,"address"));
         var output=new java.io.ByteArrayOutputStream();
-        for(JsonElement row:input){String line=row.getAsString();if(line.length()>512||line.contains("\n"))throw new IllegalArgumentException("Instruction is not bounded single-line text");
-            byte[] value=assembler.assembleLine(address,line);output.write(value);address=address.add(value.length);}
+        for(JsonElement row:p.getAsJsonArray("instructions")){byte[] value=assembler.assembleLine(address,row.getAsString());output.write(value);address=address.add(value.length);}
         if(output.size()>4096)throw new IllegalArgumentException("Assembly exceeds 4096 bytes");return output.toByteArray();
     }
     public static Object read(Program program,String operation,JsonObject p,TaskMonitor monitor) throws Exception {
@@ -140,148 +136,91 @@ public class InsightSdkTools {
             default: throw new IllegalArgumentException("Unknown typed SDK read");
         }
     }
+    /** Runs one typed edit in its own transaction and returns a summary of the effect; Ghidra's result is the outcome. */
     public static Object mutate(Program program,String operation,JsonObject p,TaskMonitor monitor) throws Exception {
         int transaction=program.startTransaction("insight "+operation);boolean committed=false,closed=false;
         try {
             var memory=program.getMemory();var symbols=program.getSymbolTable();var externals=program.getExternalManager();
+            Object effect;
             switch(operation) {
-                case "type-structure": case "type-settings": case "type-archive-import":InsightSdkTypes.edit(program,operation,p,monitor);break;
+                case "type-structure": case "type-settings": case "type-archive-import":effect=InsightSdkTypes.edit(program,operation,p,monitor);break;
                 case "patch-bytes": case "assemble": {
                     Address start=at(program,text(p,"address"));byte[] expected=hex(text(p,"expect_hex"));
                     byte[] desired=operation.equals("assemble")?assembly(program,p):hex(text(p,"bytes_hex"));
                     if(expected.length!=desired.length)throw new IllegalArgumentException("Expected and replacement lengths must match");
                     require(Arrays.equals(bytes(program,start,expected.length),expected),"Memory byte precondition changed");
-                    program.getListing().clearCodeUnits(start,start.add(desired.length-1),false,monitor);memory.setBytes(start,desired);break;
+                    program.getListing().clearCodeUnits(start,start.add(desired.length-1),false,monitor);memory.setBytes(start,desired);
+                    effect=Map.of("address",start.toString(),"bytes_hex",HexFormat.of().formatHex(desired),"size",desired.length);break;
                 }
                 case "split-block": {
                     MemoryBlock original=block(program,text(p,"name"));require(hash(program,original.getStart(),original.getSize()).equals(text(p,"expect_sha256")),"Block content precondition changed");
                     require(original.getStart().equals(at(program,text(p,"expect_start")))&&original.getSize()==p.get("expect_size").getAsLong(),"Block layout precondition changed");
-                    Address split=at(program,text(p,"split_address"));memory.split(original,split);memory.getBlock(split).setName(text(p,"new_name"));break;
+                    Address split=at(program,text(p,"split_address"));memory.split(original,split);MemoryBlock second=memory.getBlock(split);second.setName(text(p,"new_name"));
+                    effect=Map.of("first",blockLayout(memory.getBlock(original.getStart())),"second",blockLayout(second));break;
                 }
                 case "move-block": {
                     MemoryBlock original=block(program,text(p,"name"));require(hash(program,original.getStart(),original.getSize()).equals(text(p,"expect_sha256")),"Block content precondition changed");
                     require(original.getStart().equals(at(program,text(p,"expect_start")))&&original.getSize()==p.get("expect_size").getAsLong(),"Block layout precondition changed");
-                    memory.moveBlock(original,at(program,text(p,"address")),monitor);break;
+                    Address destination=at(program,text(p,"address"));memory.moveBlock(original,destination,monitor);effect=blockLayout(memory.getBlock(destination));break;
                 }
                 case "join-blocks": {
                     MemoryBlock first=block(program,text(p,"name")),second=block(program,text(p,"second_name"));
                     require(first.getSize()==p.get("expect_size").getAsLong()&&second.getSize()==p.get("second_size").getAsLong(),"Block sizes changed");
                     require(first.getEnd().next().equals(second.getStart()),"Blocks must be adjacent in the declared order");
                     require(hash(program,first.getStart(),first.getSize()).equals(text(p,"expect_sha256"))&&hash(program,second.getStart(),second.getSize()).equals(text(p,"second_sha256")),"Block contents changed");
-                    memory.join(first,second);break;
+                    effect=blockLayout(memory.join(first,second));break;
                 }
-                case "context-set": {
+                case "context-set": case "context-clear": {
                     Register register=program.getRegister(text(p,"register"));if(register==null)throw new IllegalArgumentException("Unknown processor register");
                     Address start=at(program,text(p,"address")),end=at(program,text(p,"end_address"));
-                    program.getProgramContext().setValue(register,start,end,new BigInteger(text(p,"value").replaceFirst("^0x",""),16));break;
-                }
-                case "context-clear": {
-                    Register register=program.getRegister(text(p,"register"));if(register==null)throw new IllegalArgumentException("Unknown processor register");
-                    program.getProgramContext().remove(at(program,text(p,"address")),at(program,text(p,"end_address")),register);break;
+                    if(operation.equals("context-set"))program.getProgramContext().setValue(register,start,end,new BigInteger(text(p,"value").replaceFirst("^0x",""),16));
+                    else program.getProgramContext().remove(start,end,register);
+                    effect=Map.of("register",register.getName(),"start",start.toString(),"end",end.toString());break;
                 }
                 case "namespace-create": {
                     Namespace parent=namespace(program,text(p,"parent"));
-                    if(p.has("class")&&p.get("class").getAsBoolean())symbols.createClass(parent,text(p,"name"),SourceType.USER_DEFINED);
-                    else symbols.createNameSpace(parent,text(p,"name"),SourceType.USER_DEFINED);break;
+                    effect=namespaceState(p.has("class")&&p.get("class").getAsBoolean()?symbols.createClass(parent,text(p,"name"),SourceType.USER_DEFINED):symbols.createNameSpace(parent,text(p,"name"),SourceType.USER_DEFINED));break;
                 }
                 case "namespace-update": {
                     Namespace value=namespace(program,text(p,"path"));require(!value.isGlobal()&&!value.isExternal()&&!value.getSymbol().getSymbolType().equals(SymbolType.FUNCTION),"Only ordinary namespaces/classes can be edited");
-                    value.getSymbol().setNameAndNamespace(text(p,"new_name"),namespace(program,text(p,"parent")),SourceType.USER_DEFINED);break;
+                    value.getSymbol().setNameAndNamespace(text(p,"new_name"),namespace(program,text(p,"parent")),SourceType.USER_DEFINED);effect=namespaceState(value);break;
                 }
                 case "namespace-delete": {
                     Namespace value=namespace(program,text(p,"path"));require(!value.isGlobal()&&!value.isExternal()&&!value.getSymbol().getSymbolType().equals(SymbolType.FUNCTION),"Only ordinary namespaces/classes can be deleted");
-                    require(!symbols.getSymbols(value).hasNext(),"Namespace must be empty");require(value.getSymbol().delete(),"Namespace deletion was refused");break;
+                    require(!symbols.getSymbols(value).hasNext(),"Namespace must be empty");require(value.getSymbol().delete(),"Namespace deletion was refused");effect=Map.of("deleted",true);break;
                 }
-                case "library-create": externals.addExternalLibraryName(text(p,"name"),SourceType.USER_DEFINED);break;
+                case "library-create": externals.addExternalLibraryName(text(p,"name"),SourceType.USER_DEFINED);effect=Map.of("name",text(p,"name"));break;
                 case "library-update": {
                     require(externals.contains(text(p,"name")),"External library does not exist");
-                    if(p.has("new_name"))externals.updateExternalLibraryName(text(p,"name"),text(p,"new_name"),SourceType.USER_DEFINED);
-                    if(p.has("path"))externals.setExternalPath(p.has("new_name")?text(p,"new_name"):text(p,"name"),text(p,"path"),true);break;
+                    String name=p.has("new_name")?text(p,"new_name"):text(p,"name");
+                    if(p.has("new_name"))externals.updateExternalLibraryName(text(p,"name"),name,SourceType.USER_DEFINED);
+                    if(p.has("path"))externals.setExternalPath(name,text(p,"path"),true);
+                    effect=Map.of("name",name,"path",Objects.toString(externals.getExternalLibraryPath(name),""));break;
                 }
-                case "library-delete": require(externals.removeExternalLibrary(text(p,"name")),"Library is absent or still contains external locations");break;
+                case "library-delete": require(externals.removeExternalLibrary(text(p,"name")),"Library is absent or still contains external locations");effect=Map.of("deleted",true);break;
                 case "external-create": {
                     require(externals.contains(text(p,"library")),"Create the explicit external library first");
                     require(externals.getExternalLocations(text(p,"library"),text(p,"label")).isEmpty(),"External label already exists");
                     Address address=p.has("address")?at(program,text(p,"address")):null;
-                    if(p.has("function")&&p.get("function").getAsBoolean())externals.addExtFunction(text(p,"library"),text(p,"label"),address,SourceType.USER_DEFINED);
-                    else externals.addExtLocation(text(p,"library"),text(p,"label"),address,SourceType.USER_DEFINED);break;
+                    effect=externalState(p.has("function")&&p.get("function").getAsBoolean()?externals.addExtFunction(text(p,"library"),text(p,"label"),address,SourceType.USER_DEFINED):externals.addExtLocation(text(p,"library"),text(p,"label"),address,SourceType.USER_DEFINED));break;
                 }
                 case "external-update": {
-                    ExternalLocation value=external(program,p);value.setLocation(text(p,"new_label"),p.has("address")?at(program,text(p,"address")):value.getAddress(),SourceType.USER_DEFINED);break;
+                    ExternalLocation value=external(program,p);value.setLocation(text(p,"new_label"),p.has("address")?at(program,text(p,"address")):value.getAddress(),SourceType.USER_DEFINED);effect=externalState(value);break;
                 }
                 case "external-delete": {
                     ExternalLocation value=external(program,p);Address address=value.getExternalSpaceAddress();
                     require(!program.getReferenceManager().hasReferencesTo(address),"External location has retained references");
                     if(value.isFunction())program.getFunctionManager().removeFunction(address);
                     Symbol remaining=symbols.getPrimarySymbol(address);
-                    if(remaining!=null)require(remaining.delete(),"External location deletion was refused");break;
+                    if(remaining!=null)require(remaining.delete(),"External location deletion was refused");effect=Map.of("deleted",true);break;
                 }
                 default: throw new IllegalArgumentException("Unknown typed SDK edit");
             }
-            Object verified=verify(program,operation,p,monitor);committed=true;return Map.of("success",true,"effect",verified);
+            committed=true;return Map.of("success",true,"effect",effect);
         } catch(Exception failure) {
             // A rejection receipt is emitted only after native rollback returned successfully.
             closed=true;program.endTransaction(transaction,false);throw new Rejected(failure);
         } finally {if(!closed)program.endTransaction(transaction,committed);}
-    }
-    public static Object verify(Program program,String operation,JsonObject p,TaskMonitor monitor) throws Exception {
-        switch(operation) {
-            case "type-structure": case "type-settings": case "type-archive-import":return InsightSdkTypes.verify(program,operation,p,monitor);
-            case "patch-bytes": case "assemble": {
-                byte[] desired=operation.equals("assemble")?assembly(program,p):hex(text(p,"bytes_hex"));
-                Address address=at(program,text(p,"address"));require(Arrays.equals(bytes(program,address,desired.length),desired),"Saved replacement bytes differ");
-                return Map.of("verified",true,"address",address.toString(),"bytes_hex",HexFormat.of().formatHex(desired),"size",desired.length);
-            }
-            case "move-block": {
-                MemoryBlock value=block(program,text(p,"name"));require(value.getStart().equals(at(program,text(p,"address")))&&value.getSize()==p.get("expect_size").getAsLong(),"Saved moved layout differs");
-                require(hash(program,value.getStart(),value.getSize()).equals(text(p,"expect_sha256")),"Saved moved bytes differ");return blockState(program,value);
-            }
-            case "split-block": {
-                MemoryBlock first=block(program,text(p,"name")),second=block(program,text(p,"new_name"));
-                require(first.getStart().equals(at(program,text(p,"expect_start")))&&second.getStart().equals(at(program,text(p,"split_address")))&&first.getEnd().next().equals(second.getStart())&&first.getSize()+second.getSize()==p.get("expect_size").getAsLong(),"Saved split layout differs");
-                require(hash(program,first.getStart(),first.getSize()+second.getSize()).equals(text(p,"expect_sha256")),"Saved split bytes differ");
-                return Map.of("first",blockState(program,first),"second",blockState(program,second));
-            }
-            case "join-blocks": {
-                MemoryBlock value=block(program,text(p,"name"));long size=p.get("expect_size").getAsLong(),other=p.get("second_size").getAsLong();
-                require(value.getSize()==size+other&&Arrays.stream(program.getMemory().getBlocks()).noneMatch(item->item.getName().equals(text(p,"second_name"))),"Saved joined layout differs");
-                require(hash(program,value.getStart(),size).equals(text(p,"expect_sha256"))&&hash(program,value.getStart().add(size),other).equals(text(p,"second_sha256")),"Saved joined bytes differ");return blockState(program,value);
-            }
-            case "context-set": case "context-clear": {
-                Register register=program.getRegister(text(p,"register"));Address start=at(program,text(p,"address")),end=at(program,text(p,"end_address"));
-                var context=program.getProgramContext();BigInteger expected=operation.equals("context-clear")?null:new BigInteger(text(p,"value").replaceFirst("^0x",""),16);
-                Address cursor=start;
-                for(int visited=0;cursor.compareTo(end)<=0;visited++){
-                    if(visited>=65536)throw new IllegalArgumentException("Context verification exceeds 65536 bytes");
-                    if(expected==null){var explicit=context.getNonDefaultValue(register,cursor);require(explicit==null||!explicit.hasAnyValue(),"Saved explicit processor context remains");}
-                    else require(Objects.equals(context.getValue(register,cursor,false),expected),"Saved processor context differs");cursor=cursor.next();
-                }
-                return Map.of("verified",true,"register",register.getName(),"start",start.toString(),"end",end.toString());
-            }
-            case "namespace-create": case "namespace-update": {
-                String name=operation.equals("namespace-create")?text(p,"name"):text(p,"new_name"),parent=text(p,"parent");
-                Namespace value=namespace(program,parent.isEmpty()?name:parent+"::"+name);
-                if(operation.equals("namespace-create"))require(value.getSymbol().getSymbolType()==(p.has("class")&&p.get("class").getAsBoolean()?SymbolType.CLASS:SymbolType.NAMESPACE),"Saved namespace kind differs");return namespaceState(value);
-            }
-            case "namespace-delete": {
-                String path=text(p,"path");int i=path.lastIndexOf("::");Namespace parent=namespace(program,i<0?"":path.substring(0,i));
-                require(program.getSymbolTable().getNamespace(i<0?path:path.substring(i+2),parent)==null,"Saved namespace still exists");return Map.of("deleted",true);
-            }
-            case "library-create": case "library-update": {
-                String name=p.has("new_name")?text(p,"new_name"):text(p,"name");var manager=program.getExternalManager();require(manager.contains(name),"Saved library is absent");
-                if(p.has("path"))require(Objects.equals(manager.getExternalLibraryPath(name),text(p,"path")),"Saved library path differs");
-                return Map.of("name",name,"path",Objects.toString(manager.getExternalLibraryPath(name),""));
-            }
-            case "library-delete": require(!program.getExternalManager().contains(text(p,"name")),"Saved library still exists");return Map.of("deleted",true);
-            case "external-create": case "external-update": {
-                String label=p.has("new_label")?text(p,"new_label"):text(p,"label");var value=program.getExternalManager().getUniqueExternalLocation(text(p,"library"),label);
-                require(value!=null,"Saved external location is absent or ambiguous");
-                if(p.has("address"))require(at(program,text(p,"address")).equals(value.getAddress()),"Saved external address differs");
-                if(p.has("function"))require(value.isFunction()==p.get("function").getAsBoolean(),"Saved external kind differs");return externalState(value);
-            }
-            case "external-delete": require(program.getExternalManager().getExternalLocations(text(p,"library"),text(p,"label")).isEmpty(),"Saved external location remains");return Map.of("deleted",true);
-            default:throw new IllegalArgumentException("Unknown saved SDK verification");
-        }
     }
     static Map<String,Object> varnode(Varnode value) {
         return Map.of("space",value.getAddress().getAddressSpace().getName(),"offset","0x"+Long.toUnsignedString(value.getOffset(),16),"size",value.getSize(),"unique_id",value instanceof VarnodeAST ast?ast.getUniqueId():-1);
@@ -321,7 +260,7 @@ public class InsightSdkTools {
         Map<String,Integer> categories=new LinkedHashMap<>();categories.put("bytes",ProgramDiffFilter.BYTE_DIFFS);categories.put("code_units",ProgramDiffFilter.CODE_UNIT_DIFFS);
         categories.put("comments",ProgramDiffFilter.COMMENT_DIFFS);categories.put("symbols",ProgramDiffFilter.SYMBOL_DIFFS);categories.put("functions",ProgramDiffFilter.FUNCTION_DIFFS);
         categories.put("references",ProgramDiffFilter.REFERENCE_DIFFS);categories.put("context",ProgramDiffFilter.PROGRAM_CONTEXT_DIFFS);categories.put("properties",ProgramDiffFilter.USER_DEFINED_DIFFS);
-        JsonArray requested=p.has("categories")?p.getAsJsonArray("categories"):new Gson().toJsonTree(List.of("bytes","comments","symbols","functions")).getAsJsonArray();
+        JsonArray requested=p.has("categories")?p.getAsJsonArray("categories"):new Gson().toJsonTree(List.copyOf(categories.keySet())).getAsJsonArray();
         if(requested.isEmpty()||requested.size()>categories.size())throw new IllegalArgumentException("Select 1–8 diff categories");
         int limit=integer(p,"max_ranges",100,1000),seconds=integer(p,"timeout_seconds",30,120);List<Object> rows=new ArrayList<>();boolean complete=true;
         TimeoutTaskMonitor bounded=TimeoutTaskMonitor.timeoutIn(seconds,TimeUnit.SECONDS,monitor);

@@ -1,0 +1,429 @@
+// Coordinator core on the hub (#161, docs/HUB.md). State is the filesystem, Ghidra and the hub; no journals,
+// receipts, request ids or tokens. Every command reads that truth and acts on it, so repeating one converges.
+import {createHash,randomBytes} from 'node:crypto';
+import {createReadStream} from 'node:fs';
+import {copyFile,mkdir,mkdtemp,readdir,readFile,rename,rm,stat,utimes,writeFile} from 'node:fs/promises';
+import {basename,dirname,join} from 'node:path';
+import {CliError} from '@eyeauras/cli-factory';
+import type {HubClient,HubProject,HubStatus,HubTarget} from '../hub/contract.js';
+import type {CheckoutStatus,LoaderInputs,NativeConflict,NativeGhidra,NativeWorker,RepositoryRef,WorkingCopy} from '../native/contract.js';
+import {localPaths,programPath} from './layout.js';
+
+export interface Scope {session:string;target:string}
+export type ToolMode='headless'|'gui';
+export interface CoordinatorOptions {
+  hub:()=>Promise<HubClient>;
+  native:()=>Promise<{native:NativeGhidra;runtimeFingerprint:string}>;
+  /** Profile analysis directory and installation roaming directory (layout.ts localPaths). */
+  analysis:string;
+  roaming:string;
+  /** Hub project name: profile setting `project`, default the profile name. */
+  project:string;
+  /** Idle minutes after the last call before a context worker stops (default 15). */
+  idleMinutes?:number;
+}
+/** Minimal local context list: what was opened, nothing about operations. */
+interface ContextRecord {session:string;target:string;name:string;sha256:string;mode:ToolMode;openedAt:string;closedAt?:string}
+interface Running {worker:NativeWorker;mode:ToolMode;timer?:NodeJS.Timeout}
+
+function failure(code:string,message:string,result?:unknown):never {throw new CliError(message,{code,...(result===undefined?{}:{result})});}
+/** Hub and native failures keep their own code (`hub.unavailable`, `native.modified`); Factory codes are camelCase (`hub.notFound`). */
+function surfaced(error:unknown):unknown {
+  if(error instanceof CliError)return error;
+  const raw=(error as {code?:unknown})?.code;
+  if(typeof raw==='string'&&/^(hub|native)\.[a-z_]+$/.test(raw)){const code=raw.replace(/_([a-z])/g,(_,c:string)=>c.toUpperCase());
+    const message=error instanceof Error?error.message:String(error);
+    return new CliError(code==='hub.unavailable'?'Hub unavailable: '+message+'. Merge, refresh, new targets and binary downloads need the hub.':message,{code});
+  }
+  return error;
+}
+export async function fileSha256(path:string):Promise<string> {
+  const hash=createHash('sha256');for await(const chunk of createReadStream(path))hash.update(chunk as Buffer);return hash.digest('hex');
+}
+const newSession=()=>'s_'+randomBytes(6).toString('hex');
+/** A cached binary unused for this long and not used by an open context of this profile may be collected (other profiles share the cache). */
+export const BLOB_CACHE_GRACE_MS=24*3_600_000;
+const isUnavailable=(error:unknown)=>error instanceof CliError&&error.code==='hub.unavailable';
+const hubCode=(error:unknown)=>{const code=(error as {code?:unknown})?.code;return typeof code==='string'?code.replace(/_([a-z])/g,(_,c:string)=>c.toUpperCase()):undefined;};
+
+export class Coordinator {
+  private readonly running=new Map<string,Running>();
+  private readonly queues=new Map<string,Promise<unknown>>();
+  private readonly paths;
+  /** The hub client, connected once and again only after the hub was unavailable. */
+  private hubClient?:Promise<HubClient>;
+  /** The hub project, looked up once; dropped with the client, or when the hub no longer knows it here. */
+  private hubProject?:HubProject;
+  constructor(private readonly o:CoordinatorOptions){this.paths=localPaths(o.analysis,o.roaming);}
+
+  private key(s:Scope){return s.session+'/'+s.target;}
+  private copy(s:Scope):WorkingCopy{return {root:this.paths.context(s.session,s.target),programPath:programPath(s.target)};}
+  private recordPath(s:Scope){return join(this.paths.contexts,s.session,s.target+'.json');}
+  /** Commands on one context run one at a time; other contexts are independent. */
+  private async ordered<T>(s:Scope,action:()=>Promise<T>):Promise<T> {
+    const key=this.key(s),previous=this.queues.get(key),task=(previous??Promise.resolve()).catch(()=>{}).then(action);
+    this.queues.set(key,task);
+    try{return await task;}catch(error){throw this.surface(error);}finally{if(this.queues.get(key)===task)this.queues.delete(key);}
+  }
+  /** A failure as the user sees it; an unavailable hub drops the cached client and project, an unknown or moved project the project. */
+  private surface(error:unknown):unknown{
+    const code=hubCode(error);
+    if(code==='hub.unavailable'){this.hubClient=undefined;this.hubProject=undefined;}
+    else if(code==='hub.notFound'||code==='hub.moved')this.hubProject=undefined;
+    return surfaced(error);
+  }
+  /** The hub client; `fresh` when this call connected it (its connectedStatus is current). */
+  private async hub():Promise<{hub:HubClient;fresh:boolean}>{
+    const fresh=!this.hubClient,pending=this.hubClient??=this.o.hub();
+    try{return {hub:await pending,fresh};}catch(error){if(this.hubClient===pending)this.hubClient=undefined;throw this.surface(error);}
+  }
+  /**
+   * Runs idempotent hub requests. A cached client whose hub went away (a local hub that idled out, a restarted hub) is
+   * connected again, which starts a local hub, and the requests run once more.
+   */
+  private async withHub<T>(action:(hub:HubClient,fresh:boolean)=>Promise<T>):Promise<T>{
+    const first=await this.hub();
+    try{return await action(first.hub,first.fresh);}
+    catch(error){
+      const e=this.surface(error);if(first.fresh||!isUnavailable(e))throw e;
+      const again=await this.hub();
+      try{return await action(again.hub,again.fresh);}catch(retry){throw this.surface(retry);}
+    }
+  }
+  /** Hub project, Ghidra endpoint and native layer for one changing step. Ghidra Server idles out, so it is ensured every time. */
+  private repository(){
+    return this.withHub(async hub=>{
+      const {native,runtimeFingerprint}=await this.o.native();
+      const offer=native.java&&native.ghidraHome?{java:native.java,ghidraHome:native.ghidraHome}:undefined;
+      const endpoint=await hub.ensureGhidra(runtimeFingerprint,offer),project=this.hubProject??=await hub.project(this.o.project);
+      const ref:RepositoryRef={...endpoint,repository:project.repository};
+      return {hub,native,project,ref};
+    });
+  }
+  private async record(s:Scope):Promise<ContextRecord|undefined> {
+    try{return JSON.parse(await readFile(this.recordPath(s),'utf8')) as ContextRecord;}
+    catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}
+  }
+  private async save(record:ContextRecord){
+    const path=this.recordPath(record),temporary=path+'.'+process.pid+'.tmp';
+    await mkdir(dirname(path),{recursive:true});await writeFile(temporary,JSON.stringify(record,null,1));await rename(temporary,path);
+  }
+  private async context(s:Scope):Promise<ContextRecord> {
+    const record=await this.record(s);
+    if(!record)failure('coordinator.notFound','No context for this session and target; run `ghidra open --session <id> --target <id>`.',{...s});
+    if(record.closedAt)failure('coordinator.closed','This context is closed; reopen it with `ghidra open --session '+s.session+' --target '+s.target+'`.',{...s});
+    return record;
+  }
+
+  /** The project on the hub without creating it (read-only commands never create projects or start Ghidra Server). */
+  private async existingProject(hub:HubClient):Promise<HubProject|undefined>{
+    return this.hubProject??=(await hub.projects()).find(p=>p.name===this.o.project);
+  }
+  async targets():Promise<HubTarget[]>{
+    return this.withHub(async hub=>{const project=await this.existingProject(hub);return project?await hub.targets(project.id):[];});
+  }
+
+  /**
+   * Opens a file or a registered target in a session. A new file is uploaded once and registered by its sha256;
+   * the first machine to find the program absent imports and publishes version 1. Others only check out.
+   */
+  async open(input:{file?:string;target?:string;session:string|'new';analysis?:boolean;mode?:ToolMode;timeoutSeconds?:number;loader?:LoaderInputs}) {
+    if(Boolean(input.file)===Boolean(input.target))failure('coordinator.invalid','Supply exactly one input file or --target.');
+    try{
+      const {hub,native,project,ref}=await this.repository();
+      let target:HubTarget,uploaded=false,registered=false,file=input.file;
+      if(file){
+        const sha256=await fileSha256(file);
+        uploaded=await hub.putBlob(sha256,file);
+        const result=await hub.registerTarget(project.id,{sha256,name:basename(file)});target=result.target;registered=result.created;
+      }else target=await hub.target(project.id,input.target!);
+      const path=programPath(target.id);let published=false;
+      // A given file is imported unless the program exists (importPublish answers 'exists'); a target by id is checked
+      // first, so its binary is downloaded only when the program is absent.
+      if(input.file||!await native.exists(ref,path)){
+        file??=await this.download(hub,target);
+        published=(await native.importPublish({repository:ref,file,programPath:path,name:target.name,analysis:Boolean(input.analysis),
+          ...(input.timeoutSeconds?{timeoutSeconds:input.timeoutSeconds}:{}),...(input.loader?{loader:input.loader}:{})})).state==='published';
+      }
+      const session=input.session==='new'?newSession():input.session,s={session,target:target.id};
+      return await this.ordered(s,async()=>{
+        const previous=await this.record(s),mode=input.mode??previous?.mode??'headless',key=this.key(s),current=this.running.get(key);
+        if(current&&current.mode!==mode)await this.stopWorker(s);
+        // A running worker holds the copy, which is checked out already: reopening only reads its status and keeps the worker.
+        const reuse=this.running.has(key),status=reuse?await this.modified(s,await native.status(ref,this.copy(s))):await native.checkout(ref,this.copy(s));
+        await this.save({session,target:target.id,name:target.name,sha256:target.sha256,mode,openedAt:previous&&!previous.closedAt?previous.openedAt:new Date().toISOString()});
+        if(reuse)this.touch(s);else await this.startWorker(s,native,mode);
+        return {session,target:target.id,name:target.name,sha256:target.sha256,uploaded,registered,published,mode,...this.view(status)};
+      });
+    }catch(error){throw this.surface(error);}
+  }
+
+  /** The native layer alone (no hub): file-level helpers and installation facts. */
+  async nativeLayer():Promise<NativeGhidra>{try{return (await this.o.native()).native;}catch(error){throw this.surface(error);}}
+  /** Runs one file-level native helper in the native host (no hub, no worker). */
+  async helper(main:string,request:Record<string,unknown>):Promise<unknown>{
+    const native=await this.nativeLayer();if(!native.helper)failure('coordinator.unsupported','This native layer cannot run file-level helpers.');
+    try{return await native.helper(main,request);}catch(error){throw this.surface(error);}
+  }
+  /** A new private scratch directory on this machine; the caller removes it. */
+  async scratch(prefix='work'):Promise<string>{const parent=join(this.o.analysis,'temp',prefix);await mkdir(parent,{recursive:true});return mkdtemp(join(parent,'x-'));}
+  /** A machine-local directory below the profile analysis directory (e.g. version-tracking sessions). */
+  localDirectory(...parts:string[]){return join(this.o.analysis,...parts);}
+  /** A new scratch directory inside the working copy: the worker's bridge reads and writes files only below the copy root. */
+  async copyScratch(s:Scope):Promise<string>{const parent=join(this.copy(s).root,'tmp');await mkdir(parent,{recursive:true});return mkdtemp(join(parent,'x-'));}
+  /** Root of a context's working copy (scripts and other context-local files). */
+  copyRoot(s:Scope){return this.copy(s).root;}
+  /** Mode of an open context. */
+  async mode(s:Scope):Promise<ToolMode>{return (await this.context(s)).mode;}
+  /** Restarts the context's worker in another mode (the worker saves first). Opening with --mode does the same. */
+  async setMode(s:Scope,mode:ToolMode){
+    return this.ordered(s,async()=>{
+      const record=await this.context(s);if(record.mode===mode&&this.running.has(this.key(s)))return;
+      await this.save({...record,mode});await this.stopWorker(s);
+      await this.startWorker(s,await this.localNative(),mode);
+    });
+  }
+  /** Saves the worker's program and writes it as a packed GZF at `output` (the working copy, not the server). */
+  exportProgram(s:Scope,output:string){
+    return this.withWorker(s,async worker=>{
+      await worker.save();const scratch=await this.copyScratch(s);
+      try{
+        const result=await worker.request('POST','/export_program',{program_name:worker.program??programPath(s.target),output_dir:scratch,output_name:'program.gzf'}) as {success?:unknown;error?:unknown};
+        if(!result||typeof result!=='object'||result.success!==true)failure('coordinator.failed','Ghidra did not export the working copy'+(result&&typeof result==='object'&&result.error?': '+String(result.error):'.'),{...s});
+        await mkdir(dirname(output),{recursive:true});await copyFile(join(scratch,'program.gzf'),output);return output;
+      }finally{await rm(scratch,{recursive:true,force:true}).catch(()=>{});}
+    });
+  }
+  /** Writes the version the working copy is based on (or `version`) from the repository as a GZF at `output`. Needs the hub. */
+  async exportBase(s:Scope,output:string,version?:number):Promise<{version:number;output:string}> {
+    try{
+      await this.context(s);const {native,ref}=await this.repository();
+      if(!native.exportVersion)failure('coordinator.unsupported','This native layer cannot export repository versions.');
+      const base=version??(await native.status(ref,this.copy(s))).version;
+      if(!base)failure('coordinator.notFound','The working copy has no checkout to compare with.',{...s});
+      await mkdir(dirname(output),{recursive:true});
+      return {version:(await native.exportVersion(ref,programPath(s.target),base,output)).version,output};
+    }catch(error){throw this.surface(error);}
+  }
+  /** Saves every running worker of a session into its working copy. */
+  async saveAll(session:string){
+    const items=[];
+    for(const r of (await this.contexts(session)).filter(r=>!r.closedAt)){
+      const s={session:r.session,target:r.target};
+      if(r.worker!=='running'){items.push({target:r.target,state:'idle'});continue;}
+      try{await this.saveWorkingCopy(s);items.push({target:r.target,state:'saved'});}
+      catch(error){items.push({target:r.target,state:'failed',reason:error instanceof Error?error.message:String(error)});}
+    }
+    return {session,items,saved:items.filter(i=>i.state==='saved').length,failed:items.filter(i=>i.state==='failed').length};
+  }
+  /** Hub, native runtime and worker state; nothing about past operations. */
+  async diagnostics(s?:Scope){
+    const hub=await this.withHub(async(h,fresh)=>fresh&&h.connectedStatus?h.connectedStatus:h.status())
+      .then(status=>({state:'available',...status}),e=>({state:'unavailable',reason:e instanceof Error?e.message:String(e)}));
+    const native=await this.o.native().then(n=>({state:'ready',runtimeFingerprint:n.runtimeFingerprint,ghidraHome:n.native.ghidraHome??null}),error=>({state:'unavailable',reason:error instanceof Error?error.message:String(error)}));
+    const contexts=(await this.contexts(s?.session)).filter(r=>!s?.target||r.target===s.target)
+      .map(r=>({session:r.session,target:r.target,name:r.name,mode:r.mode,state:r.closedAt?'closed':'open',worker:r.worker,pid:this.running.get(this.key(r))?.worker.pid??null}));
+    return {hub,native,contexts,runningWorkers:this.running.size};
+  }
+
+  /** Runs a research step on the context's worker. A stopped worker starts again from the working copy alone, without the hub. */
+  async withWorker<T>(s:Scope,action:(worker:NativeWorker)=>Promise<T>):Promise<T> {
+    return this.ordered(s,async()=>{
+      const record=await this.context(s);
+      let current=this.running.get(this.key(s));
+      if(!current){
+        await this.startWorker(s,await this.localNative(),record.mode);current=this.running.get(this.key(s))!;
+      }
+      this.touch(s);
+      return action(current.worker);
+    });
+  }
+  request(s:Scope,method:'GET'|'POST',path:string,parameters:Record<string,unknown>={}){return this.withWorker(s,worker=>worker.request(method,path,parameters));}
+  /** Saves the worker's program into the working copy (not to the server). */
+  saveWorkingCopy(s:Scope){return this.withWorker(s,async worker=>{await worker.save();return {...s,state:'saved'};});}
+
+  /** The native layer for work on a local copy alone (no hub, no server). */
+  private async localNative():Promise<NativeGhidra>{
+    try{return (await this.o.native()).native;}catch(error){throw this.surface(error);}
+  }
+  private async startWorker(s:Scope,native:NativeGhidra,mode:ToolMode){
+    const key=this.key(s),worker=await native.startWorker(this.copy(s),mode),entry:Running={worker,mode};
+    this.running.set(key,entry);this.touch(s);
+    // A worker that exits on its own (crash, killed) is forgotten: the next call starts a new one, and merge or close do not save through it.
+    void worker.exited?.then(()=>{if(this.running.get(key)===entry){if(entry.timer)clearTimeout(entry.timer);this.running.delete(key);}});
+  }
+  private touch(s:Scope){
+    const current=this.running.get(this.key(s));if(!current)return;
+    if(current.timer)clearTimeout(current.timer);
+    current.timer=setTimeout(()=>{void this.ordered(s,()=>this.stopWorker(s)).catch(()=>{});},(this.o.idleMinutes??15)*60_000);current.timer.unref();
+  }
+  private async stopWorker(s:Scope){
+    const current=this.running.get(this.key(s));if(!current)return;
+    if(current.timer)clearTimeout(current.timer);
+    // A headless worker saves changed programs on stop; a GUI tool is saved through the bridge first.
+    try{if(current.mode==='gui')await current.worker.save();}finally{this.running.delete(this.key(s));await current.worker.stop();}
+  }
+  /**
+   * Stops the worker and runs one native step that needs the server. With `inWorker`, a running worker that can do the
+   * step does it on its open program, which stays open (no JVM start, no program reopen); `undefined` falls back.
+   */
+  private native<T>(s:Scope,action:(native:NativeGhidra,ref:RepositoryRef,copy:WorkingCopy)=>Promise<T>,closedOk=false,
+    inWorker?:(worker:NativeWorker,ref:RepositoryRef)=>Promise<T|undefined>):Promise<T> {
+    return this.ordered(s,async()=>{
+      if(closedOk){if(!await this.record(s))failure('coordinator.notFound','No context for this session and target.',{...s});}
+      else await this.context(s);
+      const {native,ref}=await this.repository();
+      const current=this.running.get(this.key(s));
+      if(inWorker&&current){
+        await current.worker.save();
+        let result:T|undefined;
+        // A refused native merge can leave Ghidra objects open in the worker: it stops (its copy keeps the work), and
+        // resolving goes through discard or the GUI, which start their own.
+        try{result=await inWorker(current.worker,ref);}
+        catch(error){if((error as {code?:string}).code==='coordinator.conflict')await this.stopWorker(s);throw error;}
+        if(result!==undefined){this.touch(s);return result;}
+      }
+      await this.stopWorker(s);
+      return action(native,ref,this.copy(s));
+    });
+  }
+  private view(status:CheckoutStatus){return {version:status.version,latestVersion:status.latestVersion,modified:status.modified,checkedOut:status.checkedOut};}
+  /** The checkout's modified flag, or-ed with the running worker's unsaved edits (they reach the copy on save, stop or merge). */
+  private async modified(s:Scope,status:CheckoutStatus):Promise<CheckoutStatus>{
+    const worker=this.running.get(this.key(s))?.worker;
+    return !status.modified&&worker?.changed&&await worker.changed()?{...status,modified:true}:status;
+  }
+  private conflict(s:Scope,result:{conflicts:number;summary:string},action:string):never {
+    return failure('coordinator.conflict',action+' found '+result.conflicts+' conflict(s): '+result.summary+'. The working copy keeps its changes; resolve them in Ghidra or discard them.',{...s,state:'conflict',conflicts:result.conflicts,summary:result.summary});
+  }
+
+  /** Publishes the working copy with Ghidra's merge. An unmodified copy returns `unchanged`, so repeating is safe. */
+  async merge(s:Scope,options:{comment?:string;close?:boolean}={}) {
+    const comment=options.comment??'insight-cli merge';
+    const published=(outcome:{state:'published'|'unchanged';version:number}|NativeConflict)=>{
+      if(outcome.state==='conflict')this.conflict(s,outcome,'Merge');
+      return outcome as {state:'published'|'unchanged';version:number};
+    };
+    const result=await this.native(s,async(native,ref,copy)=>{
+      const outcome=published(await native.checkin(ref,copy,comment));
+      if(options.close){await native.release(ref,copy,false);await rm(this.recordPath(s),{force:true});}
+      return outcome;
+    },false,options.close?undefined:async(worker,ref)=>{
+      // Merging keeps the context: the worker publishes from its open program and goes on serving it.
+      const outcome=await worker.checkin?.(ref,comment);return outcome&&published(outcome);
+    });
+    return {...s,state:result.state,version:result.version,...(options.close?{closed:true,released:true}:{})};
+  }
+  /** Merges newer server versions into the working copy. */
+  async refresh(s:Scope) {
+    const updated=(outcome:{state:'updated'|'current';version:number}|NativeConflict)=>{
+      if(outcome.state==='conflict')this.conflict(s,outcome,'Refresh');
+      return outcome as {state:'updated'|'current';version:number};
+    };
+    const result=await this.native(s,async(native,ref,copy)=>updated(await native.update(ref,copy)),false,
+      async(worker,ref)=>{const outcome=await worker.update?.(ref);return outcome&&updated(outcome);});
+    return {...s,state:result.state,version:result.version};
+  }
+  /** Drops local changes and checks out the latest version again. */
+  async discard(s:Scope) {
+    const status=await this.native(s,(native,ref,copy)=>native.discard(ref,copy));
+    return {...s,state:'discarded',...this.view(status)};
+  }
+  /** Stops the worker. `release` also ends the checkout and deletes the copy; a modified copy needs `force`. */
+  async close(s:Scope,options:{release?:boolean;force?:boolean}={}) {
+    if(!options.release)return this.ordered(s,async()=>{
+      const record=await this.record(s);if(!record)failure('coordinator.notFound','No context for this session and target.',{...s});
+      await this.stopWorker(s);if(!record.closedAt)await this.save({...record,closedAt:new Date().toISOString()});
+      return {...s,state:'closed',released:false};
+    });
+    return this.native(s,async(native,ref,copy)=>{
+      // Ghidra refuses to release a modified copy without force, and says whether a forced release dropped changes.
+      let released:{modified:boolean};
+      try{released=await native.release(ref,copy,Boolean(options.force));}
+      catch(error){
+        if((error as {code?:unknown}).code==='native.modified')failure('coordinator.modified','The working copy has unpublished changes; merge them, discard them, or close with --force.',{...s,state:'modified'});
+        throw error;
+      }
+      await rm(this.recordPath(s),{force:true});
+      return {...s,state:'closed',released:true,discardedChanges:released.modified};
+    },true);
+  }
+  async status(s:Scope) {
+    return this.ordered(s,async()=>{
+      const record=await this.record(s);if(!record)failure('coordinator.notFound','No context for this session and target.',{...s});
+      const base={...s,name:record.name,sha256:record.sha256,mode:record.mode,state:record.closedAt?'closed':'open',worker:this.running.has(this.key(s))?'running':'stopped'};
+      // Read-only: the checkout is compared with a Ghidra Server that already runs; nothing is created or started.
+      let server:{running:HubStatus['ghidra'];project?:HubProject|undefined};
+      try{server=await this.withHub(async(hub,fresh)=>({running:(fresh&&hub.connectedStatus?hub.connectedStatus:await hub.status()).ghidra,project:await this.existingProject(hub)}));}
+      catch(error){if(isUnavailable(error))return {...base,hub:'unavailable'};throw error;}
+      const {native,runtimeFingerprint}=await this.o.native(),{running,project}=server;
+      if(!running.running||running.runtimeFingerprint!==runtimeFingerprint||!project)return {...base,hub:'available',server:'stopped'};
+      const ref:RepositoryRef={host:running.host,port:running.port,runtimeFingerprint,repository:project.repository};
+      return {...base,hub:'available',server:'running',...this.view(await this.modified(s,await native.status(ref,this.copy(s))))};
+    });
+  }
+  /** Contexts on this machine, from the working copy records. */
+  async contexts(session?:string):Promise<(ContextRecord&{worker:'running'|'stopped'})[]> {
+    const sessions=session?[session]:await readdir(this.paths.contexts).catch(error=>{if(error.code==='ENOENT')return [] as string[];throw error;});
+    const result=[];
+    for(const name of sessions.sort()){
+      const files=await readdir(join(this.paths.contexts,name)).catch(error=>{if(error.code==='ENOENT'||error.code==='ENOTDIR')return [] as string[];throw error;});
+      for(const file of files.filter(f=>f.endsWith('.json')).sort()){
+        const record=await this.record({session:name,target:file.slice(0,-5)});
+        if(record)result.push({...record,worker:this.running.has(this.key(record))?'running' as const:'stopped' as const});
+      }
+    }
+    return result;
+  }
+  /** The original input of a target, downloaded from the hub into the installation cache. */
+  async targetFile(targetId:string):Promise<string> {
+    const {hub,target}=await this.withHub(async hub=>({hub,target:await hub.target((this.hubProject??=await hub.project(this.o.project)).id,targetId)}));
+    try{return await this.download(hub,target);}catch(error){throw this.surface(error);}
+  }
+  private async download(hub:HubClient,target:HubTarget):Promise<string> {
+    const path=this.paths.blobCache(target.sha256);
+    if((await stat(path).catch(()=>undefined))?.isFile()){const now=new Date();await utimes(path,now,now).catch(()=>{});return path;}
+    await mkdir(dirname(path),{recursive:true});await hub.getBlob(target.sha256,path);
+    return path;
+  }
+  /**
+   * Releases unmodified copies of closed contexts, and cached binaries that no open context of this profile uses and that
+   * were not used for BLOB_CACHE_GRACE_MS (the cache is shared by every profile of the installation; a removed binary is
+   * downloaded again when needed). Files in use are skipped and reported.
+   */
+  async gc(options:{dryRun?:boolean;now?:number}={}) {
+    const records=await this.contexts(),released:Scope[]=[],retained:(Scope&{reason:string})[]=[],removedBlobs:string[]=[],skippedBlobs:{sha256:string;reason:string}[]=[];
+    const closed=records.filter(r=>r.closedAt);
+    if(closed.length){
+      const {native,ref}=await this.repository();
+      for(const r of closed){const s={session:r.session,target:r.target};
+        await this.ordered(s,async()=>{
+          if(options.dryRun){
+            if((await native.status(ref,this.copy(s))).modified)retained.push({...s,reason:'modified'});else released.push(s);
+            return;
+          }
+          // Ghidra refuses to release a modified copy: that copy is kept.
+          try{await native.release(ref,this.copy(s),false);}
+          catch(error){if((error as {code?:unknown}).code==='native.modified'){retained.push({...s,reason:'modified'});return;}throw error;}
+          await rm(this.recordPath(s),{force:true});released.push(s);
+        });
+      }
+    }
+    const used=new Set(records.filter(r=>!r.closedAt).map(r=>r.sha256)),cache=dirname(dirname(this.paths.blobCache('00'))),now=options.now??Date.now();
+    for(const prefix of (await readdir(cache).catch(()=>[] as string[])).filter(p=>/^[a-f0-9]{2}$/.test(p)))
+      // Only finished entries: `.download-*` temporaries belong to a download in progress.
+      for(const blob of (await readdir(join(cache,prefix)).catch(()=>[] as string[])).filter(b=>/^[a-f0-9]{64}$/.test(b)&&b.startsWith(prefix))){
+        if(used.has(blob))continue;
+        const path=join(cache,prefix,blob),modified=await stat(path).then(st=>st.isFile()?st.mtimeMs:undefined,()=>undefined);
+        if(modified===undefined||now-modified<BLOB_CACHE_GRACE_MS)continue;
+        if(!options.dryRun)try{await rm(path,{force:true});}
+          catch(error){skippedBlobs.push({sha256:blob,reason:(error as NodeJS.ErrnoException).code==='EBUSY'||(error as NodeJS.ErrnoException).code==='EPERM'?'in use':(error as Error).message});continue;}
+        removedBlobs.push(blob);
+      }
+    return {state:options.dryRun?'preview':'collected',released,retained,removedBlobs,skippedBlobs};
+  }
+  /** Stops every worker of this owner (IPC owner shutdown or profile change). Working copies stay. */
+  async dispose(){
+    await Promise.allSettled([...this.running.keys()].map(key=>{const [session,target]=key.split('/') as [string,string];return this.ordered({session,target},()=>this.stopWorker({session,target}));}));
+  }
+}

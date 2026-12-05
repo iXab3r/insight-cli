@@ -1,0 +1,160 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {cp,mkdtemp,rm,stat,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {nativeInputs} from '../src/native-inputs.js';
+import {JvmNativeGhidra,nativeRuntime} from '../src/native/index.js';
+import type {NativeWorker,RepositoryRef,WorkingCopy} from '../src/native/contract.js';
+import {compileTestServer,startTestServer,tinyPe,type TestServer} from './native-wc-fixture.js';
+
+// Real Ghidra on disposable data: a no-auth Ghidra Server started here, two clients with their own user names.
+const home=process.env.INSIGHT_TEST_GHIDRA_HOME,java=process.env.INSIGHT_TEST_JAVA;
+const skip=!home||!java?'Native working-copy test: set INSIGHT_TEST_GHIDRA_HOME and INSIGHT_TEST_JAVA':false;
+const PORT=23350,MOVED=23360,REPOSITORY='insight_wc_test',PROGRAM='/t_wc.bin';
+
+const brief=(s:{version:number;latestVersion:number;modified:boolean})=>({version:s.version,latestVersion:s.latestVersion,modified:s.modified});
+async function rejectsWith(promise:Promise<unknown>,code:string){await assert.rejects(promise,(e:{code?:string})=>{assert.equal(e.code,code);return true;});}
+
+test('working copies publish, merge, refuse conflicts, re-bind and release with native Ghidra',{skip,timeout:1_800_000},async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'insight-wc-'));
+  let server:TestServer|undefined;
+  const layers:JvmNativeGhidra[]=[];
+  t.after(async()=>{await Promise.all(layers.map(l=>l.close()));await server?.stop();await rm(directory,{recursive:true,force:true,maxRetries:5,retryDelay:500});});
+  const inputs=await nativeInputs({java,ghidraHome:home});
+  const classes=await compileTestServer(inputs,join(directory,'server'));
+  server=await startTestServer(inputs,classes,join(directory,'data'),PORT,REPOSITORY,join(directory,'server-home-1'));
+  const client=async(user:string)=>{const layer=new JvmNativeGhidra(await nativeRuntime(inputs,join(directory,'helpers'),join(directory,'temp-'+user),undefined,user));layers.push(layer);return layer;};
+  const alice=await client('alice.HOSTA'),bob=await client('bob.HOSTB');
+  let repo:RepositoryRef={host:'127.0.0.1',port:PORT,runtimeFingerprint:inputs.fingerprint,repository:REPOSITORY};
+  const a:WorkingCopy={root:join(directory,'copies','a'),programPath:PROGRAM},b:WorkingCopy={root:join(directory,'copies','b'),programPath:PROGRAM};
+  const call=(w:NativeWorker,method:'GET'|'POST',path:string,p:Record<string,unknown>={})=>w.request(method,path,{program:PROGRAM,...p}) as Promise<Record<string,unknown>>;
+  const edit=async(n:JvmNativeGhidra,copy:WorkingCopy,action:(w:NativeWorker)=>Promise<unknown>)=>{
+    // Unsaved edits are reported by the worker until a save writes them into the copy.
+    const w=await n.startWorker(copy,'headless');try{await action(w);assert.equal(await w.changed?.(),true);await w.save();assert.equal(await w.changed?.(),false);}finally{await w.stop();}
+  };
+  const rename=(n:JvmNativeGhidra,copy:WorkingCopy,from:string,to:string)=>edit(n,copy,async w=>assert.equal((await call(w,'POST','/rename_function',{old_name:from,new_name:to})).status,'success'));
+  const view=async(n:JvmNativeGhidra,copy:WorkingCopy)=>{
+    const w=await n.startWorker(copy,'headless');
+    try{
+      const functions=(await call(w,'GET','/find_functions')).functions as {name:string;address:string}[];
+      const comment=(await call(w,'GET','/get_comment',{address:'0x401000'})).eol??null;
+      return {names:Object.fromEntries(functions.map(f=>[f.address,f.name])),comment};
+    }finally{await w.stop();}
+  };
+
+  // First writer wins; the second import is discarded.
+  const pe=join(directory,'tiny.exe');await writeFile(pe,tinyPe());
+  assert.equal(await alice.exists(repo,PROGRAM),false);
+  assert.deepEqual(await alice.importPublish({repository:repo,file:pe,programPath:PROGRAM,name:'tiny.exe',analysis:true,timeoutSeconds:300}),{state:'published',version:1});
+  assert.deepEqual(await bob.importPublish({repository:repo,file:pe,programPath:PROGRAM,name:'tiny.exe',analysis:false}),{state:'exists',version:1});
+  assert.equal(await bob.exists(repo,PROGRAM),true);
+
+  // Checkouts are idempotent and owned by each client's user.
+  const first=await alice.checkout(repo,a);
+  assert.deepEqual({...first,checkoutId:null},{checkedOut:true,version:1,latestVersion:1,modified:false,checkoutId:null});
+  assert.equal((await alice.checkout(repo,a)).checkoutId,first.checkoutId);
+  assert.equal((await bob.checkout(repo,b)).version,1);
+  assert.equal((await view(alice,a)).names['00401010'],'FUN_00401010');
+
+  // Non-conflicting edits on both sides: the second check-in merges natively.
+  await rename(alice,a,'FUN_00401010','alpha_from_alice');
+  await edit(bob,b,async w=>assert.equal((await call(w,'POST','/set_comment',{address:'0x401000',comment:'note from bob',type:'eol'})).status,'success'));
+  assert.equal((await alice.status(repo,a)).modified,true);
+  assert.deepEqual(await alice.checkin(repo,a,'alice renames'),{state:'published',version:2});
+  assert.deepEqual(await alice.checkin(repo,a,'alice renames'),{state:'unchanged',version:2});
+  assert.deepEqual(brief(await bob.status(repo,b)),{version:1,latestVersion:2,modified:true});
+  assert.deepEqual(await bob.checkin(repo,b,'bob comments'),{state:'published',version:3});
+  const merged=await view(bob,b);
+  assert.equal(merged.names['00401010'],'alpha_from_alice');assert.equal(merged.comment,'note from bob');
+  assert.deepEqual(await alice.update(repo,a),{state:'updated',version:3});
+  assert.deepEqual(await alice.update(repo,a),{state:'current',version:3});
+  assert.equal((await view(alice,a)).comment,'note from bob');
+
+  // Conflicting renames: Ghidra would ask a person, so nothing is decided and the copy keeps its work.
+  await rename(alice,a,'FUN_00401020','gamma_from_alice');
+  await rename(bob,b,'FUN_00401020','gamma_from_bob');
+  assert.deepEqual(await alice.checkin(repo,a,'alice gamma'),{state:'published',version:4});
+  const refused=await bob.checkin(repo,b,'bob gamma');
+  assert.equal(refused.state,'conflict');
+  assert.deepEqual(brief(await bob.status(repo,b)),{version:3,latestVersion:4,modified:true});
+  assert.equal((await bob.update(repo,b)).state,'conflict');
+  assert.equal((await view(bob,b)).names['00401020'],'gamma_from_bob');
+  const discarded=await bob.discard(repo,b);
+  assert.deepEqual({...discarded,checkoutId:null},{checkedOut:true,version:4,latestVersion:4,modified:false,checkoutId:null});
+  assert.equal((await view(bob,b)).names['00401020'],'gamma_from_alice');
+
+  // A running worker holds its copy through Ghidra's project lock.
+  const worker=await alice.startWorker(a,'headless');
+  try{
+    await rejectsWith(alice.checkin(repo,a,'busy'),'native.busy');
+    const other=new JvmNativeGhidra(alice.runtime);layers.push(other);await rejectsWith(other.update(repo,a),'native.busy');
+    assert.equal((await alice.status(repo,a)).version,4);
+    await assert.rejects(alice.startWorker(a,'headless'));
+  }finally{await worker.stop();}
+
+  // The server moves to another port: the copy re-binds and keeps its unpublished edits.
+  await rename(alice,a,'entry','entry_from_alice');
+  await server.stop();server=undefined;
+  server=await startTestServer(inputs,classes,join(directory,'data'),MOVED,REPOSITORY,join(directory,'server-home-2'));
+  repo={...repo,port:MOVED};
+  assert.deepEqual(brief(await alice.status(repo,a)),{version:4,latestVersion:4,modified:true});
+  assert.equal((await alice.checkout(repo,a)).modified,true);
+  assert.deepEqual(await alice.checkin(repo,a,'after move'),{state:'published',version:5});
+  assert.deepEqual(await bob.update(repo,b),{state:'updated',version:5});
+  assert.equal((await view(bob,b)).names['00401000'],'entry_from_alice');
+
+  // A check-in whose reply was lost after the server committed it: the copy still has its old base and its changes
+  // (simulated by restoring the copy as it was before the check-in). Repeating merge finds its own version and
+  // publishes nothing again.
+  await rename(alice,a,'entry_from_alice','entry_lost_reply');
+  const before=join(directory,'before-checkin');await cp(a.root,before,{recursive:true});
+  assert.deepEqual(await alice.checkin(repo,a,'lost reply'),{state:'published',version:6});
+  await rm(a.root,{recursive:true,force:true});await cp(before,a.root,{recursive:true});
+  // (The server's checkout record already names version 6 here; after a real lost reply it still names 5. The copy's own base is 5 either way.)
+  assert.deepEqual([(await alice.status(repo,a)).latestVersion,(await alice.status(repo,a)).modified],[6,true]);
+  assert.deepEqual(await alice.checkin(repo,a,'lost reply'),{state:'published',version:6});
+  assert.deepEqual(brief(await alice.status(repo,a)),{version:6,latestVersion:6,modified:false});
+  assert.deepEqual(await alice.checkin(repo,a,'lost reply'),{state:'unchanged',version:6});
+  assert.equal((await view(alice,a)).names['00401000'],'entry_lost_reply');
+
+  // Release refuses unpublished work unless forced, ends the checkout and deletes the copy; repeating is a no-op.
+  assert.deepEqual(await bob.release(repo,b,false),{modified:false});
+  await assert.rejects(stat(b.root));
+  await rename(alice,a,'entry_lost_reply','entry_unpublished');
+  await rejectsWith(alice.release(repo,a,false),'native.modified');
+  assert.deepEqual(await alice.release(repo,a,true),{modified:true},'a forced release says it dropped changes');
+  await assert.rejects(stat(a.root));
+  assert.deepEqual(await alice.release(repo,a,true),{modified:false});
+  assert.deepEqual(await alice.status(repo,a),{checkedOut:false,version:0,latestVersion:6,modified:false,checkoutId:null});
+
+  // Inside running workers: check-in and Update run on the open program, which stays open and shows the new version.
+  const c:WorkingCopy={root:join(directory,'copies','c'),programPath:PROGRAM},d:WorkingCopy={root:join(directory,'copies','d'),programPath:PROGRAM};
+  await alice.checkout(repo,c);await bob.checkout(repo,d);
+  const names=async(w:NativeWorker)=>Object.fromEntries(((await call(w,'GET','/find_functions')).functions as {name:string;address:string}[]).map(f=>[f.address,f.name]));
+  const renameIn=async(w:NativeWorker,from:string,to:string)=>assert.equal((await call(w,'POST','/rename_function',{old_name:from,new_name:to})).status,'success');
+  const wc=await alice.startWorker(c,'headless'),wd=await bob.startWorker(d,'headless');
+  try{
+    await renameIn(wc,'entry_lost_reply','entry_in_worker');await wc.save();
+    assert.deepEqual(await wc.checkin!(repo,'in worker'),{state:'published',version:7});
+    assert.deepEqual(await wc.checkin!(repo,'in worker'),{state:'unchanged',version:7});
+    assert.deepEqual(await wd.update!(repo),{state:'updated',version:7});
+    assert.deepEqual(await wd.update!(repo),{state:'current',version:7});
+    assert.equal((await names(wd))['00401000'],'entry_in_worker');
+    // Conflicting edits: the worker's check-in is refused and its open program keeps the local change.
+    await renameIn(wc,'gamma_from_alice','gamma_c');await wc.save();
+    assert.deepEqual(await wc.checkin!(repo,'gamma c'),{state:'published',version:8});
+    await renameIn(wd,'gamma_from_alice','gamma_d');await wd.save();
+    assert.equal((await wd.checkin!(repo,'gamma d'))?.state,'conflict');
+    assert.equal((await names(wd))['00401020'],'gamma_d');
+    // Unsaved changes or another repository address: the worker declines and changes nothing.
+    await renameIn(wc,'entry_in_worker','entry_unsaved');
+    assert.equal(await wc.checkin!(repo,'unsaved'),undefined);
+    await wc.save();
+    assert.equal(await wc.checkin!({...repo,port:repo.port+1},'elsewhere'),undefined);
+    assert.equal((await names(wc))['00401000'],'entry_unsaved');
+  }finally{await wc.stop();await wd.stop();}
+  assert.deepEqual(brief(await alice.status(repo,c)),{version:8,latestVersion:8,modified:true});
+  assert.deepEqual(brief(await bob.status(repo,d)),{version:7,latestVersion:8,modified:true});
+  assert.deepEqual(await alice.checkin(repo,c,'after worker'),{state:'published',version:9});
+});

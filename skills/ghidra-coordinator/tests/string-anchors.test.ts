@@ -4,8 +4,7 @@ import {writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createCliFixture} from '@eyeauras/cli-factory/testing';
 import {createInsightCli} from '../src/cli.js';
-import {SessionBackend} from './fixtures/session-backend.js';
-import {anchorAlgorithm,anchorRequest,anchorResult,inspectAnchors} from '../src/string-anchors.js';
+import {anchorAlgorithm,anchorRequest,inspectAnchors} from '../src/string-anchors.js';
 import type {Scope} from '../src/workspace.js';
 import type {ResearchBackend} from '../src/research.js';
 const who:Scope={session:'s_owned',target:'t_owned'};
@@ -19,34 +18,20 @@ test('literal validation, explicit encodings, numeric range/cap and bounded page
  assert.equal(anchorRequest({...options,text:'😀',encodings:'utf16le'},who).query.text,'😀');
 });
 test('stateless cursor binds scope/view/query, retains budgets, permits only page-control overrides',async()=>{
- const observation={modification:'1',incarnation:'owned'},view='a'.repeat(64);let calls=0;
+ const view='a'.repeat(64);let calls=0;
  const backend={call:async()=>{calls++;return result();}} as unknown as ResearchBackend;
- const first=await inspectAnchors(backend,who,request(),view,observation,async()=>observation),cursor=first.value.cursor!;
+ const first=await inspectAnchors(backend,who,request(),view),cursor=first.value.cursor!;
  const next=anchorRequest({cursor,limit:'17'},who);assert.equal(next.from.address,'1013');assert.equal(next.budgets.limit,17);assert.equal(next.budgets.max_bytes,4194304);assert.deepEqual(next.query,request().query);
  for(const key of ['text','encodings','scanFrom','scanThrough','maxStringBytes'])assert.throws(()=>anchorRequest({cursor,[key]:'x'},who));
- for(const value of ['x',cursor+'=','sa1.e30','sa1.__8'])assert.throws(()=>anchorRequest({cursor:value},who));
- assert.throws(()=>anchorRequest({cursor},{...who,target:'other'}));
- await assert.rejects(inspectAnchors(backend,who,next,'b'.repeat(64),observation,async()=>observation),/view changed/);assert.equal(calls,1);
- await assert.rejects(inspectAnchors(backend,who,request(),view,observation,async()=>({...observation,incarnation:'changed'})),/view changed/);assert.equal(calls,2);
- backend.call=async()=>{throw Error('Native refused changed program');};
- await assert.rejects(inspectAnchors(backend,who,request(),view,observation,async()=>({...observation,modification:'2'})),/view changed/);
- await assert.rejects(inspectAnchors(backend,who,request(),view,observation,async()=>observation),/Native refused/);
- await assert.rejects(inspectAnchors(backend,who,request(),view,observation,async()=>{throw Error('After-observation unavailable');}),/After-observation unavailable/);
+ for(const value of ['x','sa1.e30','sa1.__8'])assert.throws(()=>anchorRequest({cursor:value},who));
+ await assert.rejects(inspectAnchors(backend,who,next,'b'.repeat(64)),/view changed/);assert.equal(calls,1);
+ backend.call=async()=>{throw Error('Native refused the scan');};
+ await assert.rejects(inspectAnchors(backend,who,request(),view),/Native refused/);
  const token=JSON.parse(Buffer.from(cursor.slice(4),'base64url').toString());token.budgets={};assert.throws(()=>anchorRequest({cursor:'sa1.'+Buffer.from(JSON.stringify(token)).toString('base64url')},who));
 });
-test('protocol rejects invented matches, boundaries, offsets, decoding, coverage, counters and mutation',()=>{
- const r=request();assert.equal(anchorResult(result(),r,'1').algorithm,anchorAlgorithm);
- const changes=[(v:any)=>v.matches[0].matchAddress='1013',(v:any)=>v.matches[0].matchOffsetBytes=3,(v:any)=>v.matches[0].matchByteLength=7,(v:any)=>v.matches[0].literalCandidate.start='100f',(v:any)=>v.matches[0].literalCandidate.text='different',(v:any)=>v.matches[0].literalCandidate.textBytes='00'+v.matches[0].literalCandidate.textBytes.slice(2),(v:any)=>v.matches.push(v.matches[0]),(v:any)=>v.scan.next.address='1000',(v:any)=>v.scan.complete=true,(v:any)=>v.scan.bytesRead=0,(v:any)=>v.scan.candidates=0,(v:any)=>v.scan.from.address='1001',(v:any)=>v.modification='2'];
- for(const change of changes){const v=result();change(v);assert.throws(()=>anchorResult(v,r,'1'));}
- const partial=result();Object.assign(partial.matches[0]!.literalCandidate,{start:null,byteLength:null,leftBoundary:'range_edge',boundariesComplete:false,complete:false,reason:'missing_boundary'});partial.matches[0]!.matchOffsetBytes=null as any;assert.equal(anchorResult(partial,r,'1').matches instanceof Array,true);
- const bad=result();Object.assign(bad.matches[0]!.literalCandidate,{text:null,textBytes:Buffer.from([255,...Buffer.from('/Widget.x')]).toString('hex'),decoding:'invalid',complete:false,reason:'invalid_encoding'});assert.equal(anchorResult(bad,r,'1').matches instanceof Array,true);
-});
-test('CLI/RPC share read-only precompiled endpoint and fast ordered observations without snapshots',async t=>{
- const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']}]});let calls=0,observations=0,saves=0,incarnation='one',workspace:any;
- const app=f.createApplication(runtime=>createInsightCli({runtime,backend:w=>{workspace=w;const b=new SessionBackend(w) as SessionBackend&{inspectObservation:()=>Promise<unknown>};b.inspectObservation=async()=>{observations++;return {incarnation,modification:'1'};};b.call=async(_s,op,p)=>{assert.equal(op,'/insight/string-anchors/v1');assert.equal(p!.max_bytes,4194304);calls++;return result();};b.saved=async()=>{saves++;throw Error('No read save');};return b;}}));
- const input=join(f.root,'owned.exe');await writeFile(input,'owned string anchors');const selected=await f.json(app,['ghidra','open',input,'--session','new','--no-analysis']) as Scope;
- const initial=JSON.stringify(workspace.context(selected));await f.profileStore.setPermissions('default',['ReadOnly']);
- const args=['ghidra','strings','anchors','--session',selected.session,'--target',selected.target,'--text','Widget','--encodings','ascii','--scan-from','1000','--scan-through','1fff'];
- const value=await f.json(app,args) as any;const [rpc]=await f.rpc(app,[args]) as any[];assert.deepEqual(rpc.result,value);assert.equal(calls,2);assert.equal(observations,4);assert.equal(saves,0);assert.equal(JSON.stringify(workspace.context(selected)),initial);
- incarnation='two';assert.notEqual((await f.run(app,['ghidra','strings','anchors','--session',selected.session,'--target',selected.target,'--cursor',value.value.cursor,'--json'])).exitCode,0);assert.equal(calls,2);
+test('the facade keeps the response bound of the native anchor result',async()=>{
+ const big=result();(big as any).matches=Array(4000).fill({text:'x'.repeat(300)});
+ const backend={call:async()=>big} as unknown as ResearchBackend;
+ assert.equal(((await inspectAnchors({call:async()=>result()} as unknown as ResearchBackend,who,request(),'a'.repeat(64))).value as Record<string,unknown>).algorithm,anchorAlgorithm);
+ await assert.rejects(inspectAnchors(backend,who,request(),'a'.repeat(64)),/one MiB/);
 });

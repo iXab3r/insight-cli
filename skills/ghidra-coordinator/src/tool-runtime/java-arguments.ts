@@ -1,18 +1,13 @@
 import {writeFile,realpath} from 'node:fs/promises';
 import {join,win32} from 'node:path';
-import {execFile} from 'node:child_process';
-import {promisify} from 'node:util';
-const exec=promisify(execFile);
+import {windowsHelperRun} from './windows-helper.js';
 
 /** The Windows java launcher uses ACP, while Java 21 javac reads UTF-8 @files. */
 export async function encodeJavaLauncherFile(value:string):Promise<Buffer> {
  if(!/[^\x00-\x7f]/.test(value))return Buffer.from(value,'ascii');
- // Fixed script; text travels over stdin, never through PowerShell's command parser.
- // Match the native launcher without silently replacing unmappable path characters.
- const script='[Console]::InputEncoding=[Text.UTF8Encoding]::new($false,$true);$s=[Console]::In.ReadToEnd();$e=[Text.Encoding]::GetEncoding([Text.Encoding]::Default.CodePage,[Text.EncoderExceptionFallback]::new(),[Text.DecoderExceptionFallback]::new());[Console]::Out.Write([Convert]::ToBase64String($e.GetBytes($s)))';
- const pending=exec(join(process.env.SystemRoot??'C:\\Windows','System32/WindowsPowerShell/v1.0/powershell.exe'),['-NoProfile','-NonInteractive','-Command',script],{windowsHide:true,timeout:15000,maxBuffer:Math.max(4096,Buffer.byteLength(value)*4)});
- pending.child.stdin?.on('error',()=>{});pending.child.stdin?.end(value,'utf8');
- try{return Buffer.from((await pending).stdout.trim(),'base64');}
+ // The packaged helper encodes stdin to the ANSI code page and fails on unmappable characters instead of
+ // silently replacing them, matching the native launcher.
+ try{return await windowsHelperRun(['ansi-encode'],Buffer.from(value,'utf8'),Math.max(4096,Buffer.byteLength(value)*4));}
  catch{throw new Error('Java classpath cannot be encoded for the Windows launcher; no process was started. Inspect the retained run and the JDK system-code-page path restrictions.');}
 }
 

@@ -9,7 +9,7 @@ const packages={
  'dotnet-trace':'ef17f25724a55f9685bfaf8506a778ea87c2b62783eca2ca73263226128b0d4e',
 } as const;
 export type DiagnosticTool=keyof typeof packages;
-export function diagnosticsInstaller(tool:DiagnosticTool,c:CommandContext){return new ToolInstaller(c,{id:tool,primary:'tool',noticeFiles:{'notices/LICENSE.TXT':readFileSync(new URL('../../runtime/notices/diagnostics-10.0.750501.txt',import.meta.url),'utf8')},components:()=>{
+export function diagnosticsInstaller(tool:DiagnosticTool,c:CommandContext){return new ToolInstaller(c,{id:tool,primary:'tool',noticeFiles:()=>({'notices/LICENSE.TXT':readFileSync(new URL('../../runtime/notices/diagnostics-10.0.750501.txt',import.meta.url),'utf8')}),components:()=>{
  if(process.platform!=='darwin'||process.arch!=='arm64')fail('unsupported','Managed diagnostics are currently verified on macOS ARM64; use an external compatible executable on another supported native platform.');
  return {tool:catalogArtifact(packages[tool]),dotnet:dotnetArtifact()};
 },launch:roots=>dotnetLaunch(roots.dotnet!,join(roots.tool!,tool+'.dll')),probe:async(launch,context)=>{

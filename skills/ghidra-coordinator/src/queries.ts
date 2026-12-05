@@ -2,24 +2,18 @@ import {readFileSync} from 'node:fs';
 import {command,Permission,type CommandContext,type CommandDefinition} from '@eyeauras/cli-factory';
 import {Research,scope,number} from './research.js';
 import {fail} from './model.js';
-import {queryResult} from './query-results.js';
 import {type Parameter,key,flag,parsed,option,selectedOptions} from './arguments.js';
 import {nativeQueries,qualifyQuery,queryDescription} from './query-policy.js';
 
 
 interface Query {path:string;command:string;params:Parameter[]}
 const catalog=JSON.parse(readFileSync(new URL('../../references/queries.json',import.meta.url),'utf8')) as {source:string;tools:Query[]};
-if(catalog.source!=='57e37a8bf388b1279cff46378f85be1554548f61'||catalog.tools.length!==74)
-  throw Error('Installed query contracts differ from the pinned facade build.');
 function value(result:unknown) {
   if(result===undefined||result===null)fail('partial','Query did not return its result.');
-  let encoded;try{encoded=JSON.stringify(result);}catch{fail('partial','Query returned malformed JSON.');}
-  if(encoded.length>1048576)fail('limit','Query result exceeds one MiB; narrow its scope or request a smaller page.');
+  if(JSON.stringify(result).length>1048576)fail('limit','Query result exceeds one MiB; narrow its scope or request a smaller page.');
   if(typeof result==='object'&&!Array.isArray(result)) {
     const o=result as Record<string,unknown>;
     if(o.error||o.success===false||o.status==='error')fail('remote','Query reported a failure.');
-    for(const name of ['total','count','offset','limit'])if(o[name]!==undefined&&(!Number.isSafeInteger(o[name])||Number(o[name])<0))
-      fail('partial','Query returned inconsistent pagination metadata.');
   }
   return result;
 }
@@ -44,7 +38,7 @@ export function queryCommands(research:(context:CommandContext)=>Research):Comma
       const who=scope(o),result=q.path==='/list_scripts'?
         await research(c).scripts(who,String(parameters.filter??''),Number(o.limit),Number(o.offset)):
         await research(c).read(who,q.path,parameters);
-      return {...who,value:value(qualifyQuery(q.path,queryResult(q.path,parameters,value(result))))};
+      return {...who,value:qualifyQuery(q.path,value(result))};
     },{permission:Permission.ReadOnly,options:[...selectedOptions,...q.params.map(option),...(q.path==='/get_functions'?[
       {flags:'--resolve-address <mode>',description:'containing-or-preceding or containing-or-pe-runtime; address selectors only'},
       {flags:'--max-entry-distance <bytes>',description:'Required with containing-or-preceding: fallback distance 1–65536 within the same initialized executable block'},

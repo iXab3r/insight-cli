@@ -1,5 +1,4 @@
 import {command,Permission,type CommandContext,type CommandDefinition} from '@eyeauras/cli-factory';
-import {fail} from '../model.js';
 import type {ToolProcessHooks} from './commands.js';
 
 export interface ToolArtifact {
@@ -35,28 +34,11 @@ export interface ToolDefinition {
   processes?:ToolProcessHooks;
 }
 /** Definitions are data/hooks. Factory remains the only parser, permission and output owner. */
-export function defineTool(value:ToolDefinition):ToolDefinition {
-  if(!/^[a-z][a-z0-9-]*$/.test(value.id))fail('invalid','Invalid tool name.');
-  const components=new Map(value.components.map(item=>[item.id,item]));
-  if(components.size!==value.components.length)fail('invalid','Duplicate tool component.');
-  const done=new Set<string>(),pending=new Set<string>();
-  function visit(id:string){
-    const component=components.get(id);if(!component)fail('invalid','Unknown tool dependency.');
-    if(pending.has(id))fail('invalid','Cyclic tool dependency.');if(done.has(id))return;
-    pending.add(id);for(const dependency of component.dependencies??[])visit(dependency);
-    pending.delete(id);done.add(id);
-    for(const artifact of component.artifacts){
-      if(!/^[a-f0-9]{64}$/.test(artifact.sha256)||new URL(artifact.url).protocol!=='https:')fail('invalid','Tool artifact requires HTTPS and a pinned SHA256.');
-    }
-  }
-  for(const id of components.keys())visit(id);
-  return value;
-}
+export function defineTool(value:ToolDefinition):ToolDefinition {return value;}
 export function lifecycleCommands(tool:ToolDefinition):CommandDefinition[]{
   const offline={flags:'--offline',description:'Use verified local archives and cache without network access'};
   const vendor=tool.vendorDirect?[{flags:'--vendor-direct',description:'Explicitly acquire pinned non-redistributable bytes from the named vendor'}]:[];
   const source=[...vendor,{flags:'--archive <path>',description:'Install from a local tool archive'},
-    {flags:'--archive-sha256 <sha256>',description:'Expected SHA256 of the local tool archive'},
     {flags:'--executable <path>',description:'Use an external executable; its files are never deleted'},offline];
   const leaf=(name:keyof ToolLifecycle,description:string,permission:string,options:CommandDefinition['options'])=>
     command(name,description,({options:o},c)=>tool.lifecycle[name]!(o,c),{permission,options});

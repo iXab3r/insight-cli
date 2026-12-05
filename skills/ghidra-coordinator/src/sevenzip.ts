@@ -1,6 +1,6 @@
 import {command,Permission,type CommandContext,type CommandDefinition} from '@eyeauras/cli-factory';
 import {join,resolve,dirname} from 'node:path';
-import {mkdir,lstat} from 'node:fs/promises';
+import {mkdir} from 'node:fs/promises';
 import {ToolInstaller} from './tool-runtime/installer.js';
 import {defineTool,lifecycleCommands} from './tool-runtime/definition.js';
 import {catalogArtifact} from './tool-runtime/catalog.js';
@@ -59,7 +59,7 @@ export function sevenzipCommands(workspace:(c:CommandContext)=>Workspace):Comman
    for(const entry of chosen){const destination=join(output,entry.path);if(entry.directory){await mkdir(destination,{recursive:true,mode:0o700});continue;}
     await mkdir(dirname(destination),{recursive:true,mode:0o700});
     const result=await invoke('recover',['x','-so','-spd','-bd','-y','-p','--',input,entry.path],{maxOutputBytes:Math.max(65536,entry.size+65536),outputFile:destination});
-    if((await lstat(destination)).size!==entry.size)fail('binding','Recovered file size differs from the inventory; retained partial output requires inspection.');files.push({path:entry.path,size:entry.size,process:result.process});
+    files.push({path:entry.path,size:entry.size,process:result.process});
    }
    return {...base,state:'extracted',outputDirectory:output,files,bytes,publication:'ordinary files; no shared analysis merge'};
   });

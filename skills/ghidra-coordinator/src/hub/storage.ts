@@ -1,0 +1,39 @@
+// `hub storage move` (docs/HUB.md, Storage and garbage collection): copy a stopped hub's data root, and only then let
+// the caller switch the setting. The source lock is held for the whole copy.
+import {rename,rm} from 'node:fs/promises';
+import {isAbsolute,relative,resolve} from 'node:path';
+import {hubPaths} from '../core/layout.js';
+import {acquireHubLock} from './lock.js';
+import {copyTree,exists,listFiles} from './repository.js';
+import {hubError,invalid} from './settings.js';
+
+/** Derived state that a hub rebuilds (compiled wrapper, JVM home), the lock, and interrupted imports are not moved. */
+const derived=(path:string)=>/^(hub\.lock(-.*)?|runtime|incoming)(\/|$)/.test(path);
+const inside=(parent:string,child:string)=>{const r=relative(parent,child);return r===''||!!r&&!r.startsWith('..')&&!isAbsolute(r);};
+
+/**
+ * Copies the data root. `whileLocked` (e.g. switching the setting to the destination) runs while the
+ * source hub.lock is still held, so no hub can start on the source between the copy and the switch.
+ */
+export async function copyDataRoot(source:string,destination:string,whileLocked?:()=>Promise<void>):Promise<{files:number;bytes:number}>{
+  source=resolve(source);destination=resolve(destination);
+  if(inside(source,destination)||inside(destination,source))invalid('The new hub data root must not contain or lie inside the current one.');
+  if(!await exists(source))invalid(`Hub data root ${source} does not exist.`);
+  if(await exists(destination)&&(await listFiles(destination)).length)invalid(`${destination} exists and is not empty.`);
+  const lock=await acquireHubLock(hubPaths(source).lock,0);
+  if(!lock)throw hubError('hub.unavailable','The hub still runs on '+source+'; it must be stopped for the move.');
+  try{
+    const stage=destination+'.partial';await rm(stage,{recursive:true,force:true});
+    // Nothing writes the source while it is copied: its hub.lock is held.
+    const copied=await copyTree(source,stage,derived);
+    await rm(destination,{recursive:true,force:true});await rename(stage,destination);
+    await whileLocked?.();
+    return {files:copied.length,bytes:copied.reduce((n,f)=>n+f.size,0)};
+  }finally{lock.release();}
+}
+
+/** Deletes a moved-away data root. */
+export async function removeDataRoot(root:string):Promise<{deleted:boolean;reason?:string}>{
+  await rm(resolve(root),{recursive:true,force:true});
+  return {deleted:true};
+}

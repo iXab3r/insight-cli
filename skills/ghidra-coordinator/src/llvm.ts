@@ -1,7 +1,7 @@
 import {command,Permission,type CommandContext,type CommandDefinition} from '@eyeauras/cli-factory';
 import {join,resolve,dirname} from 'node:path';import {release} from 'node:os';import {open,mkdir,writeFile} from 'node:fs/promises';
 import {ToolInstaller} from './tool-runtime/installer.js';import {defineTool,lifecycleCommands} from './tool-runtime/definition.js';
-import {catalogArtifact} from './tool-runtime/catalog.js';import {fileSha256} from './tool-runtime/archives.js';import {runTool} from './tool-runtime/run.js';
+import {catalogArtifact} from './tool-runtime/catalog.js';import {runTool} from './tool-runtime/run.js';
 import {fail,text,id} from './model.js';import {number} from './research.js';import type {Workspace} from './workspace.js';
 const utilities=['llvm-readobj','llvm-objdump','llvm-nm','llvm-pdbutil'] as const;
 type Utility=typeof utilities[number];
@@ -10,7 +10,6 @@ export function llvmInstaller(c:CommandContext){return new ToolInstaller(c,{id:'
  if(process.platform!=='darwin'||process.arch!=='arm64'||Number(release().split('.')[0])<23)fail('unsupported','Managed LLVM utilities require macOS 14+ ARM64; select an external compatible llvm-readobj with its three sibling utilities.');
  return {llvm:catalogArtifact('2599cb40282085a61a3d8b50003d75d556010d764c05a9bf30e45a7c7b5b7861')};
 },launch:roots=>({executable:join(roots.llvm!,'bin/llvm-readobj'),arguments:[],environment:{}}),
- externalInputs:async primary=>{const hashes:Record<string,string>={};for(const name of utilities)try{hashes[name]=await fileSha256(executable(primary,name),c.signal);}catch{c.signal.throwIfAborted();fail('configuration','External LLVM requires all four pinned sibling utilities in the executable directory.',{missing:name});}return hashes;},
  probe:async(launch,context)=>{const versions:Record<string,string>={};for(const name of utilities){const r=await runTool(context,{tool:'llvm',role:'version',executable:executable(launch.executable,name),arguments:['--version'],maxOutputBytes:65536,timeoutMs:30000});
  if(!/\bLLVM version 23\.1\.3\b/.test(r.stdout))fail('configuration','The selected LLVM family must provide version 23.1.3.',{utility:name});versions[name]='23.1.3';}return {versions,managedMinimumMacOS:'14.0'};}});}
 export function llvmAddress(value:unknown){const v=text(value,18);if(!/^0x[0-9a-fA-F]{1,16}$/.test(v))fail('invalid','Address must be an explicit 0x-prefixed unsigned virtual address.');return BigInt(v);}

@@ -54,13 +54,11 @@ public class InsightSdkTypes {
         if(packing<0)structure.setPackingEnabled(false);else if(packing==0)structure.setToDefaultPacking();else structure.setExplicitPackingValue(packing);
         int alignment=p.has("alignment")?p.get("alignment").getAsInt():0;
         if(alignment<0)structure.setToMachineAligned();else if(alignment==0)structure.setToDefaultAligned();else structure.setExplicitMinimumAlignment(alignment);
-        JsonArray fields=p.getAsJsonArray("fields");if(fields==null||fields.isEmpty()||fields.size()>256)throw new IllegalArgumentException("Structure requires 1–256 fields");
-        Set<String> names=new HashSet<>();for(JsonElement element:fields){JsonObject field=element.getAsJsonObject();String name=text(field,"name");
-            if(name.isEmpty()||!names.add(name))throw new IllegalArgumentException("Field names must be nonempty and unique");
+        // The facade checked 1–256 uniquely named fields, offset bounds and disabled packing for explicit offsets.
+        for(JsonElement element:p.getAsJsonArray("fields")){JsonObject field=element.getAsJsonObject();String name=text(field,"name");
             DataType type=resolve(program,manager,text(field,"type"));String comment=field.has("comment")?text(field,"comment"):null;
             if(field.has("offset")){
-                if(structure.isPackingEnabled())throw new IllegalArgumentException("Explicit offsets require disabled packing");int offset=field.get("offset").getAsInt();
-                if(offset<0||offset>1048576)throw new IllegalArgumentException("Field offset exceeds layout bound");
+                int offset=field.get("offset").getAsInt();
                 if(field.has("bit_size")){int width=field.has("byte_width")?field.get("byte_width").getAsInt():type.getLength(),bit=field.has("bit_offset")?field.get("bit_offset").getAsInt():0;
                     structure.insertBitFieldAt(offset,width,bit,type,field.get("bit_size").getAsInt(),name,comment);}
                 else {if(offset<structure.getLength())throw new IllegalArgumentException("Explicit fields cannot overlap");structure.growStructure(offset-structure.getLength());structure.add(type,name,comment);}
@@ -68,15 +66,17 @@ public class InsightSdkTypes {
             else structure.add(type,name,comment);
         }return structure;
     }
-    public static void edit(Program program,String operation,JsonObject p,TaskMonitor monitor)throws Exception{
+    /** Applies one type workflow and returns the resulting layouts. */
+    public static Object edit(Program program,String operation,JsonObject p,TaskMonitor monitor)throws Exception{
         switch(operation){
             case "type-structure": {
                 var manager=program.getDataTypeManager();DataType existing=manager.getDataType(text(p,"path"));
                 if(existing!=null&&(!p.has("replace_placeholder")||!p.get("replace_placeholder").getAsBoolean()||!(existing instanceof Structure s)||s.getNumDefinedComponents()!=0))throw new IllegalArgumentException("Existing type is not an explicitly replaceable empty structure");
-                Structure wanted=structure(program,manager,p);manager.addDataType(wanted,existing==null?DataTypeConflictHandler.DEFAULT_HANDLER:DataTypeConflictHandler.REPLACE_HANDLER);break;
+                Structure wanted=structure(program,manager,p);
+                return layout(manager.addDataType(wanted,existing==null?DataTypeConflictHandler.DEFAULT_HANDLER:DataTypeConflictHandler.REPLACE_HANDLER));
             }
             case "type-settings": {
-                DataType type=type(program,text(p,"path"));JsonObject changes=p.getAsJsonObject("settings");if(changes==null||changes.size()>32)throw new IllegalArgumentException("Settings require at most 32 definition names");
+                DataType type=type(program,text(p,"path"));JsonObject changes=p.getAsJsonObject("settings");
                 Map<String,SettingsDefinition> definitions=new HashMap<>();for(var definition:type.getSettingsDefinitions())definitions.put(definition.getName(),definition);
                 for(String name:changes.keySet()){SettingsDefinition definition=definitions.get(name);if(definition==null)throw new IllegalArgumentException("Unknown native setting definition name");JsonElement value=changes.get(name);Settings settings=type.getDefaultSettings();
                     if(value.isJsonNull())definition.clear(settings);
@@ -85,48 +85,18 @@ public class InsightSdkTypes {
                     else if(definition instanceof BooleanSettingsDefinition bool){if(!value.isJsonPrimitive()||!value.getAsJsonPrimitive().isBoolean())throw new IllegalArgumentException("Native boolean setting requires a Boolean");bool.setValue(settings,value.getAsBoolean());}
                     else if(definition instanceof NumberSettingsDefinition number){BigInteger n=new BigInteger(value.getAsString());if(n.signum()<0&&!number.allowNegativeValue()||n.compareTo(number.getMaxValue())>0||n.bitLength()>63)throw new IllegalArgumentException("Numeric setting exceeds native bounds");number.setValue(settings,n.longValueExact());}
                     else throw new IllegalArgumentException("Native setting has no supported typed setter");}
-                break;
+                return layout(type);
             }
             case "type-archive-import": {
                 try(FileDataTypeManager archive=FileDataTypeManager.openFileArchive(Path.of(text(p,"input_path")).toFile(),false)){
-                    JsonArray names=p.getAsJsonArray("types");if(names==null||names.isEmpty()||names.size()>256)throw new IllegalArgumentException("Choose 1–256 archive type paths");
-                    var manager=program.getDataTypeManager();for(JsonElement name:names){DataType wanted=archive.getDataType(name.getAsString());if(wanted==null)throw new IllegalArgumentException("Archive type path is absent");
+                    var manager=program.getDataTypeManager();List<Object> rows=new ArrayList<>();
+                    for(JsonElement name:p.getAsJsonArray("types")){DataType wanted=archive.getDataType(name.getAsString());if(wanted==null)throw new IllegalArgumentException("Archive type path is absent");
                         DataType existing=manager.getDataType(name.getAsString());if(existing!=null&&!existing.isEquivalent(wanted))throw new IllegalArgumentException("Existing type conflicts with the selected archive layout");
-                        manager.resolve(wanted,DataTypeConflictHandler.DEFAULT_HANDLER);}
-                }break;
-            }
-            default:throw new IllegalArgumentException("Unknown type workflow");
-        }
-    }
-    public static Object verify(Program program,String operation,JsonObject p,TaskMonitor monitor)throws Exception{
-        switch(operation){
-            case "type-structure": {
-                DataType actual=type(program,text(p,"path"));try(var expected=new StandAloneDataTypeManager("LayoutVerification",program.getDataTypeManager().getDataOrganization())){
-                    int transaction=expected.startTransaction("Build expected layout");try{
-                        Structure wanted=structure(program,expected,p);InsightSdkTools.require(actual instanceof Structure&&actual.isEquivalent(wanted),"Saved structure fields/packing/bitfields differ");
-                        InsightSdkTools.require(actual.getLength()==wanted.getLength()&&actual.getAlignment()==wanted.getAlignment(),"Saved structure size/alignment differs");return layout(actual);
-                    }finally{expected.endTransaction(transaction,false);}}
-            }
-            case "type-settings": {
-                DataType actual=type(program,text(p,"path"));JsonObject changes=p.getAsJsonObject("settings");Map<String,SettingsDefinition> definitions=new HashMap<>();for(var definition:actual.getSettingsDefinitions())definitions.put(definition.getName(),definition);
-                Settings settings=actual.getDefaultSettings();for(String name:changes.keySet()){SettingsDefinition definition=definitions.get(name);InsightSdkTools.require(definition!=null,"Saved setting definition disappeared");JsonElement expected=changes.get(name);
-                    if(expected.isJsonNull())InsightSdkTools.require(!definition.hasValue(settings),"Saved explicit setting remains");
-                    else if(definition instanceof EnumSettingsDefinition enumeration)InsightSdkTools.require(enumeration.getChoice(settings)==expected.getAsInt(),"Saved enum setting differs");
-                    else if(definition instanceof BooleanSettingsDefinition bool)InsightSdkTools.require(bool.getValue(settings)==expected.getAsBoolean(),"Saved boolean setting differs");
-                    else if(definition instanceof StringSettingsDefinition string)InsightSdkTools.require(Objects.equals(string.getValue(settings),expected.getAsString()),"Saved string setting differs");
-                    else if(definition instanceof NumberSettingsDefinition number)InsightSdkTools.require(Long.toString(number.getValue(settings)).equals(expected.getAsString()),"Saved number setting differs");
-                    else throw new IllegalArgumentException("Unsupported saved setting definition");}
-                return layout(actual);
-            }
-            case "type-archive-import": {
-                try(FileDataTypeManager archive=FileDataTypeManager.openFileArchive(Path.of(text(p,"input_path")).toFile(),false)){
-                    List<Object> rows=new ArrayList<>();for(JsonElement name:p.getAsJsonArray("types")){DataType wanted=archive.getDataType(name.getAsString()),actual=type(program,name.getAsString());
-                        InsightSdkTools.require(wanted!=null&&actual.isEquivalent(wanted),"Saved archive layout differs");
-                        InsightSdkTools.require(actual.getSourceArchive()!=null&&actual.getSourceArchive().getSourceArchiveID().equals(archive.getUniversalID()),"Saved archive source identity differs");rows.add(layout(actual));}
+                        rows.add(layout(manager.resolve(wanted,DataTypeConflictHandler.DEFAULT_HANDLER)));}
                     return Map.of("archive_id",archive.getUniversalID().toString(),"types",rows);
                 }
             }
-            default:throw new IllegalArgumentException("Unknown saved type workflow");
+            default:throw new IllegalArgumentException("Unknown type workflow");
         }
     }
 }

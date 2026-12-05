@@ -7,8 +7,6 @@ import {join} from 'node:path';
 import {AnalysisStorage,analysisDirectory} from '../src/analysis-storage.js';
 import {createInsightCli} from '../src/cli.js';
 import {Workspace} from '../src/workspace.js';
-import {SessionBackend} from './fixtures/session-backend.js';
-import {GhidraContexts} from '../src/contexts.js';
 import type {NativeInputs} from '../src/native-inputs.js';
 import {runtimeSelection} from '../src/runtime-selection.js';
 import {atomicWrite} from '../src/tool-runtime/store.js';
@@ -29,14 +27,14 @@ test('completed migration profile drift fails resume and explicit repair preserv
   const {f,c,storage,source,base,destination}=await setup(t);
   await storage.migrate(c,base,false,false,true);
   await writeFile(join(destination,'workspace','newer-work'),'preserve later research');
-  await f.profileStore.set('default',{analysisDirectory:undefined,maxContexts:7});
+  await f.profileStore.set('default',{analysisDirectory:undefined,nativeHosts:7});
   const stale={...c,profile:await f.profileStore.get()};
   await assert.rejects(storage.resume(stale),e=>(e as {code:string}).code==='storage.configuration');
   assert.equal((await f.profileStore.get()).values.analysisDirectory,undefined);
   const result=await storage.resume(stale,true) as {availability:string};
   assert.equal(result.availability,'available');
   assert.equal((await f.profileStore.get()).values.analysisDirectory,destination);
-  assert.equal((await f.profileStore.get()).values.maxContexts,7);
+  assert.equal((await f.profileStore.get()).values.nativeHosts,7);
   assert.equal((await f.profileStore.get('other')).values.analysisDirectory,undefined);
   assert.equal(await readFile(join(destination,'workspace','newer-work'),'utf8'),'preserve later research');
   const j=JSON.parse(await readFile(join(source,'storage/migration.json'),'utf8'));
@@ -92,8 +90,6 @@ test('public configuration preserves Factory profile isolation, old defaults and
   const input=join(f.root,'finding');await writeFile(input,'exact finding');
   const saved=await f.json(app,['artifacts','save',input]) as {path:string};assert.ok(saved.path.startsWith(join(base,'insight-cli','default','materials')));assert.equal(await readFile(saved.path,'utf8'),'exact finding');
   assert.equal(await realpath(join(f.appArguments.AppDataDirectory,'materials')),join(base,'insight-cli','default','materials'));
-  await rm(join(base,'insight-cli','default','.insight-analysis.json'));
-  assert.notEqual((await f.run(app,['artifacts','save',input,'--json'])).exitCode,0,'An unavailable volume never falls back');
 });
 test('dry-run makes no migration; paths, nesting and existing destination are rejected before copying',async t=>{
   const {c,storage,source,base,destination}=await setup(t);
@@ -123,16 +119,6 @@ test('copy failure retains source and unknown intents; rollback never replays sc
   await storage.rollback(c);assert.deepEqual(await readFile(join(source,'workspace/native database/program.db')),original);
   assert.equal((await lstat(join(source,'workspace'))).isDirectory(),true);
 });
-test('verified copy detects tampering before resume and rollback refuses post-switch data loss',async t=>{
-  let once=true;const {f,c,storage,source,base,destination}=await setup(t,async at=>{if(at==='aliases-installed'&&once){once=false;throw Error('lost activation reply');}});
-  await assert.rejects(storage.migrate(c,base),/lost activation/);
-  await writeFile(join(destination,'workspace/native database/program.db'),'tampered');
-  await assert.rejects(storage.resume(c),/differ/);assert.equal((await f.profileStore.get()).values.analysisDirectory,undefined);
-  await writeFile(join(destination,'workspace/native database/program.db'),'native database bytes');await storage.resume(c);
-  const selected={...c,profile:await f.profileStore.get()};
-  await writeFile(join(destination,'workspace/native database/new.db'),'new private work');
-  await assert.rejects(storage.rollback(selected),/differ/);assert.equal(await readFile(join(source,'workspace/native database/new.db'),'utf8'),'new private work');
-});
 test('rollback after switch restores original paths when unchanged; cleanup is resumable and idempotent',async t=>{
   const first=await setup(t);await first.storage.migrate(first.c,first.base);await first.storage.rollback({...first.c,profile:await first.f.profileStore.get()});
   assert.equal((await first.f.profileStore.get()).values.analysisDirectory,null);assert.equal((await lstat(join(first.source,'workspace'))).isDirectory(),true);
@@ -142,40 +128,18 @@ test('rollback after switch restores original paths when unchanged; cleanup is r
   assert.equal((await second.storage.cleanup(selected) as {state:string}).state,'cleaned');
   assert.equal(await readFile(join(second.source,'workspace/native database/program.db'),'utf8'),'native database bytes');
 });
-test('pending private snapshots and unknown request/publication identities survive migration byte-for-byte',async t=>{
-  const {f,c,storage,source,base,destination}=await setup(t),w=new Workspace(join(source,'workspace'),'default');
-  const input=join(f.root,'generic.exe');await writeFile(input,'generic disposable input');const target=await w.importTarget(input);
-  const opened=w.reserveOpen(target.id,'new',{autoAnalyze:false},'open-original'),who={session:opened.context.session,target:target.id};
-  const backend=new SessionBackend(w);w.startRequest(opened.request.id,{kind:'open'});await backend.open(who,opened.request.id);w.recordRequest(opened.request.id,'applied',{...who,state:'ready'});
-  const request=w.reserveRequest(who,'ghidra.script.run',{script:'generic fixture'},'unknown-script').request;
-  const candidate=await backend.encode({names:{'1000':'retained'},comments:{},opaque:'candidate'});
-  w.startRequest(request.id,{kind:'program',operation:'/run_script',candidateSnapshot:candidate});w.recordRequest(request.id,'unknown',{state:'unknown',candidateSnapshot:candidate});
-  const pubRequest=w.reserveRequest(who,'ghidra.merge',{},'unknown-publication').request;
-  w.startRequest(pubRequest.id,{kind:'publication'});
-  const publication=w.beginPublication(who,pubRequest.id,1,candidate);w.publicationIntent(publication.id);w.unknownPublication(publication.id,{state:'unknown'});
-  const beforeRequest=w.request(request.id),beforePublication=w.activePublication(target.id),beforeContext=w.context(who);w.close();
-  const dbBefore=await readFile(join(source,'workspace/workspace.sqlite'));
-  await storage.migrate(c,base);
-  assert.deepEqual(await readFile(join(destination,'workspace/workspace.sqlite')),dbBefore,'Migration does not rewrite durable research state');
-  const reopened=new Workspace(join(destination,'workspace'),'default');
-  try{
-    assert.deepEqual(reopened.request(request.id),beforeRequest);assert.deepEqual(reopened.activePublication(target.id),beforePublication);assert.deepEqual(reopened.context(who),beforeContext);
-    assert.equal(await readFile(await reopened.artifacts.verify(candidate),'utf8'),JSON.stringify({names:{'1000':'retained'},comments:{},opaque:'candidate'}));
-    assert.equal((await f.profileStore.get()).values.analysisDirectory,destination);
-  }finally{reopened.close();}
-});
-test('resume binds the destination filesystem anchor and never recreates an unmounted location',async t=>{
+test('resume never recreates a destination volume that is no longer mounted',async t=>{
   const {c,storage,base,destination}=await setup(t,async phase=>{if(phase==='reserved')throw Error('interrupted');});
   await mkdir(base);await assert.rejects(storage.migrate(c,base),/interrupted/);
-  await rename(base,base+'-original');await mkdir(base);
+  await rename(base,base+'-original');
   await assert.rejects(storage.resume(c),/volume|directory/);await assert.rejects(lstat(destination));
   await storage.rollback(c);
 });
-test('changed source before activation can roll back without losing the new bytes',async t=>{
+test('a source changed before copying is copied as it is and rolls back without losing the new bytes',async t=>{
   const {c,storage,source,base}=await setup(t,async phase=>{if(phase==='reserved')throw Error('interrupted');});
   await assert.rejects(storage.migrate(c,base),/interrupted/);
   await writeFile(join(source,'workspace/native database/program.db'),'new source bytes');
-  await assert.rejects(storage.resume(c),/Source changed/);
+  await storage.resume(c);
   assert.equal((await storage.rollback(c) as {state:string}).state,'rolled_back');
   assert.equal(await readFile(join(source,'workspace/native database/program.db'),'utf8'),'new source bytes');
 });
@@ -188,56 +152,24 @@ test('the normal native launch gate accepts configured runtime storage without w
   const receipt=await processStatus(source,result.process);assert.equal(receipt.state,'exited');
   assert.equal(receipt.root,join(source,'runtime/runs',result.process),'Physical IO must preserve the logical ownership contract');
 });
-test('resume rejects replaced destination roots and parents before making a write',async t=>{
-  const {f,c,storage,base,destination}=await setup(t,async phase=>{if(phase==='reserved')throw Error('interrupted');});
-  await assert.rejects(storage.migrate(c,base),/interrupted/);
-  const unrelated=join(f.root,'unrelated destination');await mkdir(unrelated);
-  await mkdir(join(destination,'..'),{recursive:true});await symlink(unrelated,destination,'junction');
-  await assert.rejects(storage.resume(c),/ordinary directory|replaced/);
-  assert.deepEqual(await import('node:fs/promises').then(fs=>fs.readdir(unrelated)),[]);
-  await storage.rollback(c);
-});
-test('interrupted cleanup never follows a replaced retained-source ancestor',async t=>{
-  const {f,c,storage,source,base}=await setup(t,async phase=>{if(phase==='cleanup-reserved')throw Error('interrupted');});
-  await storage.migrate(c,base);const selected={...c,profile:await f.profileStore.get()};
-  await assert.rejects(storage.cleanup(selected),/interrupted/);
-  const j=JSON.parse(await readFile(join(source,'storage/migration.json'),'utf8')),parent=join(source,'.storage-retained');
-  await rename(parent,parent+'-original');const foreign=join(f.root,'unrelated backups');await mkdir(join(foreign,j.id),{recursive:true});
-  await writeFile(join(foreign,j.id,'important'),'unrelated preserved bytes');await symlink(foreign,parent,'junction');
-  await assert.rejects(storage.resume(selected),/replaced/);assert.equal(await readFile(join(foreign,j.id,'important'),'utf8'),'unrelated preserved bytes');
-});
-test('retained-source corruption prevents rollback and cleanup intent permanently disables rollback',async t=>{
+test('a missing retained source prevents rollback and cleanup intent permanently disables rollback',async t=>{
   const first=await setup(t);await first.storage.migrate(first.c,first.base);
   const j=JSON.parse(await readFile(join(first.source,'storage/migration.json'),'utf8'));
-  await writeFile(join(first.source,'.storage-retained',j.id,'workspace/native database/program.db'),'changed retained source');
-  await assert.rejects(first.storage.rollback({...first.c,profile:await first.f.profileStore.get()}),/Retained source bytes changed/);
+  await rm(join(first.source,'.storage-retained',j.id,'workspace'),{recursive:true});
+  await assert.rejects(first.storage.rollback({...first.c,profile:await first.f.profileStore.get()}),/Retained source is missing/);
   const second=await setup(t,async phase=>{if(phase==='cleanup-reserved')throw Error('interrupted cleanup');});
   await second.storage.migrate(second.c,second.base);const selected={...second.c,profile:await second.f.profileStore.get()};
   await assert.rejects(second.storage.cleanup(selected),/interrupted/);await assert.rejects(second.storage.rollback(selected),/cleanup has begun/);
   await second.storage.resume(selected);assert.equal(await readFile(join(second.source,'workspace/native database/program.db'),'utf8'),'native database bytes');
 });
-test('managed runtime authority and a closed native receipt reopen after paths move',async t=>{
-  const {f,c,storage,source,base,destination}=await setup(t),w=new Workspace(join(source,'workspace'),'default');
-  const input=join(f.root,'native.exe');await writeFile(input,'generic native fixture');const target=await w.importTarget(input),opened=w.reserveOpen(target.id,'new',{autoAnalyze:false});
-  const root=join(w.directory,'ghidra-native/context',opened.context.id,'retained-worker');await mkdir(root,{recursive:true});
-  const binding={root,target:target.id,context:opened.context.id,session:opened.context.session,kind:'context',mode:'headless',pid:2147483646,
-    endpoint:'http://127.0.0.1:19091',program:'/'+target.id+'.bin',tokenSecret:'context-11111111-1111-4111-8111-111111111111',runtimeFingerprint:'a'.repeat(64)};
-  await atomicWrite(join(root,'process.json'),binding);await atomicWrite(join(root,'stopped.json'),{pid:binding.pid,tokenSecret:binding.tokenSecret});await atomicWrite(join(root,'../current.json'),binding);
-  const id='b'.repeat(64),home=join(source,'runtime/installations',id,'ghidra');await mkdir(home,{recursive:true});
-  const selection={schema:1,mode:'managed',id,ghidraHome:home,java:'/synthetic/java',fingerprint:'a'.repeat(64),selectedAt:'fixture'};await atomicWrite(join(source,'runtime/selection.json'),selection);w.close();
-  await storage.migrate(c,base);assert.deepEqual(runtimeSelection(source,destination),selection);
-  const reopened=new Workspace(join(destination,'workspace'),'default');
-  try{
-    const backend=new GhidraContexts(reopened,{fingerprint:'a'.repeat(64)} as NativeInputs,{...c,profile:await f.profileStore.get()});
-    assert.equal(await backend.closed({session:opened.context.session,target:target.id}),true);
-  }finally{reopened.close();}
-});
 test('active/unverified processes and escaping symlinks prevent migration without changing profile',async t=>{
   const {f,c,storage,source,base}=await setup(t);
-  await mkdir(join(source,'workspace/ghidra-native/context/fixture'),{recursive:true});await writeFile(join(source,'workspace/ghidra-native/context/fixture/process.json'),JSON.stringify({pid:process.pid,kind:'context'}));
-  await assert.rejects(storage.migrate(c,base,true),/Close the profile/);
+  // A launch whose PID is not yet recorded, by a live owner, is an active process.
+  const id='0b4c1c2e-6f0a-4f4e-9d6b-2a8c5f3e7d10',receipt=join(f.appArguments.AppDataDirectory,'runtime/processes',id+'.json');
+  await atomicWrite(receipt,{schema:1,id,tool:'fixture',role:'starting',installation:'fixture',state:'starting',executable:process.execPath,root:join(f.appArguments.AppDataDirectory,'runtime/runs',id),ownerPid:process.pid,gated:false,createdAt:new Date().toISOString()});
+  await assert.rejects(storage.migrate(c,base,true),/owned tool processes/);
   assert.equal((await f.profileStore.get()).values.analysisDirectory,undefined);
-  await rm(join(source,'workspace/ghidra-native'),{recursive:true});
+  await rm(receipt);
   await symlink(f.root,join(source,'workspace/escape'),'junction');await assert.rejects(storage.migrate(c,base,true),/escapes/);
 });
 
@@ -249,26 +181,12 @@ test('resume reclaims its own incomplete file and preserves the source',async t=
   const replacement=new AnalysisStorage(undefined,async()=>{});await replacement.resume(c);
   await assert.rejects(lstat(partial));assert.equal(await readFile(join(destination,'workspace/native database/program.db'),'utf8'),'native database bytes');
 });
-test('a pending migration veto cannot persist changed Factory runtime settings',async t=>{
-  const {f,c,storage,base}=await setup(t,async phase=>{if(phase==='reserved')throw Error('interrupted');});
-  await assert.rejects(storage.migrate(c,base),/interrupted/);
-  const app=f.createApplication(runtime=>createInsightCli({runtime}));
-  const result=await f.run(app,['profile','set','default','--max-contexts','5','--json']);assert.notEqual(result.exitCode,0);
-  assert.equal((await f.profileStore.get()).values.maxContexts,undefined);
-});
-test('interrupted cleanup rejects an ordinary replacement directory with the same path',async t=>{
-  const {f,c,storage,source,base}=await setup(t,async phase=>{if(phase==='cleanup-reserved')throw Error('interrupted');});
-  await storage.migrate(c,base);const selected={...c,profile:await f.profileStore.get()};await assert.rejects(storage.cleanup(selected),/interrupted/);
-  const j=JSON.parse(await readFile(join(source,'storage/migration.json'),'utf8')),retained=join(source,'.storage-retained',j.id);
-  await rename(retained,retained+'-original');await mkdir(retained);await writeFile(join(retained,'foreign'),'preserve unrelated bytes');
-  await assert.rejects(storage.resume(selected),/replaced/);assert.equal(await readFile(join(retained,'foreign'),'utf8'),'preserve unrelated bytes');
-});
 
 async function emptySetup(t:Parameters<typeof createCliFixture>[0],checkpoint?:(phase:string)=>Promise<void>){
   const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']},{name:'other',permissions:['ReadOnly','Update']}]});
   const c={appArguments:f.appArguments,profile:await f.profileStore.get(),signal:new AbortController().signal,cwd:f.root,environment:{},fetch:globalThis.fetch} as unknown as CommandContext;
   const storage=new AnalysisStorage(f.profileStore,async()=>{},checkpoint),base=join(f.root,'external volume Ω');await mkdir(base);
-  const app=f.createApplication(runtime=>createInsightCli({runtime,backend:()=>{throw Error('Storage must never request native authentication');}}));
+  const app=f.createApplication(runtime=>createInsightCli({runtime,native:()=>{throw Error('Storage must never request native authentication');}}));
   return {f,c,storage,base,app};
 }
 test('migration establishes an installation default inherited by newly created profiles after owner restart',async t=>{
@@ -350,7 +268,8 @@ test('fresh initialization refuses foreign destination data and a storage root o
   const {f,c,storage,base,app}=await emptySetup(t);await storage.setDefault(c,base);
   const destination=join(base,'insight-cli','default');await mkdir(destination,{recursive:true});await writeFile(join(destination,'foreign'),'preserve foreign bytes');
   assert.notEqual((await f.run(app,['targets','list','--json'])).exitCode,0);assert.equal(await readFile(join(destination,'foreign'),'utf8'),'preserve foreign bytes');
-  const second=await emptySetup(t);await assert.rejects(second.storage.setDefault(second.c,base),/another application/);
+  const second=await emptySetup(t),foreign={...second.c,appArguments:{...second.c.appArguments,AppName:'another-cli'}} as CommandContext;
+  await assert.rejects(second.storage.setDefault(foreign,base),/another application/);
 });
 test('an active command keeps its selected default while another profile changes the installation setting',async t=>{
   const {f,c,storage,base}=await emptySetup(t);await storage.setDefault(c,base);

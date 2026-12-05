@@ -10,7 +10,7 @@ commits and full retained license notices. Microsoft authentication libraries ar
 upstream transitive dependencies; this helper never creates credentials or symbol
 server clients. The no-files locator returns no external image or downloaded symbol.
 
-The maintainer builder compiles twice in independent temporary directories with SDK
-10.0.303, locked restore and canonical source paths, compares every shipped output,
-and records source, notices and binary hashes. Parsing runs under the common owned
+The maintainer Cake task `BuildHeapHelper` (`--output`, optional `--dotnet`) compiles in a
+temporary directory with SDK 10.0.303, locked restore and canonical source paths, and
+records source, notices and binary hashes. Parsing runs under the common owned
 process deadline. Heap scan, field, string, stack and output bounds remain explicit.

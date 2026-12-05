@@ -1,12 +1,11 @@
 import {type ChildProcess} from 'node:child_process';
-import {mkdir,writeFile} from 'node:fs/promises';
-import {join,isAbsolute,resolve} from 'node:path';
+import {writeFile} from 'node:fs/promises';
+import {join,isAbsolute} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {CliError,type CommandContext} from '@eyeauras/cli-factory';
-import {atomicWrite,withToolUse,toolRoot,readJson,prepareRunRoot} from './store.js';
+import {atomicWrite,holdToolUse,toolRoot,readJson,prepareRunRoot} from './store.js';
 import {launchProcess,type TrackedChild,type ProcessRecord} from './supervisor.js';
-import {digest} from '../model.js';
 import type {ToolProcess} from './definition.js';
 import {deadlineLaunch} from './deadline.js';
 import {windowsJobLaunch,windowsJobResult} from './windows-job.js';
@@ -20,6 +19,8 @@ export interface RunSpec {
  retainRawOutput?:boolean;
  /** Adapter's native helper constructor persists per-exec deadline receipts in the run root. */
  nativeChildDeadlines?:boolean;
+ /** Ask the tool to finish (SIGTERM) after this window; its own exit then completes the run. timeoutMs still bounds it. */
+ stopAfterMs?:number;
  /** Hold an authenticated borrowed Windows subject handle; never assign it to the owned job. */
  observedSubject?:{pid:number;birth:string};
  /** Serialize the native singleton without introducing another service. */
@@ -38,8 +39,8 @@ export async function runTool(c:RunContext,spec:RunSpec):Promise<RunResult>{
  let launch={executable:spec.executable,arguments:spec.arguments??[]};
  const id=randomUUID(),root=join(directory,'runtime/runs',id),path=join(directory,'runtime/processes',id+'.json');
  const started=performance.now(),limit=spec.maxOutputBytes??4*1024**2;let child:ChildProcess|undefined,outcome:string|undefined,truncated=false,bytes=0;
- const stdout:Buffer[]=[],stderr:Buffer[]=[],record:ProcessRecord&{terminationError?:string}={schema:1,id,tool:spec.tool,role:spec.role,installation:spec.installation??'probe',state:'starting',executable:spec.executable,createdAt:new Date().toISOString(),root,ownerPid:process.pid,profileBinding:digest(resolve(directory)),gated:process.platform!=='win32'&&typeof process.execve==='function',phase:'reserved',...(spec.session?{session:spec.session}:{}),...(spec.target?{target:spec.target}:{})};
- const lease=await withToolUse(directory,spec.tool,async()=>{await prepareRunRoot(directory,id);},c.signal);
+ const stdout:Buffer[]=[],stderr:Buffer[]=[],record:ProcessRecord&{terminationError?:string}={schema:1,id,tool:spec.tool,role:spec.role,installation:spec.installation??'probe',state:'starting',executable:spec.executable,createdAt:new Date().toISOString(),root,ownerPid:process.pid,gated:process.platform!=='win32'&&typeof process.execve==='function',phase:'reserved',...(spec.session?{session:spec.session}:{}),...(spec.target?{target:spec.target}:{})};
+ const release=holdToolUse(directory,spec.tool);try{await prepareRunRoot(directory,id);}catch(error){release();throw error;}
  const environment={PATH:c.environment.PATH??process.env.PATH,HOME:root,TMPDIR:root,...(process.platform==='win32'?{SystemRoot:process.env.SystemRoot,WINDIR:process.env.WINDIR,ComSpec:process.env.ComSpec,TEMP:root,TMP:root,USERPROFILE:root,LOCALAPPDATA:root,APPDATA:root}:{}),...spec.environment};
  const secrets=Object.entries(environment).filter(([key,value])=>/TOKEN|PASSWORD|SECRET|KEY/i.test(key)&&value&&value.length>=4).map(([,v])=>v!);
  const redact=(value:string)=>secrets.reduce((text,secret)=>text.split(secret).join('[redacted]'),value);
@@ -50,7 +51,7 @@ export async function runTool(c:RunContext,spec:RunSpec):Promise<RunResult>{
   if(spec.retainRawOutput){result.rawStdout=join(root,'stdout.bin');result.rawStderr=join(root,'stderr.bin');await writeFile(result.rawStdout,Buffer.concat(stdout),{mode:0o600});await writeFile(result.rawStderr,Buffer.concat(stderr),{mode:0o600});}
   await writeFile(join(root,'stdout.log'),result.stdout,{mode:0o600});await writeFile(join(root,'stderr.log'),result.stderr,{mode:0o600});retained=result;return result;
  };
- let timer:NodeJS.Timeout|undefined,force:NodeJS.Timeout|undefined,drain:NodeJS.Timeout|undefined,hard:NodeJS.Timeout|undefined,settled=false,abandon:((error:Error)=>void)|undefined;
+ let timer:NodeJS.Timeout|undefined,finish:NodeJS.Timeout|undefined,force:NodeJS.Timeout|undefined,drain:NodeJS.Timeout|undefined,hard:NodeJS.Timeout|undefined,settled=false,abandon:((error:Error)=>void)|undefined;
  const signal=(name:NodeJS.Signals)=>{
   if(!child?.pid||settled)return;
   try{if(process.platform!=='win32')process.kill(-child.pid,name);else if(child.exitCode===null&&child.signalCode===null)child.kill(name);}catch(e){if((e as NodeJS.ErrnoException).code==='ESRCH')return;record.terminationError=(e as NodeJS.ErrnoException).code??'signal_failed';if(child.exitCode===null&&child.signalCode===null)try{child.kill(name);}catch{}}
@@ -70,13 +71,13 @@ export async function runTool(c:RunContext,spec:RunSpec):Promise<RunResult>{
     child.stdout!.on('error',()=>stop('launch_failed'));child.stderr!.on('error',()=>stop('launch_failed'));
     child.stdout!.on('data',b=>capture(stdout,b));child.stderr!.on('data',b=>capture(stderr,b));child.stdin!.end(spec.input);
     c.signal.addEventListener('abort',aborted,{once:true});if(c.signal.aborted)aborted();
-    timer=setTimeout(()=>stop('timeout'),spec.timeoutMs??120000);timer.unref();
+    timer=setTimeout(()=>stop('timeout'),spec.timeoutMs??120000);timer.unref();if(spec.stopAfterMs){finish=setTimeout(()=>signal('SIGTERM'),spec.stopAfterMs);finish.unref();}
    }});
   await Promise.race([(child as TrackedChild).toolClosed,new Promise<never>((_ok,bad)=>{abandon=bad;})]);settled=true;Object.assign(record,await readJson(path));
   if((record as ToolProcess&{launchError?:string}).launchError)outcome='launch_failed';
   let exitCode=child.exitCode;
   if(spec.nativeDeadline&&process.platform==='win32'&&!outcome){
-   try{const job=await windowsJobResult(root,id,child.pid!,Boolean(spec.nativeRegistry));exitCode=job.childExitCode;Object.assign(record,{windowsJob:job});if(job.phase!=='completed')outcome=job.phase;}catch{outcome='job_result_unverified';}
+   try{const job=await windowsJobResult(root);exitCode=job.childExitCode;Object.assign(record,{windowsJob:job});if(job.phase!=='completed')outcome=job.phase;}catch{outcome='job_result_unverified';}
   }
   if(!outcome&&spec.nativeDeadline&&child.signalCode==='SIGALRM')outcome='timeout';
   if(!outcome&&(exitCode===null||!(spec.acceptedCodes??[0]).includes(exitCode)))outcome='exit_code';
@@ -97,5 +98,5 @@ export async function runTool(c:RunContext,spec:RunSpec):Promise<RunResult>{
   if(error instanceof CliError)throw error;
   if(record.state==='unverified')throw new CliError('Tool termination could not be verified; its process record blocks removal.',{code:'tool.termination.unverified',result:{process:id,diagnostics:root}});
   throw new CliError('Tool execution failed; inspect its retained process record.',{code:outcome?'tool.'+outcome.replaceAll('_','.'): 'tool.launch',cause:error,result:{process:id,diagnostics:root}});
- }finally{if(timer)clearTimeout(timer);if(force)clearTimeout(force);if(drain)clearTimeout(drain);if(hard)clearTimeout(hard);c.signal.removeEventListener('abort',aborted);lease.release();}
+ }finally{if(timer)clearTimeout(timer);if(finish)clearTimeout(finish);if(force)clearTimeout(force);if(drain)clearTimeout(drain);if(hard)clearTimeout(hard);c.signal.removeEventListener('abort',aborted);release();}
 }

@@ -4,10 +4,11 @@ First-party MIT C++ facade linked statically against unmodified LIEF 1.0.0 (Apac
 and its published dependencies. Consumer installation needs no compiler or SDK. Only
 system libc++/libSystem are linked dynamically. Native host profile: macOS14+ ARM64.
 
-The maintainer builder consumes the exact hash-bound SDK and original full source
-archive, extracts its bundled JSON header and builds twice in independent temporary
-directories with Apple clang 17.0.0/SDK26.0, reproducible linking and canonical source
-paths. Output hashes must match; source, original notices and binary hashes are checked
+The maintainer Cake task `BuildBinaryHelper` (`--sdk-archive`, `--source-archive`,
+`--output`) consumes the SDK and original full source archives recorded in
+`dependencies.json`, extracts its bundled JSON header and builds in a temporary directory
+with Apple clang 17.0.0/SDK26.0, reproducible linking and canonical source paths. Source,
+original notices and binary hashes are checked
 before packaging. The library/source mirror URLs and original URLs are both recorded.
 
 All original available vendored notices are retained, including an explicit build/test
