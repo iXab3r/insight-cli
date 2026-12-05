@@ -12,7 +12,7 @@ import {join,resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import type {HubProject,HubTarget} from '../hub/contract.js';
 import {BUNDLE_FILE,programOf,type Bundle} from '../hub/bundle.js';
-import {copyTree,exists,listFiles,listTree,mangle,properties,rewriteCheckouts,scanRepository,setProperty} from '../hub/repository.js';
+import {copyTree,exists,listFiles,mangle,properties,rewriteCheckouts,scanRepository,setProperty} from '../hub/repository.js';
 import {hubError,invalid} from '../hub/settings.js';
 import {clientUserName,localPaths,programPath} from './layout.js';
 
@@ -134,7 +134,7 @@ export async function importLegacyProfile(o:LegacyImportOptions){
       for(const [sha256,file] of p.inputs){await mkdir(join(bundleDir,'blobs'),{recursive:true});await copyFile(file,join(bundleDir,'blobs',sha256));}
       const bundle:Bundle={schema:1,format:'insight-hub-project',createdAt:new Date().toISOString(),source:{legacyProfile:o.profile},runtimeFingerprint:o.runtimeFingerprint??null,
         project:{id:p.id,name:o.profile,repository:p.repository,createdAt:new Date().toISOString()},targets:p.targets,programs,
-        blobs:[...p.inputs.keys()].map(sha256=>({sha256,size:p.targets.find(t=>t.sha256===sha256)!.size})),extensions:[],files:(await listTree(bundleDir)).map(({path,size})=>({path,size}))};
+        blobs:[...p.inputs.keys()].map(sha256=>({sha256})),extensions:[]};
       await writeFile(join(bundleDir,BUNDLE_FILE),JSON.stringify(bundle,null,1));
       await hub.admin('import',{input:bundleDir});
     }

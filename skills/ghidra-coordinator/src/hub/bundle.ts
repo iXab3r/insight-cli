@@ -20,9 +20,7 @@ export interface Bundle {
   /** Ghidra runtime of the source hub; import requires the same one. Null for a legacy profile. */
   runtimeFingerprint:string|null;
   project:HubProject;targets:HubTarget[];programs:BundleProgram[];
-  blobs:{sha256:string;size?:number}[];extensions:string[];
-  /** Listed by older writers; nothing reads it. */
-  files?:{path:string;size:number}[];
+  blobs:{sha256:string}[];extensions:string[];
 }
 
 export const programOf=(item:GhidraItem|DiskItem):BundleProgram=>({path:item.path,fileId:item.fileId,
