@@ -4,7 +4,7 @@ import {join,isAbsolute} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {CliError,type CommandContext} from '@eyeauras/cli-factory';
-import {atomicWrite,withToolUse,toolRoot,readJson,prepareRunRoot} from './store.js';
+import {atomicWrite,holdToolUse,toolRoot,readJson,prepareRunRoot} from './store.js';
 import {launchProcess,type TrackedChild,type ProcessRecord} from './supervisor.js';
 import type {ToolProcess} from './definition.js';
 import {deadlineLaunch} from './deadline.js';
@@ -40,7 +40,7 @@ export async function runTool(c:RunContext,spec:RunSpec):Promise<RunResult>{
  const id=randomUUID(),root=join(directory,'runtime/runs',id),path=join(directory,'runtime/processes',id+'.json');
  const started=performance.now(),limit=spec.maxOutputBytes??4*1024**2;let child:ChildProcess|undefined,outcome:string|undefined,truncated=false,bytes=0;
  const stdout:Buffer[]=[],stderr:Buffer[]=[],record:ProcessRecord&{terminationError?:string}={schema:1,id,tool:spec.tool,role:spec.role,installation:spec.installation??'probe',state:'starting',executable:spec.executable,createdAt:new Date().toISOString(),root,ownerPid:process.pid,gated:process.platform!=='win32'&&typeof process.execve==='function',phase:'reserved',...(spec.session?{session:spec.session}:{}),...(spec.target?{target:spec.target}:{})};
- const lease=await withToolUse(directory,spec.tool,async()=>{await prepareRunRoot(directory,id);},c.signal);
+ const release=holdToolUse(directory,spec.tool);try{await prepareRunRoot(directory,id);}catch(error){release();throw error;}
  const environment={PATH:c.environment.PATH??process.env.PATH,HOME:root,TMPDIR:root,...(process.platform==='win32'?{SystemRoot:process.env.SystemRoot,WINDIR:process.env.WINDIR,ComSpec:process.env.ComSpec,TEMP:root,TMP:root,USERPROFILE:root,LOCALAPPDATA:root,APPDATA:root}:{}),...spec.environment};
  const secrets=Object.entries(environment).filter(([key,value])=>/TOKEN|PASSWORD|SECRET|KEY/i.test(key)&&value&&value.length>=4).map(([,v])=>v!);
  const redact=(value:string)=>secrets.reduce((text,secret)=>text.split(secret).join('[redacted]'),value);
@@ -98,5 +98,5 @@ export async function runTool(c:RunContext,spec:RunSpec):Promise<RunResult>{
   if(error instanceof CliError)throw error;
   if(record.state==='unverified')throw new CliError('Tool termination could not be verified; its process record blocks removal.',{code:'tool.termination.unverified',result:{process:id,diagnostics:root}});
   throw new CliError('Tool execution failed; inspect its retained process record.',{code:outcome?'tool.'+outcome.replaceAll('_','.'): 'tool.launch',cause:error,result:{process:id,diagnostics:root}});
- }finally{if(timer)clearTimeout(timer);if(finish)clearTimeout(finish);if(force)clearTimeout(force);if(drain)clearTimeout(drain);if(hard)clearTimeout(hard);c.signal.removeEventListener('abort',aborted);lease.release();}
+ }finally{if(timer)clearTimeout(timer);if(finish)clearTimeout(finish);if(force)clearTimeout(force);if(drain)clearTimeout(drain);if(hard)clearTimeout(hard);c.signal.removeEventListener('abort',aborted);release();}
 }

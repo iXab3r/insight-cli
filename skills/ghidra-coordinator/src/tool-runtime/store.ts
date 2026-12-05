@@ -36,10 +36,14 @@ export async function withToolLock<T>(directory:string,tool:string,action:()=>Pr
 }
 export function toolProfileBusy(directory:string){const prefix=resolve(directory)+'\0';return [...queues.keys(),...uses.keys()].some(k=>k.startsWith(prefix));}
 export function toolUseCount(directory:string,tool:string){return uses.get(key(directory,tool))??0;}
+/** Count a running use without the per-tool lock, so parallel uses never queue; `assertUnused` refuses while any is held. */
+export function holdToolUse(directory:string,tool:string){
+ const k=key(directory,tool);uses.set(k,(uses.get(k)??0)+1);let released=false;
+ return ()=>{if(released)return;released=true;const n=(uses.get(k)??1)-1;if(n)uses.set(k,n);else uses.delete(k);};
+}
 export async function withToolUse<T>(directory:string,tool:string,acquire:()=>Promise<T>,signal?:AbortSignal):Promise<{value:T;release:()=>void}>{
  return withToolLock(directory,tool,async()=>{
-  const value=await acquire();signal?.throwIfAborted();const k=key(directory,tool);uses.set(k,(uses.get(k)??0)+1);let released=false;
-  return {value,release(){if(released)return;released=true;const n=(uses.get(k)??1)-1;if(n)uses.set(k,n);else uses.delete(k);}};
+  const value=await acquire();signal?.throwIfAborted();return {value,release:holdToolUse(directory,tool)};
  },signal);
 }
 export async function assertUnused(directory:string,tool:string){

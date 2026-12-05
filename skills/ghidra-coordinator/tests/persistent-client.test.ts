@@ -30,10 +30,17 @@ test('typed command errors retain data and do not break the next request',async 
  await assert.rejects(cli.execute(['compile']),(e:unknown)=>e instanceof InsightCommandError&&(e.rpc.data as any).result.contextState==='ready');
  assert.deepEqual(await cli.execute(['read']),{ok:true});await cli.close();
 });
-test('lost mutation reply is dispatched once, queued work remains undispatched and no reconnect occurs',async t=>{
+test('requests are pipelined, replies settle by id and an oversized reply fails only its own request',async t=>{
+ const {cli}=await fixture(t,`const reply=(id,result)=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',id,result})+String.fromCharCode(10));if(r.id===2){reply(2,'second');reply(1,'first');}else if(r.id===3)process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:3,result:'x'.repeat(4*1024**2+1)})+String.fromCharCode(10));else if(r.id!==1)reply(r.id,'after');`);
+ assert.deepEqual(await Promise.all([cli.execute(['held']),cli.execute(['answered-first'])]),['first','second']);
+ const [oversized,next]=await Promise.allSettled([cli.execute(['large']),cli.execute(['next'])]);
+ assert.ok(oversized.status==='rejected'&&oversized.reason instanceof InsightTransportError&&oversized.reason.dispatched);
+ assert.deepEqual(next,{status:'fulfilled',value:'after'});assert.equal(await cli.execute(['later']),'after');await cli.close();
+});
+test('a lost reply fails every pipelined request as dispatched and no reconnect occurs',async t=>{
  const {root,cli}=await fixture(t,`process.exit(1);`);
  const results=await Promise.allSettled([cli.execute(['mutate','--request-id','owned']),cli.execute(['queued'])]);
- for(const r of results)assert.equal(r.status,'rejected');assert.equal((results[0] as PromiseRejectedResult).reason.dispatched,true);assert.equal((results[1] as PromiseRejectedResult).reason.dispatched,false);
+ for(const r of results)assert.equal(r.status,'rejected');assert.equal((results[0] as PromiseRejectedResult).reason.dispatched,true);assert.equal((results[1] as PromiseRejectedResult).reason.dispatched,true);
  assert.equal((await readFile(join(root,'received'),'utf8')).trim().split('\n').length,1);await assert.rejects(cli.close());
 });
 test('malformed, null error, wrong ID and oversized replies fail the stream without replay',async t=>{
@@ -46,13 +53,13 @@ test('spawn failure and invalid argv do not dispatch',async t=>{
  const {cli}=await fixture(t,`process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:r.id,result:1})+String.fromCharCode(10));`);await assert.rejects(cli.execute(['\0']),TypeError);await cli.close();
 });
 
-test('startup rejection retains sanitized reason and exit while queued work stays undispatched',async t=>{
+test('startup rejection retains sanitized reason and exit for every pipelined request',async t=>{
  const {root,cli}=await fixture(t,`await new Promise(resolve=>process.stderr.write('synthetic-private-marker:'+ 'x'.repeat(16384)+'\\n',resolve));await new Promise(resolve=>process.stderr.write('Host build/protocol mismatch ',resolve));await new Promise(resolve=>process.stderr.write('or closing. Run ipc-server status/stop before retrying.'+'x'.repeat(16384)+'\\n',resolve));process.exit(1);`);
  const results=await Promise.allSettled([cli.execute(['changing','--request-id','owned']),cli.execute(['queued'])]);
  assert.equal(results[0]!.status,'rejected');assert.equal(results[1]!.status,'rejected');
  const first=(results[0] as PromiseRejectedResult).reason,queued=(results[1] as PromiseRejectedResult).reason;
  assert.ok(first instanceof InsightTransportError);assert.equal(first.dispatched,true);
- assert.ok(queued instanceof InsightTransportError);assert.equal(queued.dispatched,false);
+ assert.ok(queued instanceof InsightTransportError);assert.equal(queued.dispatched,true);
  for(const error of [first,queued]){
   assert.deepEqual(error.termination,{exitCode:1,signal:null,reason:'host_incompatible'});
   assert.ok(Object.isFrozen(error.termination));assert.match(error.message,/host build\/protocol|host build/);assert.match(error.message,/exit 1/);

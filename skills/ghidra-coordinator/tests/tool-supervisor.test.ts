@@ -119,3 +119,11 @@ test('a PID proven reused between the two status reads of a stop is not signalle
  const after=JSON.parse(await readFile(path,'utf8'));assert.equal(after.outcome,undefined);assert.equal(after.requestedStop,undefined);
 });
 
+test('launches take no per-tool lock and their process records make an installation change refuse',async t=>{
+ const {withToolLock}=await import('../src/tool-runtime/store.js');
+ const root=await fixture(t);let release!:()=>void;const gate=new Promise<void>(ok=>release=ok),held=withToolLock(root,'fixture',()=>gate);
+ const launched=await Promise.all([0,1,2].map(()=>launchProcess(root,{tool:'fixture',role:'service',installation:'fixture'},process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'})));
+ release();await held;assert.equal(new Set(launched.map(c=>c.toolProcessId)).size,3);
+ await assert.rejects(assertUnused(root,'fixture'),/active or unverified/);
+});
+
