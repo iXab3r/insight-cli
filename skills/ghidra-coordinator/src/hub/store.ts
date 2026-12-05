@@ -59,11 +59,15 @@ export class HubStore {
     this.db.prepare('INSERT INTO projects(id,name,repository,created_at) VALUES(?,?,?,?) ON CONFLICT(name) DO NOTHING').run(p.id,p.name,p.repository,p.createdAt);
     return this.projectByName(p.name)!;
   }
-  targets(projectId:string){this.project(projectId);return this.db.prepare('SELECT * FROM targets WHERE project_id=? ORDER BY created_at,id').all(projectId).map(target);}
-  target(projectId:string,id:string){this.project(projectId);const r=this.db.prepare('SELECT * FROM targets WHERE project_id=? AND id=?').get(projectId,id);
+  // Targets of a project: callers look the project up once (the routes through gate, admin through projectRef).
+  targets(projectId:string){return this.db.prepare('SELECT * FROM targets WHERE project_id=? ORDER BY created_at,id').all(projectId).map(target);}
+  target(projectId:string,id:string){const r=this.db.prepare('SELECT * FROM targets WHERE project_id=? AND id=?').get(projectId,id);
     if(!r)throw hubError('hub.not_found','Target '+id+' does not exist in project '+projectId+'.');return target(r);}
-  projectState(id:string):ProjectState{const r=this.db.prepare('SELECT state,moved_to FROM projects WHERE id=?').get(id);
-    if(!r)throw hubError('hub.not_found','Project '+id+' does not exist on this hub.');return {state:String(r.state) as ProjectState['state'],movedTo:r.moved_to===null?null:String(r.moved_to)};}
+  /** State of a project, or undefined when no project has this id. */
+  findProjectState(id:string):ProjectState|undefined{const r=this.db.prepare('SELECT state,moved_to FROM projects WHERE id=?').get(id);
+    return r?{state:String(r.state) as ProjectState['state'],movedTo:r.moved_to===null?null:String(r.moved_to)}:undefined;}
+  projectState(id:string):ProjectState{const state=this.findProjectState(id);
+    if(!state)throw hubError('hub.not_found','Project '+id+' does not exist on this hub.');return state;}
   setProjectState(id:string,state:ProjectState['state'],movedTo:string|null=null){this.db.prepare('UPDATE projects SET state=?,moved_to=? WHERE id=?').run(state,movedTo,id);}
   /** Activates an imported project with its target ids in one transaction. */
   importProject(p:HubProject,targets:HubTarget[]){
@@ -73,16 +77,15 @@ export class HubStore {
       for(const t of targets)insert.run(t.id,p.id,t.sha256,t.name,t.size,t.createdAt,t.createdBy);
     });
   }
-  removeTarget(projectId:string,id:string){this.project(projectId);return Number(this.db.prepare('DELETE FROM targets WHERE project_id=? AND id=?').run(projectId,id).changes)===1;}
+  removeTarget(projectId:string,id:string){return Number(this.db.prepare('DELETE FROM targets WHERE project_id=? AND id=?').run(projectId,id).changes)===1;}
   removeTargets(projectId:string){this.db.prepare('DELETE FROM targets WHERE project_id=?').run(projectId);}
   referencedBlobs(){return new Set(this.db.prepare('SELECT DISTINCT sha256 FROM targets').all().map(r=>String(r.sha256)));}
   transaction<T>(action:()=>T):T{
     this.db.exec('BEGIN IMMEDIATE');
     try{const result=action();this.db.exec('COMMIT');return result;}catch(error){this.db.exec('ROLLBACK');throw error;}
   }
-  /** Idempotent by sha256 within the project; the id is derived from both, so it is stable across hubs. */
+  /** Idempotent by sha256 within the project; the id is derived from both, so it is stable across hubs. The project must exist (foreign key). */
   registerTarget(projectId:string,input:{sha256:string;name:string;size:number;createdBy:string}):{target:HubTarget;created:boolean}{
-    this.project(projectId);
     const id=targetId(projectId,input.sha256);
     const changes=this.db.prepare('INSERT INTO targets(id,project_id,sha256,name,size,created_at,created_by) VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING')
       .run(id,projectId,input.sha256,input.name,input.size,new Date().toISOString(),input.createdBy).changes;

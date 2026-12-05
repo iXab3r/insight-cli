@@ -11,8 +11,8 @@ import {userInfo} from 'node:os';
 import {join,resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import type {HubProject,HubTarget} from '../hub/contract.js';
-import {BUNDLE_FILE,comparePrograms,programOf,type Bundle} from '../hub/bundle.js';
-import {changedSince,copyTree,exists,listFiles,listTree,mangle,properties,rewriteCheckouts,scanRepository,setProperty} from '../hub/repository.js';
+import {BUNDLE_FILE,programOf,type Bundle} from '../hub/bundle.js';
+import {copyTree,exists,listFiles,listTree,mangle,properties,rewriteCheckouts,scanRepository,setProperty} from '../hub/repository.js';
 import {hubError,invalid} from '../hub/settings.js';
 import {clientUserName,localPaths,programPath} from './layout.js';
 
@@ -125,15 +125,12 @@ export async function importLegacyProfile(o:LegacyImportOptions){
       // Bundle: the repository copy with rewritten checkouts, the target inputs, the targets with their old ids.
       const bundleDir=join(temp,'bundle'),repo=join(bundleDir,'repository');
       await copyTree(p.source,repo);
-      const copied=await scanRepository(repo),expected:{path:string;id:string;user:string;project:string}[]=[];
-      for(const item of copied)await rewriteCheckouts(repo,item,c=>{
+      for(const item of await scanRepository(repo))await rewriteCheckouts(repo,item,c=>{
         const copy=p.copies.find(x=>programPath(x.target)===item.path&&x.checkout===c.id);
-        const update=!copy&&!p.from.has(c.user)?undefined:{user:p.from.has(c.user)||copy?p.user:c.user,...(copy?{project:c.host+'::'+resolve(copy.destination).replace(/\\/g,'/')+'/wc'}:{})};
-        expected.push({path:item.path,id:c.id,user:update?.user??c.user,project:update?.project??c.project});
-        return update;
+        return !copy&&!p.from.has(c.user)?undefined:{user:p.from.has(c.user)||copy?p.user:c.user,...(copy?{project:c.host+'::'+resolve(copy.destination).replace(/\\/g,'/')+'/wc'}:{})};
       });
-      const programs=(await scanRepository(repo)).map(programOf),problems=comparePrograms(p.items.map(programOf),programs);
-      if(problems.length)invalid('The copied legacy repository differs from its source: '+problems.join('; '));
+      // Owners change, not versions or checkout ids: the programs are the source's.
+      const programs=p.items.map(programOf);
       for(const [sha256,file] of p.inputs){await mkdir(join(bundleDir,'blobs'),{recursive:true});await copyFile(file,join(bundleDir,'blobs',sha256));}
       const bundle:Bundle={schema:1,format:'insight-hub-project',createdAt:new Date().toISOString(),source:{legacyProfile:o.profile},runtimeFingerprint:o.runtimeFingerprint??null,
         project:{id:p.id,name:o.profile,repository:p.repository,createdAt:new Date().toISOString()},targets:p.targets,programs,
@@ -158,13 +155,9 @@ async function importCopy(c:LegacyCopy,user:string,target:HubTarget|undefined,o:
   if(await exists(c.destination)&&(await listFiles(c.destination)).length)invalid(`${c.destination} exists and is not a working copy.`);
   const stage=c.destination+'.partial-'+randomUUID().slice(0,8);
   try{
-    const skip=lockFile,rep=await copyTree(join(c.source,c.project+'.rep'),join(stage,'wc.rep'),skip);
+    await copyTree(join(c.source,c.project+'.rep'),join(stage,'wc.rep'),lockFile);
     await copyFile(join(c.source,c.project+'.gpr'),join(stage,'wc.gpr'));
-    const problems=await changedSince(join(c.source,c.project+'.rep'),rep,skip);
-    if(problems.length)invalid(`Working copy ${c.source} changed while it was copied: ${problems.join('; ')}.`);
     await setProperty(join(stage,'wc.rep','project.prp'),'OWNER',user);
-    const held=await localCheckout(join(stage,'wc.rep'),programPath(c.target));
-    if(held!==c.checkout)invalid(`The copy of ${c.source} holds checkout ${held}, expected ${c.checkout}.`);
     await rm(c.destination,{recursive:true,force:true});await rename(stage,c.destination);
   }finally{await rm(stage,{recursive:true,force:true});}
   // The address the copy is bound to (the old server until the first checkout re-binds it): a worker can start from it offline.

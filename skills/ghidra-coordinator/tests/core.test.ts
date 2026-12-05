@@ -13,10 +13,11 @@ import {FakeHub,FakeNative,fakeFile} from './hub-fakes.js';
 /** One hub and one Ghidra Server shared by several machines; each machine has its own storage and coordinator. */
 async function world(t:{after:(action:()=>Promise<void>)=>void}) {
   const root=await mkdtemp(join(tmpdir(),'insight-core-')),hub=new FakeHub(),native=new FakeNative(),machines:Coordinator[]=[];
+  // Uploads and imports that happened: a present blob or program is answered without one.
   const calls={putBlob:0,importPublish:0,getBlob:0};
   const put=hub.putBlob.bind(hub),get=hub.getBlob.bind(hub),imp=native.importPublish.bind(native);
-  hub.putBlob=async(...a)=>{calls.putBlob++;return put(...a);};hub.getBlob=async(...a)=>{calls.getBlob++;return get(...a);};
-  native.importPublish=async(...a)=>{calls.importPublish++;return imp(...a);};
+  hub.putBlob=async(...a)=>{const uploaded=await put(...a);if(uploaded)calls.putBlob++;return uploaded;};hub.getBlob=async(...a)=>{calls.getBlob++;return get(...a);};
+  native.importPublish=async(...a)=>{const result=await imp(...a);if(result.state==='published')calls.importPublish++;return result;};
   t.after(async()=>{for(const m of machines)await m.dispose();await rm(root,{recursive:true,force:true});});
   const machine=(name:string)=>{const m=new Coordinator({hub:async()=>hub,native:async()=>({native,runtimeFingerprint:'fp-1'}),
     analysis:join(root,name,'analysis'),roaming:join(root,name,'roaming'),project:'demo'});machines.push(m);return m;};
@@ -217,6 +218,26 @@ test('hub unavailable: running workers keep reading; anything that needs the hub
   w.hub.available=true;
   assert.equal(await get(restarted,s,'y'),'still local');
   assert.deepEqual(await restarted.merge(s),{...s,state:'published',version:2});
+});
+
+test('one hub connection and one project lookup serve every command; a hub that went away is connected again',async t=>{
+  const w=await world(t);let connects=0,lookups=0,statuses=0;
+  const project=w.hub.project.bind(w.hub),status=w.hub.status.bind(w.hub),ensure=w.hub.ensureGhidra.bind(w.hub);
+  w.hub.project=async(...x)=>{lookups++;return project(...x);};w.hub.status=async()=>{statuses++;return status();};
+  const a=new Coordinator({hub:async()=>{connects++;return w.hub;},native:async()=>({native:w.native,runtimeFingerprint:'fp-1'}),
+    analysis:join(w.root,'a','analysis'),roaming:join(w.root,'a','roaming'),project:'demo'});
+  t.after(()=>a.dispose());
+  const opened=await a.open({file:w.file.path,session:'new'}),s={session:opened.session,target:opened.target};
+  await set(a,s,'x','1');await a.merge(s);await a.refresh(s);await a.status(s);await a.targets();await a.merge(s);
+  assert.deepEqual([connects,lookups,statuses],[1,1,1]);
+  // The hub stops answering once (a local hub that idled out): the cached client is dropped, connecting again starts it.
+  let down=true;w.hub.ensureGhidra=async(...x)=>{if(down){down=false;throw Object.assign(new Error('connection refused'),{code:'hub.unavailable'});}return ensure(...x);};
+  await set(a,s,'y','2');assert.deepEqual(await a.merge(s),{...s,state:'published',version:3});
+  assert.deepEqual([connects,lookups],[2,2]);
+  // An unavailable hub fails the command and the next one connects again.
+  w.hub.available=false;await assert.rejects(a.refresh(s),code('hub.unavailable'));
+  w.hub.available=true;assert.deepEqual(await a.refresh(s),{...s,state:'current',version:3});
+  assert.equal(connects,4);
 });
 
 test('CLI wires open, targets, status, research routing and merge to the core',async t=>{

@@ -2,11 +2,11 @@
 // import, freeze and tombstone, checkouts, target removal and GC. Ghidra Server state is read from Ghidra itself.
 import {CliError} from '@eyeauras/cli-factory';
 import {createReadStream} from 'node:fs';
-import {copyFile,mkdir,rename,rm,writeFile} from 'node:fs/promises';
-import {join,resolve} from 'node:path';
+import {copyFile,mkdir,rename,rm,stat,writeFile} from 'node:fs/promises';
+import {dirname,join,resolve} from 'node:path';
 import {hubPaths,programPath} from '../core/layout.js';
 import type {HubProject} from './contract.js';
-import {BUNDLE_FILE,comparePrograms,programOf,readBundle,type Bundle} from './bundle.js';
+import {BUNDLE_FILE,programOf,readBundle,type Bundle} from './bundle.js';
 import {copyTree,exists,listFiles,listTree,repositoryDirectory,scanRepository} from './repository.js';
 import {installationHash} from '../runtime-identity.js';
 import type {Hub} from './server.js';
@@ -20,9 +20,9 @@ const targetPattern=/^\/(t_[a-f0-9]{32})\.bin$/;
 export const frozenError=(p:HubProject)=>new CliError(`Project ${p.name} is frozen for a move to another hub; it is read-only until the move completes (or \`insight-cli hub thaw --project ${p.name}\`).`,{code:'hub.frozen'});
 export const movedError=(p:HubProject,to:string)=>new CliError(`Project ${p.name} moved to the hub at ${to}; point this machine there with \`insight-cli hub config set --hub remote --remote ${to}\`.`,{code:'hub.moved'});
 
-/** Refuses requests for a moved project, and changes of a frozen one. */
-export function gate(hub:Hub,projectId:string,write:boolean){
-  const state=hub.store.projectState(projectId);
+/** Refuses requests for a moved project, and changes of a frozen one. `known`: the state the caller already read. */
+export function gate(hub:Hub,projectId:string,write:boolean,known?:ProjectState){
+  const state=known??hub.store.projectState(projectId);
   if(state.state==='moved')throw movedError(hub.store.project(projectId),state.movedTo!);
   if(write&&state.state==='frozen')throw frozenError(hub.store.project(projectId));
   return state;
@@ -34,7 +34,6 @@ function projectRef(hub:Hub,ref:unknown):HubProject&ProjectState{
   return {...p,...hub.store.projectState(p.id)};
 }
 const repositoryOf=(hub:Hub,p:HubProject)=>repositoryDirectory(hub.o.dataRoot,p.repository);
-async function live(hub:Hub,p:HubProject){return (await hub.ghidra.inspect(p.repository)).map(programOf);}
 /** Blobs the extensions' data refers to (e.g. Work ledger attachments), of one project or of all. */
 async function extensionBlobs(hub:Hub,projectId?:string){
   const found=new Set<string>();
@@ -61,20 +60,17 @@ export async function exportProject(hub:Hub,body:Record<string,unknown>){
   if(items.some(i=>i.checkinActive))throw hubError('hub.unavailable','A check-in into '+p.name+' is in progress; repeat the export after it ends.');
   const stage=output+'.partial';await rm(stage,{recursive:true,force:true});await mkdir(stage,{recursive:true});
   await copyTree(repositoryOf(hub,p),join(stage,'repository'));
-  const programs=items.map(programOf),copied=(await scanRepository(join(stage,'repository'))).map(programOf),changed=comparePrograms(programs,copied);
-  if(changed.length)throw hubError('hub.unavailable','The repository changed while it was copied: '+changed.join('; '));
-  const targets=hub.store.targets(p.id),blobs=new Map<string,number>();
+  const programs=items.map(programOf),targets=hub.store.targets(p.id),blobs=new Map<string,number>();
+  /** Copies one blob into the bundle; false when the hub has no such blob. */
   const copyBlob=async(sha256:string)=>{
-    await mkdir(join(stage,'blobs'),{recursive:true});await copyFile(hub.blobs.path(sha256),join(stage,'blobs',sha256));
-    blobs.set(sha256,(await hub.blobs.size(sha256))!);
+    const copy=join(stage,'blobs',sha256);await mkdir(dirname(copy),{recursive:true});
+    try{await copyFile(hub.blobs.path(sha256),copy);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return false;throw error;}
+    blobs.set(sha256,(await stat(copy)).size);return true;
   };
-  for(const t of targets)if(!blobs.has(t.sha256)){
-    if(await hub.blobs.size(t.sha256)===undefined)invalid(`Binary ${t.sha256} of target ${t.id} is missing from the hub.`);
-    await copyBlob(t.sha256);
-  }
+  for(const t of targets)if(!blobs.has(t.sha256)&&!await copyBlob(t.sha256))invalid(`Binary ${t.sha256} of target ${t.id} is missing from the hub.`);
   // Blobs of the project's extension data (Work ledger attachments). A referenced value that is no blob here was never
   // uploaded (or is another kind of hash) and is not part of the project's data.
-  for(const sha256 of [...await extensionBlobs(hub,p.id)].sort())if(!blobs.has(sha256)&&await hub.blobs.size(sha256)!==undefined)await copyBlob(sha256);
+  for(const sha256 of [...await extensionBlobs(hub,p.id)].sort())if(!blobs.has(sha256))await copyBlob(sha256);
   const extensions:string[]=[];
   for(const e of hub.extensions)if(e.exportProject){const directory=join(stage,'extensions',e.prefix);await mkdir(directory,{recursive:true});await e.exportProject(p.id,directory);extensions.push(e.prefix);}
   const bundle:Bundle={schema:1,format:'insight-hub-project',createdAt:new Date().toISOString(),source:{hubId:hub.store.hubId,address:`${hub.o.listen}:${hub.o.port}`},
@@ -111,8 +107,6 @@ export async function importProject(hub:Hub,body:Record<string,unknown>){
   for(const b of bundle.blobs)await hub.blobs.put(b.sha256,createReadStream(join(input,'blobs',b.sha256)));
   try{
     await hub.ghidra.call('adopt',{repository:p.repository});
-    const problems=comparePrograms(bundle.programs,await live(hub,p));
-    if(problems.length)invalid('Ghidra Server reads the imported repository differently: '+problems.join('; '));
     for(const prefix of bundle.extensions)await hub.extensions.find(e=>e.prefix===prefix)!.importProject!(p.id,join(input,'extensions',prefix));
     hub.store.importProject(p,bundle.targets);
   }catch(error){

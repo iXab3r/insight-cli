@@ -81,11 +81,12 @@ const recorder=(answers:Record<string,{code:number;stdout?:string}>)=>{
 };
 
 test('Windows registration is read from, written to and removed from Task Scheduler only',async()=>{
-  const absent=recorder({'schtasks.exe /Query':{code:1}});
+  const absent=recorder({'schtasks.exe /Query':{code:1},'schtasks.exe /Delete':{code:1}});
   const w=new WindowsAutostart('insight-cli-hub-test',absent.exec,()=>command);
   assert.deepEqual(await w.probe(),{installed:false,name:'insight-cli-hub-test',mechanism:'Task Scheduler'});
-  assert.deepEqual(await w.uninstall(),{installed:false,name:'insight-cli-hub-test',mechanism:'Task Scheduler'});
-  assert.ok(!absent.calls.some(c=>c.includes('/Delete')),'nothing to remove');
+  assert.deepEqual(await w.uninstall(),{installed:false,name:'insight-cli-hub-test',mechanism:'Task Scheduler'},'removing an absent task is no failure');
+  const stuck=recorder({'schtasks.exe /Delete':{code:1}});
+  await assert.rejects(new WindowsAutostart('t',stuck.exec,()=>command).uninstall(),/Removing the task/);
   const present=recorder({'schtasks.exe /Query':{code:0,stdout:'<Task><Triggers><BootTrigger/></Triggers></Task>'}});
   const p=new WindowsAutostart('insight-cli-hub-test',present.exec,()=>command);
   assert.equal((await p.install('boot',['--java','/j'])).at,'boot');

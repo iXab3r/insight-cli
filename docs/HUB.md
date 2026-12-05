@@ -135,7 +135,7 @@ Hub data root:
 ```
 
 `hub storage move --to <dir>` moves the hub data root, e.g. to another disk: stop the hub, copy
-(a source file that changed during the copy fails it), switch the setting, start, and then delete the source. The source
+(nothing writes the source meanwhile), switch the setting, start, and then delete the source. The source
 `hub.lock` is held from the copy until the setting is switched, and the source is deleted only
 while its lock is free again: a hub that started there meanwhile keeps it.
 `--keep-source` keeps it. Machine-local storage (working copies, binary cache, runtime) keeps its
@@ -238,6 +238,11 @@ listed and released by an explicit command.
   silent database upgrade. Installations are never hashed: the same version matches on every machine and
   operating system, and no file of an installation, cache, bundle or copy is re-hashed to detect tampering
   or corruption. A sha256 is computed only where it names content (a new binary, a cache key).
+- The CLI owner connects once and keeps the connection and the hub project it looked up; it connects again
+  (which starts a local hub that idled out) only after a request found the hub unavailable, and looks the
+  project up again when the hub no longer knows it. A changing Ghidra step still asks for Ghidra Server
+  (`POST /ghidra/ensure`) each time, because Ghidra Server stops when idle. Nothing is read back after
+  Ghidra or the hub reports an outcome.
 - **Hub unavailable:** open contexts keep working locally (reads, analysis, edits in the working
   copy). A context whose worker stopped (idle, owner restart) starts it again from the working copy
   at its last known repository address. `merge`/refresh, new targets, binary download and `work` fail with an explicit
@@ -251,9 +256,8 @@ machine:
 1. The project is frozen on the source hub: no new checkouts, check-ins or ledger writes (ledger
    reads keep working).
 2. Export bundles the repository directory, target registry, referenced binaries (targets and
-   ledger attachments) and ledger.
-   Import on the destination compares the version counts Ghidra reads with the bundle before activation.
-   Project id, target ids and ledger fencing counters are preserved.
+   ledger attachments) and ledger. Import on the destination hands the repository to Ghidra Server before
+   activation. Project id, target ids and ledger fencing counters are preserved.
 3. The destination activates the project. The source hub accepts the tombstone only after the
    destination lists the project id, and keeps a tombstone "moved to <address>" so a
    machine still pointing at the old hub gets an explicit error naming the new address.

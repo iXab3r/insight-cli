@@ -10,7 +10,7 @@ import java.util.concurrent.*;
  * every request runs on its own thread and is answered by one `INSIGHT_HOST {"id":n,...}` line, in completion order.
  * End of input (the owner stopped it or is gone) exits. The first stdout line is `INSIGHT_HOST_READY`.
  *   op      {request}         -> InsightWcOps.handle; {"value":result} or {"error":code,"message"} for a refusal
- *   helper  {main,request}    -> <main>.run(request) and its native receipt; {"value":result}
+ *   helper  {main,request}    -> <main>.run(request); {"value":result}
  *   wheels  {args}            -> InsightPythonWheels.prepare(args); {"value":result}
  * An unexpected failure answers {"error":"failed"|"invalid","message"}; "invalid" for IllegalArgumentException.
  * `"recycle":true` (after a conflict or an unexpected failure) asks the owner to retire this host: new requests go to
@@ -19,14 +19,12 @@ import java.util.concurrent.*;
 public final class InsightNativeHost {
     static final Gson GSON=new GsonBuilder().serializeNulls().create();
     static Object helper(String main,JsonObject request)throws Exception {
-        Object value=switch(main){
+        return switch(main){
             case "InsightSdkFiles"->InsightSdkFiles.run(request);
             case "InsightFunctionDatabases"->InsightFunctionDatabases.run(request);
             case "InsightVersionTracking"->InsightVersionTracking.run(request);
             default->throw new IllegalArgumentException("Unsupported native helper "+main);
         };
-        InsightNativeReceipt.write(request,value);
-        return value;
     }
     static Map<String,Object> answer(JsonObject q){
         Map<String,Object> reply=new LinkedHashMap<>();reply.put("id",q.get("id").getAsLong());

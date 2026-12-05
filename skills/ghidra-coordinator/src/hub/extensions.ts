@@ -11,6 +11,8 @@ export interface HubExtensionRequest {
   body():Promise<Record<string,unknown>>;
   /** Client user name from `x-insight-client`. */
   client:string;
+  /** Whether a hub project with this id exists (the hub already looked it up for this request). */
+  exists(projectId:string):boolean;
 }
 export interface HubExtension {
   /** First path segment, e.g. 'ledger'. */

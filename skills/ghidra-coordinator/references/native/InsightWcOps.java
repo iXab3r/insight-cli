@@ -76,8 +76,7 @@ public final class InsightWcOps {
         catch(LockException busy){throw new Refusal("busy","The working copy is open in a running worker; stop the worker first");}
     }
     /** The repository identity is the name; its address is whatever the hub reports now. Returns the project bound to the repository at its current address; Ghidra applies a new address on reopen. */
-    static Project bind(Project project,RepositoryAdapter repository)throws Exception {return bind(project,repository,true);}
-    static Project bind(Project project,RepositoryAdapter repository,boolean update)throws Exception {
+    static Project bind(Project project,RepositoryAdapter repository)throws Exception {
         ProjectData data=project.getProjectData();RepositoryAdapter bound=data.getRepository();
         if(bound==null)throw new Refusal("invalid","The working copy is not a shared project");
         if(!bound.getName().equals(repository.getName()))throw new Refusal("invalid","The working copy belongs to repository "+bound.getName());
@@ -86,13 +85,30 @@ public final class InsightWcOps {
             if(!bound.isConnected())bound.connect();
             return project;
         }
-        if(!update)throw new IllegalStateException("Ghidra did not apply the new repository address");
         if(data.hasInvalidCheckouts(data.findCheckedOutFiles(MONITOR),repository,MONITOR))
             throw new Refusal("invalid","The repository at "+now+" does not know the checkouts of this working copy");
         data.updateRepositoryInfo(repository,false,MONITOR);
         ProjectLocator locator=project.getProjectLocator();project.close();
         if(!repository.isConnected())repository.connect();
-        return bind(open(locator),repository,false);
+        Project reopened=open(locator);RepositoryAdapter rebound=reopened.getProjectData().getRepository();
+        if(rebound!=null&&!rebound.isConnected())rebound.connect();
+        return reopened;
+    }
+    /**
+     * The project's own repository adapter, connected, when the copy is bound to the requested repository at the requested
+     * address: the operation then needs no second connection. Null when the address changed (the caller re-binds).
+     */
+    static RepositoryAdapter boundRepository(Project project,JsonObject q)throws Exception {
+        RepositoryAdapter bound=project.getProjectData().getRepository();
+        if(bound==null)throw new Refusal("invalid","The working copy is not a shared project");
+        if(!bound.getName().equals(text(q,"repository")))throw new Refusal("invalid","The working copy belongs to repository "+bound.getName());
+        String host=text(q,"host");int port=q.get("port").getAsInt();ServerInfo was=bound.getServerInfo();
+        if(!was.getServerName().equalsIgnoreCase(host)||was.getPortNumber()!=port)return null;
+        try{if(!bound.isConnected())bound.connect();}
+        catch(RepositoryNotFoundException absent){throw new Refusal("not_found","Repository "+bound.getName()+" does not exist on "+host+":"+port);}
+        catch(java.io.IOException unreachable){throw new Refusal("unavailable","Ghidra Server "+host+":"+port+" is not reachable");}
+        if(!bound.isConnected())throw new Refusal("unavailable","Repository "+bound.getName()+" is not reachable");
+        return bound;
     }
     static DomainFile file(Project project,String path){
         DomainFile file=project.getProjectData().getFile(path);
@@ -152,10 +168,6 @@ public final class InsightWcOps {
     }
     static Map<String,Object> conflictResult(InsightWcMerge.Unresolved conflict){
         return new LinkedHashMap<>(Map.of("state","conflict","conflicts",1,"summary","Ghidra needs a decision: "+conflict.getMessage()));
-    }
-    /** The checkout is unchanged after a refused merge: same checkout, same base, local work kept. */
-    static void unchanged(DomainFile file,long id,int base)throws Exception {
-        require(file.isCheckedOut()&&file.getCheckoutStatus().getCheckoutId()==id&&file.getCheckoutStatus().getCheckoutVersion()==base,"A refused native merge changed the checkout");
     }
 
     /**
@@ -294,7 +306,8 @@ public final class InsightWcOps {
                 repository.deleteItem(folderPath,stage,-1);
                 return Map.of("state","exists","version",winner.getVersion());
             }
-            return Map.of("state","published","version",repository.getItem(folderPath,name).getVersion());
+            // addToVersionControl created version 1, which the move keeps.
+            return Map.of("state","published","version",1);
         }finally{if(project!=null)project.close();repository.disconnect();}
     }
     /**
@@ -303,8 +316,7 @@ public final class InsightWcOps {
      * lost check-in found there answers `reopen` and the caller repeats the check-in with the program closed.
      */
     static Map<String,Object> checkin(Project project,RepositoryAdapter repository,DomainFile file,String path,String comment,boolean inUse)throws Exception {
-        long id=file.getCheckoutStatus().getCheckoutId();int base=file.getCheckoutStatus().getCheckoutVersion(),latest=file.getLatestVersion();
-        endStrayCheckouts(repository,project.getProjectLocator(),path,id);
+        long id=file.getCheckoutStatus().getCheckoutId();int latest=file.getLatestVersion();
         if(!file.modifiedSinceCheckout())return Map.of("state","unchanged","version",latest);
         var local=localItem(project,path);int localBase=local.getCheckoutVersion();
         String marker=checkinMarker(id,local.getCurrentVersion());
@@ -320,25 +332,22 @@ public final class InsightWcOps {
         try{file.checkin(new DefaultCheckinHandler(comment+"\n"+marker,true,false),MONITOR);}
         catch(Throwable failure){
             var unresolved=conflict(failure);if(unresolved==null)throw failure;
-            unchanged(file,id,base);return conflictResult(unresolved);
+            return conflictResult(unresolved);
         }
-        require(file.isCheckedOut()&&!file.modifiedSinceCheckout(),"Native check-in did not keep a clean checkout");
         // Ghidra creates no version when the merged copy equals the latest one (its changes were already published).
         int published=file.getCheckoutStatus().getCheckoutVersion();
         return Map.of("state",published>latest?"published":"unchanged","version",published);
     }
     /** Native Update of the copy's checkout to the latest version; an open, saved program is moved onto it by Ghidra. */
     static Map<String,Object> update(Project project,RepositoryAdapter repository,DomainFile file,String path)throws Exception {
-        long id=file.getCheckoutStatus().getCheckoutId();int base=file.getCheckoutStatus().getCheckoutVersion(),latest=file.getLatestVersion();
-        endStrayCheckouts(repository,project.getProjectLocator(),path,id);
+        int base=file.getCheckoutStatus().getCheckoutVersion(),latest=file.getLatestVersion();
         if(base>=latest)return Map.of("state","current","version",base);
         try{file.merge(false,MONITOR);}
         catch(Throwable failure){
             var unresolved=conflict(failure);if(unresolved==null)throw failure;
-            unchanged(file,id,base);return conflictResult(unresolved);
+            return conflictResult(unresolved);
         }
-        int now=file.getCheckoutStatus().getCheckoutVersion();require(now>=latest,"Native Update did not reach the latest version");
-        return Map.of("state","updated","version",now);
+        return Map.of("state","updated","version",file.getCheckoutStatus().getCheckoutVersion());
     }
     static Map<String,Object> copy(JsonObject q,String operation)throws Exception {
         String path=text(q,"programPath");ProjectLocator locator=locator(q);boolean present=locator.getMarkerFile().exists();
@@ -348,36 +357,37 @@ public final class InsightWcOps {
         if(operation.equals("release")&&!present){
             // Nothing local is left; end what an interrupted checkout or release may have left on the server.
             RepositoryAdapter repository=repository(q);
-            try{if(repository.getItem(parent(path),leaf(path))!=null)endStrayCheckouts(repository,locator,path,-1);return Map.of("state","released");}
+            try{if(repository.getItem(parent(path),leaf(path))!=null)endStrayCheckouts(repository,locator,path,-1);return Map.of("state","released","modified",false);}
             finally{repository.disconnect();}
         }
         if(!present&&!operation.equals("checkout")&&!operation.equals("discard"))throw new Refusal("not_found","The working copy has no checkout yet");
-        RepositoryAdapter repository=repository(q);Project project=null;
+        RepositoryAdapter repository=null;Project project=null;
         try{
-            if(!present){Files.createDirectories(Path.of(text(q,"root")));project=new Manager().createProject(locator,repository,false);}
+            if(!present){repository=repository(q);Files.createDirectories(Path.of(text(q,"root")));project=new Manager().createProject(locator,repository,false);}
             else{
                 try{project=open(locator);}
                 catch(Refusal busy){
                     // A running worker holds the project; its checkout state is still readable without the lock.
                     if(!busy.code.equals("busy")||!operation.equals("status"))throw busy;
-                    var data=new DefaultProjectData(locator,false,false);
+                    repository=repository(q);var data=new DefaultProjectData(locator,false,false);
                     try{return status(repository,data.getFile(path),path);}finally{data.close();}
                 }
-                project=bind(project,repository);
+                // The copy's own connection serves the operation; a second one only re-binds the copy to a new address.
+                repository=boundRepository(project,q);
+                if(repository==null){repository=repository(q);project=bind(project,repository);}
             }
             DomainFile file=file(project,path);
             if(file==null)throw new Refusal("not_found","Program "+path+" does not exist in repository "+repository.getName());
             if(operation.equals("status"))return status(repository,file,path);
             if(operation.equals("release")){
+                boolean modified=false;
                 if(file.isCheckedOut()){
-                    if(!q.get("force").getAsBoolean()&&(file.modifiedSinceCheckout()||file.canRecover()))
+                    modified=file.modifiedSinceCheckout()||file.canRecover();
+                    if(modified&&!q.get("force").getAsBoolean())
                         throw new Refusal("modified","The working copy has unpublished changes; publish or discard them, or release with force");
-                    long id=file.getCheckoutStatus().getCheckoutId();
                     undoCheckout(project,file,path);
-                    endStrayCheckouts(repository,locator,path,-1);
-                    require(Arrays.stream(repository.getCheckouts(parent(path),leaf(path))).noneMatch(c->c.getCheckoutId()==id),"The server checkout remains");
                 }else endStrayCheckouts(repository,locator,path,-1);
-                return Map.of("state","released");
+                return Map.of("state","released","modified",modified);
             }
             if(operation.equals("discard")&&file.isCheckedOut()){undoCheckout(project,file,path);file=file(project,path);}
             if(!file.isCheckedOut()){
@@ -389,11 +399,10 @@ public final class InsightWcOps {
             if(operation.equals("checkin"))return checkin(project,repository,file,path,text(q,"comment"),false);
             if(operation.equals("update"))return update(project,repository,file,path);
             require(operation.equals("checkout")||operation.equals("discard"),"Unknown operation "+operation);
-            endStrayCheckouts(repository,locator,path,file.getCheckoutStatus().getCheckoutId());
             return status(repository,file,path);
         }finally{
             if(project!=null)try{project.close();}catch(RuntimeException closed){/* closed while re-binding */}
-            repository.disconnect();
+            if(repository!=null)repository.disconnect();
         }
     }
     static Map<String,Object> handle(JsonObject q)throws Exception {

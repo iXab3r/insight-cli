@@ -27,20 +27,6 @@ export interface Bundle {
 export const programOf=(item:GhidraItem|DiskItem):BundleProgram=>({path:item.path,fileId:item.fileId,
   versions:item.versions.map(v=>typeof v==='number'?v:v.version).sort((a,b)=>a-b),checkouts:item.checkouts.map(c=>c.id).sort()});
 
-/** Differences between expected and actual programs: missing or extra items, other file ids, versions or checkouts. */
-export function comparePrograms(expected:BundleProgram[],actual:BundleProgram[]):string[]{
-  const problems:string[]=[],rest=new Map(actual.map(p=>[p.path,p]));
-  for(const e of expected){
-    const a=rest.get(e.path);rest.delete(e.path);
-    if(!a){problems.push(`${e.path}: missing`);continue;}
-    if(a.fileId!==e.fileId)problems.push(`${e.path}: file id ${a.fileId}, expected ${e.fileId}`);
-    if(a.versions.join(',')!==e.versions.join(','))problems.push(`${e.path}: versions ${a.versions.join(',')||'none'}, expected ${e.versions.join(',')||'none'}`);
-    if(a.checkouts.join(',')!==e.checkouts.join(','))problems.push(`${e.path}: checkouts ${a.checkouts.join(',')||'none'}, expected ${e.checkouts.join(',')||'none'}`);
-  }
-  for(const path of rest.keys())problems.push(`${path}: unexpected item`);
-  return problems;
-}
-
 const string=(v:unknown)=>typeof v==='string';
 /** Reads and validates bundle.json. */
 export async function readBundle(directory:string):Promise<Bundle>{

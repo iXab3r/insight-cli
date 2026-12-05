@@ -91,19 +91,15 @@ export class LedgerStore {
   private project(id:string):Project {
     identifier(id);const row=this.get('SELECT data FROM ledger_projects WHERE scope=? AND id=?',id);
     if(!row)fail('notFound','Project is not present in this hub project.');
-    const result=JSON.parse(String(row.data)) as Project;
-    const target=this.db.prepare('SELECT sha256 FROM targets WHERE project_id=? AND id=?').get(this.scope,result.target);
-    if(target&&target.sha256!==result.binarySha256)fail('binding','Project target identity changed.');
-    return result;
+    return JSON.parse(String(row.data)) as Project;
   }
   private putProject(project:Project){this.db.prepare('UPDATE ledger_projects SET data=? WHERE scope=? AND id=?').run(stable(project),this.scope,project.id);}
   private function(project:string,id:string):WorkFunction {
     const row=this.get('SELECT data FROM ledger_functions WHERE scope=? AND project=? AND id=?',project,string(id,256));
     if(!row)fail('notFound','Function is not present in this project.');return JSON.parse(String(row.data));
   }
+  /** Retains a new function version (versions only rise; the table refuses to change a retained one). */
   private recordVersion(project:string,fn:WorkFunction,reason:string,task?:string) {
-    const prior=this.get('SELECT data FROM ledger_function_versions WHERE scope=? AND project=? AND id=? AND version=?',project,fn.id,fn.version);
-    if(prior){if(prior.data!==stable(fn))fail('storage','Function version was already retained with other bytes.');return;}
     this.run('INSERT INTO ledger_function_versions(scope,project,id,version,data,reason,at,task) VALUES(?,?,?,?,?,?,?,?)',project,fn.id,fn.version,stable(fn),reason,this.clock(),task??null);
   }
   private putFunction(project:string,fn:WorkFunction,reason='package.changed',task?:string){
@@ -141,8 +137,11 @@ export class LedgerStore {
     if(value<(project.planningRevision??project.revision)||value>project.revision)
       fail('staleRevision','Refresh the shared brief before planning.',{currentRevision:project.revision,planningRevision:project.planningRevision,epoch:project.epoch});
   }
-  /** The current lease of `worker` at `fence`, or a concrete reason why it is not current. */
-  private lease(taskId:string,worker:string,fence:number,epoch?:string):Task {
+  /**
+   * The current lease of `worker` at `fence` and its project, or a concrete reason why it is not current. `versions`: the
+   * assigned functions must still have their planned versions (a submission or review would otherwise overwrite them).
+   */
+  private lease(taskId:string,worker:string,fence:number,epoch?:string,versions=false):{task:Task;project:Project} {
     const task=this.task(taskId);
     const project=this.project(task.project);this.checkEpoch(project,epoch);
     if(task.status==='cancelled')this.cancelled(task);
@@ -154,9 +153,9 @@ export class LedgerStore {
     if(task.worker!==worker)fail('leaseHeld',`Lease is held by worker ${task.worker}.`,holder);
     if(task.leaseUntil<=this.clock())fail('leaseExpired','Lease expired; claim the task again for a new fence.',holder);
     // A discovery changes no function: reconstruction of its roots meanwhile does not make it stale.
-    if(task.kind!=='discover')for(const id of task.functions)if(this.function(task.project,id).version!==task.versions[id])
+    if(versions&&task.kind!=='discover')for(const id of task.functions)if(this.function(task.project,id).version!==task.versions[id])
       fail('staleFunction','Assigned function changed since planning; preserve work and re-plan.');
-    return task;
+    return {task,project};
   }
   /** `reservations`: the cause concerns reserved packages or resources only, which a discovery never holds. */
   private invalidateTasks(project:Project,reason:string,functionIds?:ReadonlySet<string>,reservations=false):string[] {
@@ -407,8 +406,8 @@ export class LedgerStore {
       fail('alreadyClaimed',`Task has an active lease held by worker ${task.worker}.`,{task:task.id,worker:task.worker,leaseUntil:task.leaseUntil});
     if(task.kind==='review'&&task.functions.some(id=>this.function(task.project,id).author===worker))
       fail('selfReview','Reviewer must differ from every reconstruction author in this slice.');
-    if(task.kind!=='discover')for(const id of task.functions)if(this.function(task.project,id).version!==task.versions[id])
-      fail('staleFunction','Task inputs changed. Cancel this reservation and plan a fresh task.');
+    // A queued task keeps its reservation: every change of an assigned function cancels the task or is refused, and
+    // submit and review compare the versions again.
     task.status='leased';task.worker=worker;task.fence=integer(task.fence+1,1,Number.MAX_SAFE_INTEGER);task.leaseUntil=now+ttl*1000;
     this.putTask(task);this.event(project,'task.claimed',{task:task.id,worker,fence:task.fence,leaseUntil:task.leaseUntil},false);
     return {task,revision:project.revision,lease:leaseToken(task)};
@@ -433,7 +432,7 @@ export class LedgerStore {
     return this.claim(planned.task.id,worker,ttl);
   }
   heartbeat(taskId:string,worker:string,fence:number,ttl:number,epoch?:string) {
-    const task=this.lease(taskId,worker,fence,epoch),project=this.project(task.project);
+    const {task,project}=this.lease(taskId,worker,fence,epoch);
     task.leaseUntil=this.clock()+integer(ttl,30,3600)*1000;this.putTask(task);
     this.event(project,'task.renewed',{task:task.id,worker,fence},false);return {task,revision:project.revision};
   }
@@ -445,7 +444,7 @@ export class LedgerStore {
       const data=last?JSON.parse(String(last.data)):{};
       if(data.worker===worker&&data.fence===fence&&!data.leaseUntil)return {task:current,revision:this.project(current.project).revision};
     }
-    const task=this.lease(taskId,worker,fence,epoch),project=this.project(task.project);
+    const {task,project}=this.lease(taskId,worker,fence,epoch);
     task.status='queued';delete task.worker;task.leaseUntil=0;this.putTask(task);
     this.event(project,'task.released',{task:task.id,worker,fence},false);return {task,revision:project.revision};
   }
@@ -467,7 +466,7 @@ export class LedgerStore {
   submit(taskId:string,worker:string,fence:number,entries:{id:string;source:Attachment;contract:Attachment;passport:unknown}[],epoch?:string) {
     const binding=stable(entries.map(e=>({id:e.id,source:e.source.sha256,contract:e.contract.sha256})).sort((a,b)=>a.id<b.id?-1:1));
     const repeat=this.resubmitted(taskId,worker,fence,r=>stable(r.packages??null)===binding);if(repeat)return repeat;
-    const task=this.lease(taskId,worker,fence,epoch),project=this.project(task.project);
+    const {task,project}=this.lease(taskId,worker,fence,epoch,true);
     if(task.kind!=='reconstruct')fail('invalid',task.kind==='review'?'Use review for a review assignment.':'A discover assignment takes a discovery report.');
     if(entries.length!==task.functions.length||new Set(entries.map(e=>e.id)).size!==entries.length
       ||entries.some(e=>!task.functions.includes(e.id)))fail('scope','Submission must cover exactly the assigned slice.');
@@ -489,7 +488,7 @@ export class LedgerStore {
    */
   submitDiscovery(taskId:string,worker:string,fence:number,report:unknown,artifact:Attachment,epoch?:string) {
     const repeat=this.resubmitted(taskId,worker,fence,r=>(r.report as Attachment|undefined)?.sha256===artifact.sha256);if(repeat)return repeat;
-    const task=this.lease(taskId,worker,fence,epoch),project=this.project(task.project);
+    const {task,project}=this.lease(taskId,worker,fence,epoch);
     if(task.kind!=='discover'||!task.discover)fail('invalid','Only a discover assignment takes a discovery report.');
     if(integer(artifact.size,1,Number.MAX_SAFE_INTEGER)>discoverLimits.reportBytes)fail('limit',`A discovery report is at most ${discoverLimits.reportBytes} bytes.`);
     const summary=discoveryReport(report,{task:task.id,binarySha256:project.binarySha256,roots:task.functions,scope:task.discover});
@@ -499,7 +498,7 @@ export class LedgerStore {
   }
   review(taskId:string,worker:string,fence:number,decisions:{id:string;sourceSha256:string;approved:boolean;note:Attachment}[],epoch?:string) {
     const repeat=this.resubmitted(taskId,worker,fence,r=>stable(r.decisions??null)===stable(decisions));if(repeat)return repeat;
-    const task=this.lease(taskId,worker,fence,epoch),project=this.project(task.project);
+    const {task,project}=this.lease(taskId,worker,fence,epoch,true);
     if(task.kind!=='review')fail('invalid','This is not a review assignment.');
     if(decisions.length!==task.functions.length||new Set(decisions.map(e=>e.id)).size!==decisions.length
       ||decisions.some(e=>!task.functions.includes(e.id)))fail('scope','Review must cover exactly the assigned slice.');

@@ -86,13 +86,6 @@ async function helperSources(){
   for (const name of names) {const bytes=await readFile(join(sources, name));contents.push(bytes);hashes.push(createHash('sha256').update(bytes).digest('hex'));}
   return {names,hashes,contents};
 }
-const sourcesKey=(names:string[],hashes:string[])=>createHash('sha256').update(stable([names,hashes])).digest('hex');
-/**
- * Identity of this package's helper sources as they are on disk now (never cached: a package can be replaced
- * under a running owner). Compiled helper classes record the identity of the sources they were compiled from,
- * and a worker runs its precompiled helper scripts only for a caller with that same identity.
- */
-export async function helperSourcesKey():Promise<string>{const {names,hashes}=await helperSources();return sourcesKey(names,hashes);}
 /** Compile packaged helper sources against the selected installation, never an author checkout. */
 export async function nativeHelpers(directory: string, inputs: NativeInputs,c?:RunContext): Promise<string> {
   const {names,hashes,contents}=await helperSources();
@@ -110,12 +103,9 @@ export async function nativeHelpers(directory: string, inputs: NativeInputs,c?:R
     for(const item of mergeSources){const path=join(temporary,'sources',item.name);await mkdir(dirname(path),{recursive:true});await writeFile(path,item.source,{flag:'wx'});patched.push(path);}
     const packaged:string[]=[];await mkdir(join(temporary,'package-sources'),{mode:0o700});
     for(const [index,name] of names.entries()){const path=join(temporary,'package-sources',basename(name));await writeFile(path,contents[index]!,{flag:'wx'});packaged.push(path);}
-    await writeFile(join(temporary,'native-merge-provenance.json'),stable(mergeSources.map(({source,...item})=>item)),{flag:'wx'});
     const executable=join(dirname(inputs.java),'javac'+(process.platform==='win32'?'.exe':'')),args=['-proc:none','-cp',inputs.classpath,'-d',temporary,...packaged,...patched];
     if(c)await runTool(c,{tool:'ghidra',role:'compile-helpers',installation:inputs.fingerprint,executable,arguments:args,timeoutMs:60000,maxOutputBytes:262144});
     else await run(executable,await javaClasspathArguments(temporary,'ghidra',executable,args),{timeout:60000,maxBuffer:262144});
-    // Recorded from the very hashes that name this directory: the worker compares a caller's sources with it.
-    await writeFile(join(temporary,'helper-sources'),sourcesKey(names,hashes),{flag:'wx',mode:0o600});
     const complete = await open(join(temporary, 'complete'), 'wx', 0o600);
     try { await complete.writeFile(key); await complete.sync(); } finally { await complete.close(); }
     try { await rename(temporary, classes); }

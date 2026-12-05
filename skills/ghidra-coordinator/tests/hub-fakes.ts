@@ -22,13 +22,14 @@ export class FakeHub implements HubClient {
     if(!p){const id=sha('project:'+name).slice(0,32);p={id,name,repository:'insight_'+id,createdAt:now()};this.projectsByName.set(name,p);this.targetsByProject.set(id,[]);}return p;}
   async targets(projectId:string){this.check();return [...(this.targetsByProject.get(projectId)??[])];}
   async target(projectId:string,targetId:string){const t=(await this.targets(projectId)).find(x=>x.id===targetId);if(!t)throw Object.assign(new Error('target not found'),{code:'hub.not_found'});return t;}
-  async registerTarget(projectId:string,input:{sha256:string;name:string;size:number}){this.check();
-    if(!this.blobs.has(input.sha256))throw Object.assign(new Error('blob absent'),{code:'hub.invalid'});
+  async registerTarget(projectId:string,input:{sha256:string;name:string;size?:number}){this.check();
+    const blob=this.blobs.get(input.sha256);if(!blob)throw Object.assign(new Error('blob absent'),{code:'hub.invalid'});
     const list=this.targetsByProject.get(projectId)!;const existing=list.find(t=>t.sha256===input.sha256);if(existing)return {target:existing,created:false};
-    const target:HubTarget={id:'t_'+sha(projectId+':'+input.sha256).slice(0,32),projectId,sha256:input.sha256,name:input.name,size:input.size,createdAt:now(),createdBy:this.client};
+    const target:HubTarget={id:'t_'+sha(projectId+':'+input.sha256).slice(0,32),projectId,sha256:input.sha256,name:input.name,size:blob.length,createdAt:now(),createdBy:this.client};
     list.push(target);return {target,created:true};}
   async hasBlob(s:string){this.check();return this.blobs.has(s);}
-  async putBlob(s:string,file:string){this.check();const bytes=await readFile(file);if(sha(bytes)!==s)throw Object.assign(new Error('hash mismatch'),{code:'hub.invalid'});this.blobs.set(s,bytes);}
+  async putBlob(s:string,file:string){this.check();if(this.blobs.has(s))return false;
+    const bytes=await readFile(file);if(sha(bytes)!==s)throw Object.assign(new Error('hash mismatch'),{code:'hub.invalid'});this.blobs.set(s,bytes);return true;}
   async getBlob(s:string,destination:string){this.check();const bytes=this.blobs.get(s);if(!bytes)throw Object.assign(new Error('blob not found'),{code:'hub.not_found'});await mkdir(dirname(destination),{recursive:true});await writeFile(destination,bytes);}
 }
 
@@ -88,7 +89,7 @@ export class FakeNative implements NativeGhidra {
   async discard(r:RepositoryRef,copy:WorkingCopy){this.idle(copy);this.copies.delete(copy.root);return this.checkout(r,copy);}
   async release(_r:RepositoryRef,copy:WorkingCopy,force:boolean){this.idle(copy);const c=this.copies.get(copy.root);
     if(c?.modified&&!force)throw Object.assign(new Error('working copy has unpublished changes'),{code:'native.modified'});
-    this.copies.delete(copy.root);await rm(copy.root,{recursive:true,force:true});}
+    this.copies.delete(copy.root);await rm(copy.root,{recursive:true,force:true});return {modified:c?.modified===true};}
 }
 
 export class FakeWorker implements NativeWorker {

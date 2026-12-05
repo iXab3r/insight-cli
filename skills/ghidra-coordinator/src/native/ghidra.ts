@@ -29,6 +29,7 @@ export class JvmNativeGhidra implements NativeGhidra {
   /** Stops the native host after its running operations; workers are stopped by their owner. */
   close(){return this.host.close();}
   get ghidraHome(){return this.runtime.ghidraHome;}
+  get java(){return this.runtime.java;}
   get extensionRoots(){return this.runtime.extensionRoots??[];}
   helper(main:string,request:Record<string,unknown>,timeoutMs?:number){return runHelper(this.host,main,request,timeoutMs);}
   async exportVersion(repository:RepositoryRef,programPath:string,version:number,output:string){
@@ -65,7 +66,8 @@ export class JvmNativeGhidra implements NativeGhidra {
   async update(repository:RepositoryRef,copy:WorkingCopy){this.idle(copy);return versionResult(await this.copy('update',repository,copy),['updated','current'] as const);}
   async discard(repository:RepositoryRef,copy:WorkingCopy){this.idle(copy);return checkoutStatus(await this.copy('discard',repository,copy));}
   async release(repository:RepositoryRef,copy:WorkingCopy,force:boolean){
-    this.idle(copy);await this.copy('release',repository,copy,{force});
+    this.idle(copy);const result=await this.copy('release',repository,copy,{force});
     await rm(resolve(copy.root),{recursive:true,force:true,maxRetries:10,retryDelay:200});
+    return {modified:result.modified===true};
   }
 }

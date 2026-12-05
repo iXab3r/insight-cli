@@ -20,14 +20,33 @@ import {hubError,hubUrl,readHubSettings} from './settings.js';
 
 const codes=['hub.unavailable','hub.incompatible','hub.not_found','hub.invalid','hub.runtime_mismatch','hub.runtime_missing','hub.frozen','hub.moved'];
 
+/** A value, or a function that computes it when it is first needed. */
+export type Lazy<T>=T|(()=>T);
+const resolveLazy=<T>(value:Lazy<T>):T=>typeof value==='function'?(value as ()=>T)():value;
+/**
+ * `hub.unavailable` for a request that never reached the hub (nothing listens: a local hub that idled out). Such a
+ * request may be sent again after reconnecting, whatever it does.
+ */
+export function unreachableError(url:string,error:unknown){
+  const cause=(error as Error).cause as (Error&{code?:string})|undefined,failure=hubError('hub.unavailable',`Hub at ${url} is unavailable: ${cause instanceof Error?cause.message:(error as Error).message}`);
+  if(cause?.code==='ECONNREFUSED')Object.defineProperty(failure,'notReached',{value:true});
+  return failure;
+}
+/** True for an error of a request that did not reach the hub (see unreachableError). */
+export const notReached=(error:unknown)=>(error as {notReached?:unknown})?.notReached===true;
+
 export class HttpHubClient implements HubClient {
-  constructor(readonly url:string,readonly runtime?:HubRuntime,readonly client=clientUserName(),private readonly timeoutMs=30_000){}
+  connectedStatus?:HubStatus;
+  private runtimeValue?:{value:HubRuntime|undefined};
+  /** `runtime` is offered to a hub without one; a function is called only when it is needed. */
+  constructor(readonly url:string,private readonly runtimeSource?:Lazy<HubRuntime|undefined>,readonly client=clientUserName(),private readonly timeoutMs=30_000){}
+  get runtime():HubRuntime|undefined{return (this.runtimeValue??={value:resolveLazy(this.runtimeSource)}).value;}
   private async request(method:string,path:string,init:{body?:unknown;raw?:BodyInit;timeoutMs?:number;missing?:boolean}={}):Promise<Response>{
     let response:Response;
     try{
       response=await fetch(this.url+path,{method,headers:{'x-insight-client':this.client,...(init.body!==undefined?{'content-type':'application/json'}:{}),...(init.raw?{'content-type':'application/octet-stream'}:{})},
         body:init.raw??(init.body===undefined?undefined:JSON.stringify(init.body)),signal:AbortSignal.timeout(init.timeoutMs??this.timeoutMs),...(init.raw?{duplex:'half'}:{})} as RequestInit);
-    }catch(error){throw hubError('hub.unavailable',`Hub at ${this.url} is unavailable: ${(error as Error).cause instanceof Error?((error as Error).cause as Error).message:(error as Error).message}`);}
+    }catch(error){throw unreachableError(this.url,error);}
     if(response.ok||init.missing&&response.status===404)return response;
     let code:string='hub.unavailable',message=`Hub ${method} ${path} failed with HTTP ${response.status}.`;
     try{const e=(await response.json() as {error?:{code?:string;message?:string}}).error;if(e?.code&&codes.includes(e.code))code=e.code;if(e?.message)message=e.message;}catch{}
@@ -35,10 +54,10 @@ export class HttpHubClient implements HubClient {
   }
   private async json<T>(method:string,path:string,body?:unknown,timeoutMs?:number):Promise<T>{return await (await this.request(method,path,{body,timeoutMs})).json() as T;}
   status(){return this.json<HubStatus>('GET','/status',undefined,5000);}
-  ensureGhidra(runtimeFingerprint:string){
+  ensureGhidra(runtimeFingerprint:string,offer?:{java:string;ghidraHome:string}){
     // A local hub without this runtime may adopt it; the paths are offered only when they belong to that fingerprint.
-    const offer=this.runtime?.fingerprint===runtimeFingerprint?{java:this.runtime.java,ghidraHome:this.runtime.ghidraHome}:{};
-    return this.json<GhidraEndpoint>('POST','/ghidra/ensure',{runtimeFingerprint,...offer},300_000);
+    const own=offer??(this.runtime?.fingerprint===runtimeFingerprint?this.runtime:undefined);
+    return this.json<GhidraEndpoint>('POST','/ghidra/ensure',{runtimeFingerprint,...(own?{java:own.java,ghidraHome:own.ghidraHome}:{})},300_000);
   }
   projects(){return this.json<HubProject[]>('GET','/projects');}
   /**
@@ -51,17 +70,18 @@ export class HttpHubClient implements HubClient {
       const code=(error as {code?:string}).code;
       // Creating a project fails on the runtime only when the hub has none (an older hub of this API calls that a mismatch).
       if(code!=='hub.runtime_missing'&&code!=='hub.runtime_mismatch')throw error;
-      if(!this.runtime){
+      const runtime=this.runtime;
+      if(!runtime){
         throw hubError('hub.runtime_missing',`Hub project ${name} does not exist yet, and creating it needs Ghidra Server. The hub has no Ghidra runtime and this profile has none installed: run \`insight-cli ghidra install\`, then retry.`);
       }
-      await this.ensureGhidra(this.runtime.fingerprint);return this.json<HubProject>('POST','/projects',{name},300_000);
+      await this.ensureGhidra(runtime.fingerprint);return this.json<HubProject>('POST','/projects',{name},300_000);
     }
   }
   /** The project when it exists; never creates it, so it needs no Ghidra Server. */
   async existingProject(name:string):Promise<HubProject|undefined>{return (await this.projects()).find(p=>p.name===name);}
   targets(projectId:string){return this.json<HubTarget[]>('GET',`/projects/${encodeURIComponent(projectId)}/targets`);}
   target(projectId:string,targetId:string){return this.json<HubTarget>('GET',`/projects/${encodeURIComponent(projectId)}/targets/${encodeURIComponent(targetId)}`);}
-  registerTarget(projectId:string,input:{sha256:string;name:string;size:number}){
+  registerTarget(projectId:string,input:{sha256:string;name:string;size?:number}){
     return this.json<{target:HubTarget;created:boolean}>('POST',`/projects/${encodeURIComponent(projectId)}/targets`,{...input,createdBy:this.client});
   }
   async hasBlob(sha256:string){return (await this.request('HEAD','/blobs/'+sha256,{missing:true})).status===200;}
@@ -69,8 +89,9 @@ export class HttpHubClient implements HubClient {
   /** Hub administration (admin.ts): export, import, state, purge, remove-target, checkouts, release, gc. */
   admin<T=Record<string,unknown>>(operation:string,body:Record<string,unknown>){return this.json<T>('POST','/admin/'+operation,body,6*3_600_000);}
   async putBlob(sha256:string,file:string){
-    if(await this.hasBlob(sha256))return;
+    if(await this.hasBlob(sha256))return false;
     await (await this.request('PUT','/blobs/'+sha256,{raw:Readable.toWeb(createReadStream(file)) as ReadableStream,timeoutMs:3_600_000})).arrayBuffer();
+    return true;
   }
   async getBlob(sha256:string,destination:string){
     const response=await this.request('GET','/blobs/'+sha256,{timeoutMs:3_600_000});
@@ -130,8 +151,9 @@ const delay=(ms:number)=>new Promise(r=>setTimeout(r,ms));
 
 export interface ConnectOptions {
   settings:HubSettings;
-  dataRoot:string;
-  runtime?:HubRuntime;
+  /** Data root and runtime of a hub this call starts; a function is called only when a hub is started. */
+  dataRoot:Lazy<string>;
+  runtime?:Lazy<HubRuntime|undefined>;
   version?:string;
   autostart?:Autostart;
   /** Starts a detached `hub run` with these arguments and data root; replaced in tests. */
@@ -160,7 +182,7 @@ export async function connect(o:ConnectOptions):Promise<HttpHubClient>{
   if(o.settings.hub==='remote'){
     if(!status)throw hubError('hub.unavailable',`Remote hub ${o.settings.remote} is unavailable.`);
     if(status.apiVersion!==HUB_API_VERSION)throw incompatible(client.url,status,version);
-    return client;
+    client.connectedStatus=status;return client;
   }
   if(status&&restartForUpgrade(status,version)){
     // Restart a local hub of another version while nobody uses it; the new one runs this CLI.
@@ -169,17 +191,19 @@ export async function connect(o:ConnectOptions):Promise<HttpHubClient>{
     status=undefined;
   }
   if(!status){
-    const autostart=o.autostart??platformAutostart(autostartName());
+    // Only starting a hub needs its data root and the runtime it gets.
+    const dataRoot=resolveLazy(o.dataRoot),autostart=o.autostart??platformAutostart(autostartName());
     if((await autostart.probe().catch(()=>({installed:false}))).installed)await autostart.start();
-    else (o.spawnHub??spawnDetachedHub)(hubRunArguments(o.settings,o.dataRoot,o.runtime),o.dataRoot);
+    else (o.spawnHub??spawnDetachedHub)(hubRunArguments(o.settings,dataRoot,client.runtime),dataRoot);
     status=(await waitFor(client,s=>!!s,o.startTimeoutMs??60_000))?.status;
-    if(!status)throw hubError('hub.unavailable',`The local hub did not answer on ${client.url} after it was started; see ${hubLogPath(o.dataRoot)}.`);
+    if(!status)throw hubError('hub.unavailable',`The local hub did not answer on ${client.url} after it was started; see ${hubLogPath(dataRoot)}.`);
   }
   if(status.apiVersion!==HUB_API_VERSION)throw incompatible(client.url,status,version);
-  return client;
+  client.connectedStatus=status;return client;
 }
 
+/** Connects to the configured hub; the data root and the profile runtime are read only when a local hub is started. */
 export async function connectHub(c:CommandContext):Promise<HubClient>{
   const settings=await readHubSettings(c.appArguments.RoamingAppDataDirectory);
-  return connect({settings,dataRoot:hubDataRoot(c,settings),runtime:profileRuntime(c),autostart:platformAutostart(autostartName(c.appArguments.AppName))});
+  return connect({settings,dataRoot:()=>hubDataRoot(c,settings),runtime:()=>profileRuntime(c),autostart:platformAutostart(autostartName(c.appArguments.AppName))});
 }

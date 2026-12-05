@@ -118,13 +118,13 @@ test('working copies publish, merge, refuse conflicts, re-bind and release with 
   assert.equal((await view(alice,a)).names['00401000'],'entry_lost_reply');
 
   // Release refuses unpublished work unless forced, ends the checkout and deletes the copy; repeating is a no-op.
-  await bob.release(repo,b,false);
+  assert.deepEqual(await bob.release(repo,b,false),{modified:false});
   await assert.rejects(stat(b.root));
   await rename(alice,a,'entry_lost_reply','entry_unpublished');
   await rejectsWith(alice.release(repo,a,false),'native.modified');
-  await alice.release(repo,a,true);
+  assert.deepEqual(await alice.release(repo,a,true),{modified:true},'a forced release says it dropped changes');
   await assert.rejects(stat(a.root));
-  await alice.release(repo,a,true);
+  assert.deepEqual(await alice.release(repo,a,true),{modified:false});
   assert.deepEqual(await alice.status(repo,a),{checkedOut:false,version:0,latestVersion:6,modified:false,checkoutId:null});
 
   // Inside running workers: check-in and Update run on the open program, which stays open and shows the new version.

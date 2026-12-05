@@ -48,7 +48,7 @@ export async function listTree(root:string,skip?:(path:string)=>boolean):Promise
   for(const path of await listFiles(root,skip))entries.push({path,...await entryOf(join(root,path))});
   return entries;
 }
-/** Copies every file below source; returns the source files as they were before each copy. */
+/** Copies every file below source; returns the source files with their sizes. */
 export async function copyTree(source:string,destination:string,skip?:(path:string)=>boolean):Promise<FileEntry[]>{
   const entries:FileEntry[]=[];
   await mkdir(destination,{recursive:true});
@@ -58,14 +58,6 @@ export async function copyTree(source:string,destination:string,skip?:(path:stri
     entries.push({path,...before});
   }
   return entries;
-}
-/** Files below root that changed (size or modification time), vanished or appeared since `manifest` was taken of it. */
-export async function changedSince(root:string,manifest:FileEntry[],skip?:(path:string)=>boolean):Promise<string[]>{
-  const actual=new Map((await listTree(root,skip)).map(e=>[e.path,e])),problems:string[]=[];
-  for(const e of manifest){const a=actual.get(e.path);actual.delete(e.path);
-    if(!a)problems.push('missing '+e.path);else if(a.size!==e.size||a.modified!==e.modified)problems.push('changed '+e.path);}
-  for(const path of actual.keys())problems.push('unlisted '+path);
-  return problems;
 }
 
 /** Items of a Ghidra Server repository directory: path, file id, version numbers and checkouts, read from Ghidra's files. */

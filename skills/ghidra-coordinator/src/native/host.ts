@@ -146,16 +146,19 @@ export class NativeHost {
   }
 }
 
-/** Runs one InsightWcOps request in the host, with a private scratch directory. */
+/** Operations that stage files (a temporary Ghidra project, the input copy) in a private scratch directory. */
+const scratchOperations=new Set(['import','export']);
+/** Runs one InsightWcOps request in the host; import and export get a private scratch directory. */
 export async function runOperation(host:NativeHost,r:NativeRuntime,request:Record<string,unknown>,timeoutMs=1_800_000):Promise<Record<string,unknown>>{
-  await mkdir(r.temp,{recursive:true});const temp=await mkdtemp(join(r.temp,'op-'));
+  let temp:string|undefined;
+  if(scratchOperations.has(String(request.operation))){await mkdir(r.temp,{recursive:true});temp=await mkdtemp(join(r.temp,'op-'));}
   try{
-    const value=await host.call({kind:'op',request:{...request,temp}},timeoutMs);
+    const value=await host.call({kind:'op',request:temp?{...request,temp}:request},timeoutMs);
     if(!value||typeof value!=='object'||Array.isArray(value))throw nativeError('failed','Malformed native answer.');
     return value as Record<string,unknown>;
-  }finally{await rm(temp,{recursive:true,force:true}).catch(()=>{});}
+  }finally{if(temp)await rm(temp,{recursive:true,force:true}).catch(()=>{});}
 }
-/** Runs one file-level helper (`<main>.run(request)` and its native receipt) in the host; returns its value. */
+/** Runs one file-level helper (`<main>.run(request)`) in the host; returns its value. */
 export async function runHelper(host:NativeHost,main:string,request:Record<string,unknown>,timeoutMs=1_800_000):Promise<unknown>{
   if(!/^Insight[A-Za-z]+$/.test(main))throw nativeError('invalid','Unsupported native helper.');
   try{return await host.call({kind:'helper',main,request},timeoutMs);}

@@ -152,9 +152,7 @@ async function storageMove(c:CommandContext,o:Record<string,unknown>){
   const copied=await copyDataRoot(from,to,async()=>{saved=await writeHubSettings(roaming(c),{...settings,dataRoot:to});});
   let restarted=false;
   if(wasRunning){
-    const client=await connect({settings:saved,dataRoot:to,runtime:profileRuntime(c),autostart:platformAutostart(autostartName(c.appArguments.AppName))});
-    const status=await client.status();
-    if(status.dataRoot!==to)invalid(`The restarted hub uses ${status.dataRoot}, not ${to}; the source ${from} is kept.`);
+    await connect({settings:saved,dataRoot:to,runtime:()=>profileRuntime(c),autostart:platformAutostart(autostartName(c.appArguments.AppName))});
     restarted=true;
   }
   // Deleted only while nothing runs on it (a hub started there meanwhile keeps it).
@@ -185,7 +183,7 @@ function transferCommands():CommandDefinition[]{
         hub:()=>adminHub(c,{ghidra:true,local:true})}),
       {permission:Permission.Update,options:[{flags:'--dry-run',description:'Report what would be imported; change nothing'}]}),
     command('storage','Hub data root',[
-      command('move','Stop the hub, copy and verify its data root, switch the setting, restart, then delete the source',({options},c)=>storageMove(c,options),
+      command('move','Stop the hub, copy its data root, switch the setting, restart, then delete the source',({options},c)=>storageMove(c,options),
         {permission:Permission.Update,options:[{flags:'--to <dir>',description:'New hub data root (absent or empty)'},{flags:'--keep-source',description:'Keep the old data root'}]})]),
     command('gc','Delete Ghidra programs of removed targets and unreferenced binaries; old versions only with --versions',
       async({options},c)=>{const dryRun=Boolean(options.dryRun);

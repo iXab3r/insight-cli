@@ -14,12 +14,12 @@ type Body=Record<string,unknown>;
 interface Call {s:LedgerStore;b:Body;dataRoot:string}
 const MiB=1024*1024;
 
-/** A hub blob named by the client; it must already be uploaded with exactly this size. */
+/** A hub blob named by the client; it must already be uploaded. Its size is the stored one (a client `size` is not compared). */
 async function present(dataRoot:string,value:unknown,max:number):Promise<Attachment>{
-  const r=object(value),digest=sha(r.sha256),size=integer(r.size,1,4*1024*MiB),name=string(r.name,260);
-  if(size>max)fail('limit',`An ordinary nonempty file of at most ${max} bytes is required.`);
-  const stored=await stat(hubPaths(dataRoot).blob(digest)).then(s=>s.isFile()?s.size:undefined,()=>undefined);
-  if(stored!==size)fail('notFound',`Attachment ${name} (${digest}) is not on the hub; upload it first.`);
+  const r=object(value),digest=sha(r.sha256),name=string(r.name,260);
+  const size=await stat(hubPaths(dataRoot).blob(digest)).then(s=>s.isFile()?s.size:undefined,()=>undefined);
+  if(size===undefined)fail('notFound',`Attachment ${name} (${digest}) is not on the hub; upload it first.`);
+  if(size<1||size>max)fail('limit',`An ordinary nonempty file of at most ${max} bytes is required.`);
   return {id:'input:'+digest,sha256:digest,size,name};
 }
 async function json(dataRoot:string,value:unknown,max=8*MiB){
@@ -111,10 +111,10 @@ export function createLedgerExtension({db,dataRoot}:HubExtensionContext,clock:()
   ledgerSchema(db);
   return {
     prefix:'ledger',
-    async handle({method,parts,body,client}){
+    async handle({method,parts,body,client,exists}){
       const [project,operation,...rest]=parts,run=operation?operations[operation]:undefined;
       if(method!=='POST'||!project||!run||rest.length)throw hubError('hub.not_found',`No ledger route ${method} /ledger/${parts.join('/')}.`);
-      if(!db.prepare('SELECT 1 FROM projects WHERE id=?').get(project))throw hubError('hub.not_found','Project '+project+' does not exist on this hub.');
+      if(!exists(project))throw hubError('hub.not_found','Project '+project+' does not exist on this hub.');
       try{return {value:await run({s:new LedgerStore(db,project,clock,client),b:await body(),dataRoot})};}
       catch(error){
         if(error instanceof CliError&&error.code.startsWith('work.'))return {failure:{code:error.code,message:error.message,...(error.result===undefined?{}:{result:error.result})}};

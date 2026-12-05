@@ -49,6 +49,8 @@ export interface LoaderInputs {language?:string;compilerSpec?:string;imageBase?:
 export interface NativeGhidra {
   /** Installation and managed extension roots (script inventory); optional for fakes. */
   readonly ghidraHome?:string;
+  /** Java of the runtime; with ghidraHome it is offered to a local hub that has no runtime yet. Optional for fakes. */
+  readonly java?:string;
   readonly extensionRoots?:readonly string[];
   /** Runs one file-level helper (InsightSdkFiles, InsightFunctionDatabases, InsightVersionTracking) in the native host; returns its value. */
   helper?(main:string,request:Record<string,unknown>,timeoutMs?:number):Promise<unknown>;
@@ -83,8 +85,11 @@ export interface NativeGhidra {
   update(repository:RepositoryRef,copy:WorkingCopy):Promise<{state:'updated'|'current';version:number}|NativeConflict>;
   /** Drops local changes: undo checkout and check out the latest version again. Caller stops the worker first. */
   discard(repository:RepositoryRef,copy:WorkingCopy):Promise<CheckoutStatus>;
-  /** Undoes the checkout and deletes the working copy. Refuses a modified copy unless force. */
-  release(repository:RepositoryRef,copy:WorkingCopy,force:boolean):Promise<void>;
+  /**
+   * Undoes the checkout and deletes the working copy. Refuses a modified copy with `native.modified` unless force;
+   * `modified` says whether forced release dropped unpublished changes.
+   */
+  release(repository:RepositoryRef,copy:WorkingCopy,force:boolean):Promise<{modified:boolean}>;
   /** Stops the layer's long-lived Ghidra JVM after its running operations (owner shutdown, runtime change). Optional for fakes. */
   close?():Promise<void>;
 }

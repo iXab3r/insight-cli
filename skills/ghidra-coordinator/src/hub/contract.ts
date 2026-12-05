@@ -34,32 +34,36 @@ export interface GhidraEndpoint {host:string;port:number;runtimeFingerprint:stri
  * HTTP routes (all JSON unless noted):
  *   GET    /status                               -> HubStatus
  *   POST   /shutdown                             -> {stopping:true}            (stops Ghidra Server, then exits)
- *   POST   /ghidra/ensure  {runtimeFingerprint}  -> GhidraEndpoint             (starts Ghidra Server if needed; 409 on fingerprint mismatch)
+ *   POST   /ghidra/ensure  {runtimeFingerprint,java?,ghidraHome?} -> GhidraEndpoint (starts Ghidra Server if needed; 409 on fingerprint mismatch)
  *   GET    /projects                             -> HubProject[]
  *   POST   /projects {name}                      -> HubProject                 (idempotent by name; repository 'insight_<id hex>')
  *   GET    /projects/:id/targets                 -> HubTarget[]
  *   GET    /projects/:id/targets/:target         -> HubTarget
- *   POST   /projects/:id/targets {sha256,name,size,createdBy} -> {target:HubTarget;created:boolean}
- *                                                  (idempotent by sha256 within the project; 409 if the blob is absent)
+ *   POST   /projects/:id/targets {sha256,name,createdBy} -> {target:HubTarget;created:boolean}
+ *                                                  (idempotent by sha256 within the project; the size is the stored binary's,
+ *                                                   a `size` field is accepted and ignored; 409 if the blob is absent)
  *   HEAD   /blobs/:sha256                        -> 200 | 404
- *   PUT    /blobs/:sha256   (octet-stream body)  -> {sha256,size}               (hash verified; present blob = no-op)
+ *   PUT    /blobs/:sha256   (octet-stream body)  -> {sha256,size}               (present blob = no-op)
  *   GET    /blobs/:sha256                        -> octet-stream
  *
  * Target ids: 't_' + first 32 hex chars of sha256(projectId + ':' + sha256), so ids are stable across hubs.
  * Every request carries header `x-insight-client: <clientUserName()>` for logging only.
  */
 export interface HubClient {
+  /** The /status answer read while connecting this client (absent for clients that were not connected by `connect`). */
+  readonly connectedStatus?:HubStatus;
   status():Promise<HubStatus>;
-  ensureGhidra(runtimeFingerprint:string):Promise<GhidraEndpoint>;
+  /** `offer`: the caller's Java and Ghidra home of that fingerprint, which a local hub without a runtime adopts. */
+  ensureGhidra(runtimeFingerprint:string,offer?:{java:string;ghidraHome:string}):Promise<GhidraEndpoint>;
   projects():Promise<HubProject[]>;
   project(name:string):Promise<HubProject>;
   targets(projectId:string):Promise<HubTarget[]>;
   target(projectId:string,targetId:string):Promise<HubTarget>;
-  registerTarget(projectId:string,input:{sha256:string;name:string;size:number}):Promise<{target:HubTarget;created:boolean}>;
+  registerTarget(projectId:string,input:{sha256:string;name:string;size?:number}):Promise<{target:HubTarget;created:boolean}>;
   hasBlob(sha256:string):Promise<boolean>;
-  /** Streams the file; idempotent. */
-  putBlob(sha256:string,file:string):Promise<void>;
-  /** Downloads into `destination` (written atomically, hash verified). */
+  /** Streams the file unless the hub has it already; idempotent. True when this call uploaded it. */
+  putBlob(sha256:string,file:string):Promise<boolean>;
+  /** Downloads into `destination` (written atomically). */
   getBlob(sha256:string,destination:string):Promise<void>;
 }
 

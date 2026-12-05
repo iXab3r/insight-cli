@@ -108,11 +108,13 @@ export class WindowsAutostart implements Autostart {
     try{const r=await this.run('schtasks.exe',['/Create','/TN',this.name,'/XML',file,'/F']);
       if(r.code!==0)throw failed(at==='boot'?'Registering the boot task (needs an elevated shell once)':'Registering the logon task',r);}
     finally{await rm(file,{force:true});}
-    return this.probe();
+    return {installed:true,at,name:this.name,mechanism:this.mechanism} satisfies AutostartState;
   }
-  async uninstall(){
-    if((await this.probe()).installed){const r=await this.run('schtasks.exe',['/Delete','/TN',this.name,'/F']);if(r.code!==0)throw failed('Removing the task',r);}
-    return this.probe();
+  async uninstall():Promise<AutostartState>{
+    const r=await this.run('schtasks.exe',['/Delete','/TN',this.name,'/F']);
+    // A failed removal of a task that does not exist is no failure: nothing was registered.
+    if(r.code!==0&&(await this.probe()).installed)throw failed('Removing the task',r);
+    return {installed:false,name:this.name,mechanism:this.mechanism};
   }
   async start(){const r=await this.run('schtasks.exe',['/Run','/TN',this.name]);if(r.code!==0)throw failed('Starting the hub task',r);}
 }
@@ -133,11 +135,11 @@ export class SystemdAutostart implements Autostart {
     await mkdir(dirname(this.file),{recursive:true});await writeFile(this.file,systemdUnit({executable,arguments:[...args,...extra]}));
     for(const args of [['--user','daemon-reload'],['--user','enable',this.unit]]){const r=await this.run('systemctl',args);if(r.code!==0)throw failed('systemctl '+args.join(' '),r);}
     if(at==='boot'){const r=await this.run('loginctl',['enable-linger',userInfo().username]);if(r.code!==0)throw failed('loginctl enable-linger',r);}
-    return this.probe();
+    return {installed:true,at,name:this.name,mechanism:this.mechanism} satisfies AutostartState;
   }
-  async uninstall(){
+  async uninstall():Promise<AutostartState>{
     await this.run('systemctl',['--user','disable',this.unit]);await rm(this.file,{force:true});await this.run('systemctl',['--user','daemon-reload']);
-    return this.probe();
+    return {installed:false,name:this.name,mechanism:this.mechanism};
   }
   async start(){const r=await this.run('systemctl',['--user','start',this.unit]);if(r.code!==0)throw failed('Starting the hub unit',r);}
 }
@@ -157,9 +159,12 @@ export class LaunchdAutostart implements Autostart {
     await mkdir(dirname(this.file),{recursive:true});await writeFile(this.file,launchdPlist({label:this.label,executable,arguments:[...args,...extra]}));
     await this.run('launchctl',['bootout',`gui/${this.uid}/${this.label}`]);
     const r=await this.run('launchctl',['bootstrap',`gui/${this.uid}`,this.file]);if(r.code!==0)throw failed('launchctl bootstrap',r);
-    return this.probe();
+    return {installed:true,at:'logon',name:this.name,mechanism:this.mechanism} satisfies AutostartState;
   }
-  async uninstall(){await this.run('launchctl',['bootout',`gui/${this.uid}/${this.label}`]);await rm(this.file,{force:true});return this.probe();}
+  async uninstall():Promise<AutostartState>{
+    await this.run('launchctl',['bootout',`gui/${this.uid}/${this.label}`]);await rm(this.file,{force:true});
+    return {installed:false,name:this.name,mechanism:this.mechanism};
+  }
   async start(){const r=await this.run('launchctl',['kickstart',`gui/${this.uid}/${this.label}`]);if(r.code!==0)throw failed('Starting the LaunchAgent',r);}
 }
 

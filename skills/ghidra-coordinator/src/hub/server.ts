@@ -8,7 +8,7 @@ import {GHIDRA_IDLE_STOP_MS,HUB_API_VERSION,HUB_IDLE_EXIT_MS,ghidraBasePort,hubP
 import {packageVersion} from '../package-version.js';
 import type {GhidraEndpoint,HubErrorCode,HubProject,HubStatus} from './contract.js';
 import {acquireHubLock,type HubLock} from './lock.js';
-import {BlobStore,HubStore,isSha256,projectName} from './store.js';
+import {BlobStore,HubStore,isSha256,projectName,type ProjectState} from './store.js';
 import {GhidraChild,type GhidraChildOptions,type HubRuntime} from './ghidra.js';
 import {hubError,invalid,listenAddress,localDialHost} from './settings.js';
 import {hubExtensionFactories,type HubExtension} from './extensions.js';
@@ -38,6 +38,8 @@ export interface HubOptions {
 /** Contract codes plus 'hub.frozen' (project frozen for a move) and 'hub.moved' (project tombstone). */
 const statusOf:Record<HubErrorCode|'hub.frozen'|'hub.moved',number>={'hub.invalid':400,'hub.not_found':404,'hub.runtime_mismatch':409,'hub.runtime_missing':409,'hub.incompatible':409,'hub.unavailable':503,
   'hub.frozen':409,'hub.moved':410};
+/** Hub project ids (HubStore.newProject, bundles and legacy imports): only such path segments are looked up as projects. */
+const projectIdPattern=/^[a-f0-9]{32}$/;
 const loopback=(address:string|undefined)=>!!address&&/^(?:127\.|::1$|::ffff:127\.)/.test(address);
 /** Addresses a hub on `listen` binds: the configured one and the loopback of its family, where local clients dial (settings.ts localDialHost). */
 export function hubAddresses(listen:string):string[]{
@@ -225,10 +227,13 @@ export class Hub {
       if(extension){
         // Extension data of a moved project is refused; writes of a frozen one too (project id in the path or as body.projectId).
         // The extension tells reads from writes (ledger reads are POSTs too); reads of a frozen project work.
-        const write=extension.isWrite?extension.isWrite({method,parts:parts.slice(1)}):method!=='GET'&&method!=='HEAD',known=new Set(this.store.projects().map(p=>p.id));
-        const check=(value:unknown)=>{if(typeof value==='string'&&known.has(value))gate(this,value,write);};
+        // Each project id is looked up once per request; the extension learns from the same lookup whether it exists.
+        const write=extension.isWrite?extension.isWrite({method,parts:parts.slice(1)}):method!=='GET'&&method!=='HEAD',states=new Map<string,ProjectState|undefined>();
+        const project=(id:string)=>{if(!states.has(id))states.set(id,projectIdPattern.test(id)?this.store.findProjectState(id):undefined);return states.get(id);};
+        const check=(value:unknown)=>{if(typeof value==='string'&&project(value))gate(this,value,write,project(value));};
         parts.slice(1).forEach(check);
-        const handle=()=>extension.handle({method,parts:parts.slice(1),body:async()=>{const b=await json();check(b.projectId);return b;},client:String(q.headers['x-insight-client']??'unknown-client')});
+        const handle=()=>extension.handle({method,parts:parts.slice(1),body:async()=>{const b=await json();check(b.projectId);return b;},client:String(q.headers['x-insight-client']??'unknown-client'),
+          exists:id=>project(id)!==undefined});
         // A write may reference blobs, so it does not interleave with the blob removal of hub gc.
         return send(200,await (write?this.blobReferences(handle):handle()));
       }
@@ -246,18 +251,16 @@ export class Hub {
         case 'GET /projects/:/targets/:':gate(this,parts[1]!,false);return send(200,this.store.target(parts[1]!,parts[3]!));
         case 'POST /admin/:':return send(200,await this.admin(parts[1]!,await json(),loopback(q.socket.remoteAddress)));
         case 'POST /projects/:/targets':{
-          const b=await json(),sha256=b.sha256,name=b.name,size=b.size;
+          // A `size` field of older clients is ignored: the target records the stored binary's size.
+          const b=await json(),sha256=b.sha256,name=b.name;
           if(!isSha256(sha256))invalid('sha256 must be 64 lowercase hex characters.');
           if(typeof name!=='string'||!name||name.length>260||/[\0-\x1f]/.test(name))invalid('Target name must be 1-260 printable characters.');
-          if(typeof size!=='number'||!Number.isSafeInteger(size)||size<0)invalid('size must be a non-negative integer.');
           gate(this,parts[1]!,true);
           const createdBy=typeof b.createdBy==='string'&&b.createdBy?b.createdBy:String(q.headers['x-insight-client']??'unknown-client');
           // The blob check and the registration do not interleave with hub gc removing unreferenced blobs.
           const registered=await this.blobReferences(async()=>{
-            const stored=await this.blobs.size(sha256 as string);
-            if(stored===undefined)return undefined;
-            if(stored!==size)invalid(`size ${size} differs from the stored binary size ${stored}.`);
-            return this.store.registerTarget(parts[1]!,{sha256:sha256 as string,name:name as string,size:size as number,createdBy});
+            const size=await this.blobs.size(sha256 as string);
+            return size===undefined?undefined:this.store.registerTarget(parts[1]!,{sha256:sha256 as string,name:name as string,size,createdBy});
           });
           if(!registered){s.writeHead(409,{'content-type':'application/json'});return s.end(JSON.stringify({error:{code:'hub.invalid',message:`Binary ${sha256} is not on the hub; upload it first.`}}));}
           return send(200,registered);

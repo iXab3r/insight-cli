@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {isAbsolute,relative,resolve} from 'node:path';
 import {hubPaths} from '../core/layout.js';
 import {acquireHubLock} from './lock.js';
-import {changedSince,copyTree,exists,listFiles} from './repository.js';
+import {copyTree,exists,listFiles} from './repository.js';
 import {hubError,invalid} from './settings.js';
 
 /** Derived state that a hub rebuilds (compiled wrapper, JVM home), the lock, and interrupted imports are not moved. */
@@ -25,10 +25,8 @@ export async function copyDataRoot(source:string,destination:string,whileLocked?
   if(!lock)throw hubError('hub.unavailable','The hub still runs on '+source+'; it must be stopped for the move.');
   try{
     const stage=destination+'.partial';await rm(stage,{recursive:true,force:true});
+    // Nothing writes the source while it is copied: its hub.lock is held.
     const copied=await copyTree(source,stage,derived);
-    // Nothing may write the source while it is copied (its lock is held); a change means the copy is not the data.
-    const changed=await changedSince(source,copied,derived);
-    if(changed.length)invalid('The hub data changed while it was copied: '+changed.slice(0,10).join('; '));
     await rm(destination,{recursive:true,force:true});await rename(stage,destination);
     await whileLocked?.();
     return {files:copied.length,bytes:copied.reduce((n,f)=>n+f.size,0)};

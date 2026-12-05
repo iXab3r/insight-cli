@@ -5,7 +5,7 @@ import {createReadStream} from 'node:fs';
 import {copyFile,mkdir,mkdtemp,readdir,readFile,rename,rm,stat,utimes,writeFile} from 'node:fs/promises';
 import {basename,dirname,join} from 'node:path';
 import {CliError} from '@eyeauras/cli-factory';
-import type {HubClient,HubProject,HubTarget} from '../hub/contract.js';
+import type {HubClient,HubProject,HubStatus,HubTarget} from '../hub/contract.js';
 import type {CheckoutStatus,LoaderInputs,NativeConflict,NativeGhidra,NativeWorker,RepositoryRef,WorkingCopy} from '../native/contract.js';
 import {localPaths,programPath} from './layout.js';
 import {properties} from '../hub/repository.js';
@@ -48,11 +48,16 @@ const newSession=()=>'s_'+randomBytes(6).toString('hex');
 /** A cached binary unused for this long and not used by an open context of this profile may be collected (other profiles share the cache). */
 export const BLOB_CACHE_GRACE_MS=24*3_600_000;
 const isUnavailable=(error:unknown)=>error instanceof CliError&&error.code==='hub.unavailable';
+const hubCode=(error:unknown)=>{const code=(error as {code?:unknown})?.code;return typeof code==='string'?code.replace(/_([a-z])/g,(_,c:string)=>c.toUpperCase()):undefined;};
 
 export class Coordinator {
   private readonly running=new Map<string,Running>();
   private readonly queues=new Map<string,Promise<unknown>>();
   private readonly paths;
+  /** The hub client, connected once and again only after the hub was unavailable. */
+  private hubClient?:Promise<HubClient>;
+  /** The hub project, looked up once; dropped with the client, or when the hub no longer knows it here. */
+  private hubProject?:HubProject;
   constructor(private readonly o:CoordinatorOptions){this.paths=localPaths(o.analysis,o.roaming);}
 
   private key(s:Scope){return s.session+'/'+s.target;}
@@ -62,15 +67,42 @@ export class Coordinator {
   private async ordered<T>(s:Scope,action:()=>Promise<T>):Promise<T> {
     const key=this.key(s),previous=this.queues.get(key),task=(previous??Promise.resolve()).catch(()=>{}).then(action);
     this.queues.set(key,task);
-    try{return await task;}catch(error){throw surfaced(error);}finally{if(this.queues.get(key)===task)this.queues.delete(key);}
+    try{return await task;}catch(error){throw this.surface(error);}finally{if(this.queues.get(key)===task)this.queues.delete(key);}
   }
-  private async hub():Promise<HubClient>{try{return await this.o.hub();}catch(error){throw surfaced(error);}}
-  private async project(hub:HubClient):Promise<HubProject>{return hub.project(this.o.project);}
-  /** Hub project, Ghidra endpoint and native layer for one changing step. */
-  private async repository(){
-    const hub=await this.hub(),{native,runtimeFingerprint}=await this.o.native(),project=await this.project(hub);
-    const ref:RepositoryRef={...await hub.ensureGhidra(runtimeFingerprint),repository:project.repository};
-    return {hub,native,project,ref};
+  /** A failure as the user sees it; an unavailable hub drops the cached client and project, an unknown or moved project the project. */
+  private surface(error:unknown):unknown{
+    const code=hubCode(error);
+    if(code==='hub.unavailable'){this.hubClient=undefined;this.hubProject=undefined;}
+    else if(code==='hub.notFound'||code==='hub.moved')this.hubProject=undefined;
+    return surfaced(error);
+  }
+  /** The hub client; `fresh` when this call connected it (its connectedStatus is current). */
+  private async hub():Promise<{hub:HubClient;fresh:boolean}>{
+    const fresh=!this.hubClient,pending=this.hubClient??=this.o.hub();
+    try{return {hub:await pending,fresh};}catch(error){if(this.hubClient===pending)this.hubClient=undefined;throw this.surface(error);}
+  }
+  /**
+   * Runs idempotent hub requests. A cached client whose hub went away (a local hub that idled out, a restarted hub) is
+   * connected again, which starts a local hub, and the requests run once more.
+   */
+  private async withHub<T>(action:(hub:HubClient,fresh:boolean)=>Promise<T>):Promise<T>{
+    const first=await this.hub();
+    try{return await action(first.hub,first.fresh);}
+    catch(error){
+      const e=this.surface(error);if(first.fresh||!isUnavailable(e))throw e;
+      const again=await this.hub();
+      try{return await action(again.hub,again.fresh);}catch(retry){throw this.surface(retry);}
+    }
+  }
+  /** Hub project, Ghidra endpoint and native layer for one changing step. Ghidra Server idles out, so it is ensured every time. */
+  private repository(){
+    return this.withHub(async hub=>{
+      const {native,runtimeFingerprint}=await this.o.native();
+      const offer=native.java&&native.ghidraHome?{java:native.java,ghidraHome:native.ghidraHome}:undefined;
+      const endpoint=await hub.ensureGhidra(runtimeFingerprint,offer),project=this.hubProject??=await hub.project(this.o.project);
+      const ref:RepositoryRef={...endpoint,repository:project.repository};
+      return {hub,native,project,ref};
+    });
   }
   private async record(s:Scope):Promise<ContextRecord|undefined> {
     try{return JSON.parse(await readFile(this.recordPath(s),'utf8')) as ContextRecord;}
@@ -88,9 +120,11 @@ export class Coordinator {
   }
 
   /** The project on the hub without creating it (read-only commands never create projects or start Ghidra Server). */
-  private async existingProject(hub:HubClient):Promise<HubProject|undefined>{return (await hub.projects()).find(p=>p.name===this.o.project);}
+  private async existingProject(hub:HubClient):Promise<HubProject|undefined>{
+    return this.hubProject??=(await hub.projects()).find(p=>p.name===this.o.project);
+  }
   async targets():Promise<HubTarget[]>{
-    try{const hub=await this.hub(),project=await this.existingProject(hub);return project?await hub.targets(project.id):[];}catch(error){throw surfaced(error);}
+    return this.withHub(async hub=>{const project=await this.existingProject(hub);return project?await hub.targets(project.id):[];});
   }
 
   /**
@@ -103,12 +137,14 @@ export class Coordinator {
       const {hub,native,project,ref}=await this.repository();
       let target:HubTarget,uploaded=false,registered=false,file=input.file;
       if(file){
-        const sha256=await fileSha256(file),size=(await stat(file)).size;
-        if(!await hub.hasBlob(sha256)){await hub.putBlob(sha256,file);uploaded=true;}
-        const result=await hub.registerTarget(project.id,{sha256,name:basename(file),size});target=result.target;registered=result.created;
+        const sha256=await fileSha256(file);
+        uploaded=await hub.putBlob(sha256,file);
+        const result=await hub.registerTarget(project.id,{sha256,name:basename(file)});target=result.target;registered=result.created;
       }else target=await hub.target(project.id,input.target!);
       const path=programPath(target.id);let published=false;
-      if(!await native.exists(ref,path)){
+      // A given file is imported unless the program exists (importPublish answers 'exists'); a target by id is checked
+      // first, so its binary is downloaded only when the program is absent.
+      if(input.file||!await native.exists(ref,path)){
         file??=await this.download(hub,target);
         published=(await native.importPublish({repository:ref,file,programPath:path,name:target.name,analysis:Boolean(input.analysis),
           ...(input.timeoutSeconds?{timeoutSeconds:input.timeoutSeconds}:{}),...(input.loader?{loader:input.loader}:{})})).state==='published';
@@ -123,15 +159,15 @@ export class Coordinator {
         if(reuse)this.touch(s);else await this.startWorker(s,native,ref,mode);
         return {session,target:target.id,name:target.name,sha256:target.sha256,uploaded,registered,published,mode,...this.view(status)};
       });
-    }catch(error){throw surfaced(error);}
+    }catch(error){throw this.surface(error);}
   }
 
   /** The native layer alone (no hub): file-level helpers and installation facts. */
-  async nativeLayer():Promise<NativeGhidra>{try{return (await this.o.native()).native;}catch(error){throw surfaced(error);}}
+  async nativeLayer():Promise<NativeGhidra>{try{return (await this.o.native()).native;}catch(error){throw this.surface(error);}}
   /** Runs one file-level native helper in the native host (no hub, no worker). */
   async helper(main:string,request:Record<string,unknown>):Promise<unknown>{
     const native=await this.nativeLayer();if(!native.helper)failure('coordinator.unsupported','This native layer cannot run file-level helpers.');
-    try{return await native.helper(main,request);}catch(error){throw surfaced(error);}
+    try{return await native.helper(main,request);}catch(error){throw this.surface(error);}
   }
   /** A new private scratch directory on this machine; the caller removes it. */
   async scratch(prefix='work'):Promise<string>{const parent=join(this.o.analysis,'temp',prefix);await mkdir(parent,{recursive:true});return mkdtemp(join(parent,'x-'));}
@@ -171,7 +207,7 @@ export class Coordinator {
       if(!base)failure('coordinator.notFound','The working copy has no checkout to compare with.',{...s});
       await mkdir(dirname(output),{recursive:true});
       return {version:(await native.exportVersion(ref,programPath(s.target),base,output)).version,output};
-    }catch(error){throw surfaced(error);}
+    }catch(error){throw this.surface(error);}
   }
   /** Saves every running worker of a session into its working copy. */
   async saveAll(session:string){
@@ -186,7 +222,8 @@ export class Coordinator {
   }
   /** Hub, native runtime and worker state; nothing about past operations. */
   async diagnostics(s?:Scope){
-    const hub=await this.hub().then(h=>h.status()).then(status=>({state:'available',...status}),error=>{const e=surfaced(error);return {state:'unavailable',reason:e instanceof Error?e.message:String(e)};});
+    const hub=await this.withHub(async(h,fresh)=>fresh&&h.connectedStatus?h.connectedStatus:h.status())
+      .then(status=>({state:'available',...status}),e=>({state:'unavailable',reason:e instanceof Error?e.message:String(e)}));
     const native=await this.o.native().then(n=>({state:'ready',runtimeFingerprint:n.runtimeFingerprint,ghidraHome:n.native.ghidraHome??null}),error=>({state:'unavailable',reason:error instanceof Error?error.message:String(error)}));
     const contexts=(await this.contexts(s?.session)).filter(r=>!s?.target||r.target===s.target)
       .map(r=>({session:r.session,target:r.target,name:r.name,mode:r.mode,state:r.closedAt?'closed':'open',worker:r.worker,pid:this.running.get(this.key(r))?.worker.pid??null}));
@@ -220,9 +257,9 @@ export class Coordinator {
       if(record.repository?.host!==ref.host||record.repository.port!==ref.port||record.repository.repository!==ref.repository)await this.save({...record,repository:ref});
       return {native,ref};
     }catch(error){
-      const e=surfaced(error);if(!isUnavailable(e))throw e;
+      const e=this.surface(error);if(!isUnavailable(e))throw e;
       let native:NativeGhidra,runtimeFingerprint:string;
-      try{({native,runtimeFingerprint}=await this.o.native());}catch(nativeError){throw surfaced(nativeError);}
+      try{({native,runtimeFingerprint}=await this.o.native());}catch(nativeError){throw this.surface(nativeError);}
       // Older records (and legacy imports) name no address: the working copy's Ghidra project keeps the one it is bound to.
       const ref=record.repository??await this.boundRepository(s,runtimeFingerprint);
       if(!ref)failure('hub.unavailable','Hub unavailable and this context has no known repository address; open it again once the hub is back.',{...s});
@@ -321,10 +358,15 @@ export class Coordinator {
       return {...s,state:'closed',released:false};
     });
     return this.native(s,async(native,ref,copy)=>{
-      const status=await native.status(ref,copy);
-      if(status.modified&&!options.force)failure('coordinator.modified','The working copy has unpublished changes; merge them, discard them, or close with --force.',{...s,state:'modified',...this.view(status)});
-      await native.release(ref,copy,Boolean(options.force));await rm(this.recordPath(s),{force:true});
-      return {...s,state:'closed',released:true,discardedChanges:status.modified};
+      // Ghidra refuses to release a modified copy without force, and says whether a forced release dropped changes.
+      let released:{modified:boolean};
+      try{released=await native.release(ref,copy,Boolean(options.force));}
+      catch(error){
+        if((error as {code?:unknown}).code==='native.modified')failure('coordinator.modified','The working copy has unpublished changes; merge them, discard them, or close with --force.',{...s,state:'modified'});
+        throw error;
+      }
+      await rm(this.recordPath(s),{force:true});
+      return {...s,state:'closed',released:true,discardedChanges:released.modified};
     },true);
   }
   async status(s:Scope) {
@@ -332,12 +374,13 @@ export class Coordinator {
       const record=await this.record(s);if(!record)failure('coordinator.notFound','No context for this session and target.',{...s});
       const base={...s,name:record.name,sha256:record.sha256,mode:record.mode,state:record.closedAt?'closed':'open',worker:this.running.has(this.key(s))?'running':'stopped'};
       // Read-only: the checkout is compared with a Ghidra Server that already runs; nothing is created or started.
-      try{
-        const hub=await this.hub(),running=(await hub.status()).ghidra,{native,runtimeFingerprint}=await this.o.native(),project=await this.existingProject(hub);
-        if(!running.running||running.runtimeFingerprint!==runtimeFingerprint||!project)return {...base,hub:'available',server:'stopped'};
-        const ref:RepositoryRef={host:running.host,port:running.port,runtimeFingerprint,repository:project.repository};
-        return {...base,hub:'available',server:'running',...this.view(await native.status(ref,this.copy(s)))};
-      }catch(error){const e=surfaced(error);if(isUnavailable(e))return {...base,hub:'unavailable'};throw e;}
+      let server:{running:HubStatus['ghidra'];project?:HubProject|undefined};
+      try{server=await this.withHub(async(hub,fresh)=>({running:(fresh&&hub.connectedStatus?hub.connectedStatus:await hub.status()).ghidra,project:await this.existingProject(hub)}));}
+      catch(error){if(isUnavailable(error))return {...base,hub:'unavailable'};throw error;}
+      const {native,runtimeFingerprint}=await this.o.native(),{running,project}=server;
+      if(!running.running||running.runtimeFingerprint!==runtimeFingerprint||!project)return {...base,hub:'available',server:'stopped'};
+      const ref:RepositoryRef={host:running.host,port:running.port,runtimeFingerprint,repository:project.repository};
+      return {...base,hub:'available',server:'running',...this.view(await native.status(ref,this.copy(s)))};
     });
   }
   /** Contexts on this machine, from the working copy records. */
@@ -353,10 +396,10 @@ export class Coordinator {
     }
     return result;
   }
-  /** The original input of a target, downloaded from the hub into the installation cache and hash verified. */
+  /** The original input of a target, downloaded from the hub into the installation cache. */
   async targetFile(targetId:string):Promise<string> {
-    try{const hub=await this.hub();return await this.download(hub,await hub.target((await this.project(hub)).id,targetId));}
-    catch(error){throw surfaced(error);}
+    const {hub,target}=await this.withHub(async hub=>({hub,target:await hub.target((this.hubProject??=await hub.project(this.o.project)).id,targetId)}));
+    try{return await this.download(hub,target);}catch(error){throw this.surface(error);}
   }
   private async download(hub:HubClient,target:HubTarget):Promise<string> {
     const path=this.paths.blobCache(target.sha256);
@@ -373,13 +416,17 @@ export class Coordinator {
     const records=await this.contexts(),released:Scope[]=[],retained:(Scope&{reason:string})[]=[],removedBlobs:string[]=[],skippedBlobs:{sha256:string;reason:string}[]=[];
     const closed=records.filter(r=>r.closedAt);
     if(closed.length){
-      const {native,ref}=await this.repository().catch(error=>{throw surfaced(error);});
+      const {native,ref}=await this.repository();
       for(const r of closed){const s={session:r.session,target:r.target};
         await this.ordered(s,async()=>{
-          const status=await native.status(ref,this.copy(s));
-          if(status.modified){retained.push({...s,reason:'modified'});return;}
-          if(!options.dryRun){await native.release(ref,this.copy(s),false);await rm(this.recordPath(s),{force:true});}
-          released.push(s);
+          if(options.dryRun){
+            if((await native.status(ref,this.copy(s))).modified)retained.push({...s,reason:'modified'});else released.push(s);
+            return;
+          }
+          // Ghidra refuses to release a modified copy: that copy is kept.
+          try{await native.release(ref,this.copy(s),false);}
+          catch(error){if((error as {code?:unknown}).code==='native.modified'){retained.push({...s,reason:'modified'});return;}throw error;}
+          await rm(this.recordPath(s),{force:true});released.push(s);
         });
       }
     }

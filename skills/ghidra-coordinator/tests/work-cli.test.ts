@@ -7,7 +7,8 @@ import {createCliFixture} from '@eyeauras/cli-factory/testing';
 import {type Snapshot} from '../src/work/model.js';
 import {Hub} from '../src/hub/server.js';
 import {createInsightCli} from '../src/cli.js';
-import {cliFixture,sha} from './ledger-fixture.js';
+import {HttpHubClient} from '../src/hub/client.js';
+import {FakeGhidra,cliFixture,sha} from './ledger-fixture.js';
 
 test('work is permission gated before input I/O and the hub',async t=>{
   const {f,app}=await cliFixture(t,24410,[{name:'default'}]);
@@ -86,4 +87,31 @@ test('a fresh hub without a Ghidra runtime: work reads need no hub project, work
   assert.match(create.stderr,/hub\.runtime_?[mM]issing/);assert.match(create.stderr,/insight-cli ghidra install/);assert.doesNotMatch(create.stderr,/mismatch/i);
   assert.deepEqual(await hub.store.projects(),[],'no hub project and no repository were created');
   assert.equal(hub.ghidra.running,false);
+});
+
+test('work commands connect once and look the hub project up once; a hub that went away is connected again',async t=>{
+  const dataRoot=await mkdtemp(join(tmpdir(),'insight-work-reconnect-'));
+  const start=()=>Hub.start({dataRoot,listen:'127.0.0.1',port:24414,version:'1.0.0-test',log:()=>{},autostartRegistered:async()=>false,
+    runtime:{java:'/jdk/bin/java',ghidraHome:'/ghidra',fingerprint:'fp-1'},ghidraChild:o=>new FakeGhidra(o)});
+  let hub=await start(),connects=0;
+  t.after(async()=>{await hub.shutdown();await rm(dataRoot,{recursive:true,force:true});});
+  const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']}]});
+  // The seam stands for connectHub: it starts the hub when nothing answers, like an on-demand local hub.
+  const app=f.createApplication(runtime=>createInsightCli({runtime,native:()=>{throw Error('No native tools');},
+    hub:async()=>{connects++;const client=new HttpHubClient('http://127.0.0.1:24414');if(!await client.status().catch(()=>undefined))hub=await start();return client;}}));
+  const projects=hub.store.projects.bind(hub.store);let lookups=0;
+  hub.store.projects=()=>{lookups++;return projects();};
+  assert.deepEqual((await f.json(app,['work','projects']) as any).projects,[]);
+  assert.deepEqual((await f.json(app,['work','projects']) as any).projects,[],'an absent hub project is looked up again');
+  const content='Synthetic target.',file=join(f.root,'target.bin');await writeFile(file,content);
+  const client=new HttpHubClient('http://127.0.0.1:24414');await client.putBlob(sha(content),file);
+  const project=await client.project('default'),{target}=await client.registerTarget(project.id,{sha256:sha(content),name:'target.bin'});
+  lookups=0;
+  await f.json(app,['work','create','--project','demo','--target',target.id,'--name','Demo']);
+  await f.json(app,['work','brief','--project','demo']);await f.json(app,['work','context','--project','demo']);
+  assert.deepEqual([connects,lookups],[1,0],'one connection; the hub project found once is kept');
+  // The hub idles out: the next command reaches nothing, connects again (which starts the hub) and succeeds.
+  await hub.shutdown();
+  assert.equal((await f.json(app,['work','brief','--project','demo']) as Snapshot).accepted1to1,0);
+  assert.equal(connects,2);
 });

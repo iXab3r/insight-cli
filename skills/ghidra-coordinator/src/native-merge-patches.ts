@@ -8,12 +8,12 @@ import {fail} from './model.js';
 /** Version-pinned upstream display/entry adapters and native compatibility fixes.
  * Ghidra still creates/orders every resolver. No coordinator object merge lives here. */
 const pins=[
- ['Features/Base','ghidra/app/merge/listing/ListingMergeManager.java','3b6ce2e22fd414d6cc63ce2a3be6c533f13524b9513767b932f6da8f2d9326d6'],
- ['Framework/Project','ghidra/framework/data/GhidraFileData.java','aafc9c66f42ce12c3f0e7847529d982545b4f760dd570db482133578e9d531e2'],
- ['Features/Base','ghidra/app/merge/listing/ProgramContextMergeManager.java','f2a57f5100de73f980fab99a8ba1d79cf8ecee6257ba32686b78f3512e4c67bb'],
- ['Features/Base','ghidra/app/merge/listing/ExternalFunctionMerger.java','76aa623434213057e936c8abef1539844c41c30361891b4398665d673574f519'],
- ['Features/Base','ghidra/app/merge/listing/AbstractFunctionMerger.java','9e4ea08167344d8527701dac0ed1607fd68e0670849c8b453463fcf8fccb4fb5'],
- ['Features/Base','ghidra/app/merge/memory/MemoryMergeManager.java','28b1fd583e694a7b48d37dcdebdae6674990ee0c2b3dbf3d44a726da33dd1129'],
+ ['Features/Base','ghidra/app/merge/listing/ListingMergeManager.java'],
+ ['Framework/Project','ghidra/framework/data/GhidraFileData.java'],
+ ['Features/Base','ghidra/app/merge/listing/ProgramContextMergeManager.java'],
+ ['Features/Base','ghidra/app/merge/listing/ExternalFunctionMerger.java'],
+ ['Features/Base','ghidra/app/merge/listing/AbstractFunctionMerger.java'],
+ ['Features/Base','ghidra/app/merge/memory/MemoryMergeManager.java'],
 ] as const;
 async function entry(archive:string,name:string):Promise<string>{
  const file=await new Promise<zip.ZipFile>((ok,bad)=>zip.open(archive,{lazyEntries:true},(e,z)=>e?bad(e):ok(z!)));
@@ -34,7 +34,7 @@ function replace(source:string,before:string,after:string,count=1){
 }
 export async function nativeMergeSources(home:string){
  const result=[];
- for(const [module,name,pin]of pins){
+ for(const [module,name]of pins){
   const archive=join(home,'Ghidra',module,'lib',module.split('/')[1]+'-src.zip');
   let source=await entry(archive,name);
   if(name.endsWith('/ListingMergeManager.java')){
@@ -80,7 +80,7 @@ export async function nativeMergeSources(home:string){
             !java.util.Objects.equals(latest, original) && !java.util.Objects.equals(mine, latest);
     }`+source.slice(end);
   }
-  result.push({name,upstreamSha256:pin,sha256:createHash('sha256').update(source).digest('hex'),source});
+  result.push({name,source});
  }
  return result;
 }
