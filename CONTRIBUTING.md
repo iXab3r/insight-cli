@@ -12,6 +12,9 @@ npm run build          # compiles skills/ghidra-coordinator to dist/ and prepare
 npm test               # build, offline unit tests, release/admission checks
 ```
 
+The same steps run through Cake Frosting (.NET 10): `dotnet run --project build.csproj -- --target=Test`
+(also `Build`, `Package`, and `Release --release-mode=verify|dry-run|stage|verify-registry` for CI).
+
 `npm test` runs only offline synthetic scenarios: no Ghidra, no network, no existing profile.
 To run one compiled test file after a build:
 
@@ -67,5 +70,5 @@ is refused when the next owner starts.
 `npm run cache:factory` downloads the Factory archives and platform-specific keyring binaries once
 (network) and checks them against the lockfile integrity;
 then `npm run pack:cli` prepares immutable artifacts offline and `npm run test:package` checks an
-isolated installation. Releases go through `build/teamcity.sh`; do not publish npm packages
+isolated installation. Releases go through the Cake `Release` task; do not publish npm packages
 as part of a source PR.

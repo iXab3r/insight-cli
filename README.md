@@ -95,4 +95,4 @@ node skills/ghidra-coordinator/dist/src/bin.js --help
 | `scripts/` | Build, packaging and release |
 | `vendor/` | Note on Factory provenance; Factory Core and IPC now come from npm |
 | `docs/` | [Hub design](docs/HUB.md) |
-| `build/teamcity.sh` | CI entrypoint for verification and npm release |
+| `build.csproj`, `build/` | Cake Frosting build: `Build`, `Test`, `Package`, `Release` (CI entry) |

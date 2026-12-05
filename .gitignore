@@ -10,3 +10,4 @@ skills/ghidra-coordinator/skills/*/references/
 skills/ghidra-coordinator/skill-bundle/
 skills/ghidra-coordinator/references/persistent-client.mjs
 output/
+obj/
