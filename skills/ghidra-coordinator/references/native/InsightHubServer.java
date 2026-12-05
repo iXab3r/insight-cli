@@ -172,14 +172,20 @@ public class InsightHubServer {
     if(current==null||current.getPermissionType()!=wanted)repository.setUserPermission(user,wanted);
   }
 
-  /** Connected clients are the server handles of the repository manager. */
+  /**
+   * Connected clients are the open repository handles. Ghidra disposes them when a client disconnects or its RMI lease
+   * ends; the repository manager's server handles are never dropped, so they cannot count clients.
+   */
   @SuppressWarnings("unchecked")
   static void clients(){
     int last=-1;
     while(true){
       try{
-        List<Object> handles=(List<Object>)get(mgr,RepositoryManager.class,"handleList");
-        int count;synchronized(handles){count=handles.size();}
+        int count=0;
+        for(Repository repository:repositories().values()){
+          List<Object> handles=(List<Object>)get(repository,Repository.class,"handleList");
+          synchronized(handles){count+=handles.size();}
+        }
         if(count!=last){say("clients "+count);last=count;}
         Thread.sleep(1000);
       }catch(InterruptedException e){return;}catch(Exception e){say("clients-error "+e);return;}
