@@ -84,7 +84,13 @@ export class AuditStore {
   mkdirSync(this.directory,{recursive:true,mode:0o700});
   const db=new DatabaseSync(this.path);
   try{
-   db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;');
+   db.exec('PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;');
+   // WAL is a property of the file. Switching to it does not wait for other connections, so processes that create the
+   // store at the same moment retry while another one holds it; an existing store is already WAL.
+   for(let attempt=0;String(db.prepare('PRAGMA journal_mode').get()?.journal_mode)!=='wal';attempt++){
+    try{db.exec('PRAGMA journal_mode=WAL');}
+    catch(error){if(attempt>=400||(error as {errcode?:number}).errcode!==5)throw error;Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,25);}
+   }
    db.exec('BEGIN IMMEDIATE');
    try{
     db.exec(schema);
