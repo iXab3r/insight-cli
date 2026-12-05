@@ -129,6 +129,8 @@ public final class InsightWcWorker {
                     if(line.trim().startsWith("{")){out.println("INSIGHT_WC_REPLY "+InsightWcOps.GSON.toJson(reply(active[0],path,line)));out.flush();}
             }catch(IOException closed){/* The owner is gone: stop as if asked. */}
             stop.run();
+            // Leave Ghidra Server now instead of when its RMI lease of this client expires.
+            try{RepositoryAdapter bound=active[0]==null?null:active[0].getProjectData().getRepository();if(bound!=null)bound.disconnect();}catch(Throwable ignored){}
             System.exit(0);
         }catch(Throwable failure){
             failure.printStackTrace(System.err);

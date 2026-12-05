@@ -82,7 +82,8 @@ export class GhidraChild {
     const {jars,classes}=await (this.o.prepare??(async(r:HubRuntime)=>{const jars=await moduleJars(r.ghidraHome);return {jars,classes:await compileWrapper(this.o.dataRoot,r,jars)};}))(runtime);
     const home=join(hubRuntimeRoot(this.o.dataRoot),'jvm');await rm(home,{recursive:true,force:true});await mkdir(home,{recursive:true});
     const repositories=hubPaths(this.o.dataRoot).ghidra;await mkdir(repositories,{recursive:true});
-    const args=['-Djava.awt.headless=true','-Dghidra.home='+runtime.ghidraHome,...nativeJvmDirectories(home),'-cp',classes+delimiter+jars.join(delimiter),
+    // Clients that vanish without disconnecting (killed workers) release their server handle after a 1-minute RMI lease.
+    const args=['-Djava.awt.headless=true','-Djava.rmi.dgc.leaseValue=60000','-Dsun.rmi.dgc.checkInterval=15000','-Dghidra.home='+runtime.ghidraHome,...nativeJvmDirectories(home),'-cp',classes+delimiter+jars.join(delimiter),
       'ghidra.server.InsightHubServer',repositories,String(this.o.port),this.o.host,...this.o.frozen?.()??[]];
     const argv=await javaClasspathArguments(home,'ghidra',runtime.java,args);
     if(generation!==this.generation)throw hubError('hub.unavailable','Ghidra Server start was cancelled: the hub stopped it.');

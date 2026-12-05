@@ -345,10 +345,17 @@ public final class InsightWcOps {
             undoCheckout(project,file,path);checkout(project,repository,file(project,path),path);
             return Map.of("state","published","version",lost);
         }
-        try{file.checkin(new DefaultCheckinHandler(comment+"\n"+marker,true,false),MONITOR);}
-        catch(Throwable failure){
-            var unresolved=conflict(failure);if(unresolved==null)throw failure;
-            return conflictResult(unresolved);
+        // Ghidra Server runs one check-in of an item at a time; another agent's check-in in progress is waited out.
+        for(int pause=100;;pause=Math.min(pause*2,2000)){
+            try{file.checkin(new DefaultCheckinHandler(comment+"\n"+marker,true,false),MONITOR);break;}
+            catch(ghidra.util.exception.FileInUseException busy){
+                if(!String.valueOf(busy.getMessage()).startsWith("Another checkin is in progress"))throw busy;
+                Thread.sleep(pause);
+            }
+            catch(Throwable failure){
+                var unresolved=conflict(failure);if(unresolved==null)throw failure;
+                return conflictResult(unresolved);
+            }
         }
         // Ghidra creates no version when the merged copy equals the latest one (its changes were already published).
         int published=file.getCheckoutStatus().getCheckoutVersion();
