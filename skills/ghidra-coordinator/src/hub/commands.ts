@@ -96,21 +96,29 @@ async function configSet(c:CommandContext,o:Record<string,unknown>){
   if(o.dataRoot!==undefined){const v=String(o.dataRoot);if(v==='default')delete next.dataRoot;else next.dataRoot=isAbsolute(v)?resolve(v):resolve(c.cwd,v);}
   if(o.ghidraIdleMinutes!==undefined)next.ghidraIdleMinutes=minutes(o.ghidraIdleMinutes);
   if(next.hub==='remote'&&!next.remote)invalid('--hub remote needs --remote <host:port>.');
-  // The hub keeps its Ghidra runtime; this is the explicit switch (needs no connected Ghidra clients). It runs before the
-  // settings are written, so a refused switch changes nothing.
-  let runtime:Record<string,unknown>|undefined;
+  // The hub keeps its Ghidra runtime; `--runtime profile` is the explicit switch (needs no connected Ghidra clients).
+  const selected=o.runtime===undefined?undefined:profileRuntime(c);
   if(o.runtime!==undefined){
     if(next.hub==='remote')invalid('This installation uses a remote hub; switch the runtime on the hub machine.');
-    const selected=profileRuntime(c);if(!selected)invalid('The selected profile has no installed Ghidra runtime.');
-    const client=await connect({settings:before,dataRoot:hubDataRoot(c,before),runtime:selected,autostart:platformAutostart(autostartName(c.appArguments.AppName))});
-    runtime=await client.admin('runtime',{...selected});
+    if(!selected)invalid('The selected profile has no installed Ghidra runtime.');
   }
   const saved=await writeHubSettings(roaming(c),next);
   const changed=(['hub','remote','listen','port','dataRoot','ghidraIdleMinutes'] as const).filter(f=>before[f]!==saved[f]);
-  const restart=restartFields.filter(f=>before[f]!==saved[f]);
-  const running=before.hub==='local'&&!!await probeStatus(localHubUrl(before));
-  return {settings:saved,path:hubSettingsPath(roaming(c)),changed,restartRequired:running&&restart.length>0,...(runtime?{runtime}:{}),
-    ...(running&&restart.length?{message:'A local hub is running with the previous settings; run `insight-cli hub stop` to apply them.'}:{})};
+  // This installation's running hub keeps its settings until it restarts: stop it now, and the next command starts it
+  // with the new ones. A hub of another installation answering on the same address is left alone.
+  const beforeUrl=localHubUrl(before),current=before.hub==='local'?await probeStatus(beforeUrl):undefined;
+  let stopped=false;
+  if(current&&current.dataRoot===hubDataRoot(c,before)&&restartFields.some(f=>before[f]!==saved[f])){
+    await new HttpHubClient(beforeUrl).shutdown().catch(()=>{});
+    for(let i=0;i<240&&await probeStatus(beforeUrl);i++)await delay(250);
+    stopped=true;
+  }
+  let runtime:Record<string,unknown>|undefined;
+  if(selected){
+    const client=await connect({settings:saved,dataRoot:hubDataRoot(c,saved),runtime:selected,autostart:platformAutostart(autostartName(c.appArguments.AppName))});
+    runtime=await client.admin('runtime',{...selected});
+  }
+  return {settings:saved,path:hubSettingsPath(roaming(c)),changed,...(stopped?{stopped:true}:{}),...(runtime?{runtime}:{})};
 }
 
 async function service(c:CommandContext,action:'install'|'uninstall'|'status',at?:unknown){
@@ -216,7 +224,7 @@ export function hubCommands():CommandDefinition{
     command('config','Show or change installation hub settings',[
       command('show','Show hub settings',async(_i,c)=>{const settings=await readHubSettings(roaming(c));
         return {settings,path:hubSettingsPath(roaming(c)),...(settings.hub==='local'?{dataRoot:hubDataRoot(c,settings)}:{})};},{permission:Permission.ReadOnly}),
-      command('set','Change hub settings; a running hub keeps the old ones until restarted',({options},c)=>configSet(c,options),{permission:Permission.Update,options:[
+      command('set','Change hub settings; a running local hub is stopped and the next command starts it with them',({options},c)=>configSet(c,options),{permission:Permission.Update,options:[
         {flags:'--hub <mode>',description:"'local' (own hub) or 'remote'"},
         {flags:'--remote <host:port>',description:'Hub address for remote mode'},
         {flags:'--listen <address>',description:"Own hub listen address: 127.0.0.1 (local only) or a shared address"},

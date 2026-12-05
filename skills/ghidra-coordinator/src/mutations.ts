@@ -7,7 +7,7 @@ import {mutationInputs} from './mutation-inputs.js';
 
 interface Mutation {path:string;command:string;access:'WRITE'|'DESTRUCTIVE';params:Parameter[]}
 const catalog=JSON.parse(readFileSync(new URL('../../references/mutations.json',import.meta.url),'utf8')) as {source:string;tools:Mutation[]};
-/** Concrete pinned edit leaves; each runs on the context's worker and saves the working copy. */
+/** Concrete pinned edit leaves; each runs on the context's worker. Edits reach the working copy on save, stop, merge or close. */
 export function mutationCommands(research:(context:CommandContext)=>Research):CommandDefinition[] {
   const groups=new Map<string,CommandDefinition[]>();
   for(const m of catalog.tools) {

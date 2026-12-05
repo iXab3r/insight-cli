@@ -150,7 +150,7 @@ export class Coordinator {
         const previous=await this.record(s),mode=input.mode??previous?.mode??'headless',key=this.key(s),current=this.running.get(key);
         if(current&&current.mode!==mode)await this.stopWorker(s);
         // A running worker holds the copy, which is checked out already: reopening only reads its status and keeps the worker.
-        const reuse=this.running.has(key),status=reuse?await native.status(ref,this.copy(s)):await native.checkout(ref,this.copy(s));
+        const reuse=this.running.has(key),status=reuse?await this.modified(s,await native.status(ref,this.copy(s))):await native.checkout(ref,this.copy(s));
         await this.save({session,target:target.id,name:target.name,sha256:target.sha256,mode,openedAt:previous&&!previous.closedAt?previous.openedAt:new Date().toISOString()});
         if(reuse)this.touch(s);else await this.startWorker(s,native,mode);
         return {session,target:target.id,name:target.name,sha256:target.sha256,uploaded,registered,published,mode,...this.view(status)};
@@ -288,6 +288,11 @@ export class Coordinator {
     });
   }
   private view(status:CheckoutStatus){return {version:status.version,latestVersion:status.latestVersion,modified:status.modified,checkedOut:status.checkedOut};}
+  /** The checkout's modified flag, or-ed with the running worker's unsaved edits (they reach the copy on save, stop or merge). */
+  private async modified(s:Scope,status:CheckoutStatus):Promise<CheckoutStatus>{
+    const worker=this.running.get(this.key(s))?.worker;
+    return !status.modified&&worker?.changed&&await worker.changed()?{...status,modified:true}:status;
+  }
   private conflict(s:Scope,result:{conflicts:number;summary:string},action:string):never {
     return failure('coordinator.conflict',action+' found '+result.conflicts+' conflict(s): '+result.summary+'. The working copy keeps its changes; resolve them in Ghidra or discard them.',{...s,state:'conflict',conflicts:result.conflicts,summary:result.summary});
   }
@@ -354,7 +359,7 @@ export class Coordinator {
       const {native,runtimeFingerprint}=await this.o.native(),{running,project}=server;
       if(!running.running||running.runtimeFingerprint!==runtimeFingerprint||!project)return {...base,hub:'available',server:'stopped'};
       const ref:RepositoryRef={host:running.host,port:running.port,runtimeFingerprint,repository:project.repository};
-      return {...base,hub:'available',server:'running',...this.view(await native.status(ref,this.copy(s)))};
+      return {...base,hub:'available',server:'running',...this.view(await this.modified(s,await native.status(ref,this.copy(s))))};
     });
   }
   /** Contexts on this machine, from the working copy records. */

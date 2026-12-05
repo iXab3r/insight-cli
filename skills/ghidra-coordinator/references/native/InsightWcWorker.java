@@ -40,6 +40,8 @@ public final class InsightWcWorker {
     }
     /** One check-in or Update of the open program; the owner saved it first. */
     static Map<String,Object> operate(Project project,String path,JsonObject q)throws Exception {
+        // Unsaved edits of the open program (a status read; needs no server).
+        if(InsightWcOps.text(q,"operation").equals("changed")){DomainFile open=InsightWcOps.file(project,path);return Map.of("changed",open!=null&&open.isChanged());}
         InsightWcOps.initialize();
         RepositoryAdapter repository=project.getProjectData().getRepository();
         if(repository==null)throw new InsightWcOps.Refusal("invalid","The working copy is not a shared project");

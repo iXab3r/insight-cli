@@ -30,7 +30,8 @@ test('working copies publish, merge, refuse conflicts, re-bind and release with 
   const a:WorkingCopy={root:join(directory,'copies','a'),programPath:PROGRAM},b:WorkingCopy={root:join(directory,'copies','b'),programPath:PROGRAM};
   const call=(w:NativeWorker,method:'GET'|'POST',path:string,p:Record<string,unknown>={})=>w.request(method,path,{program:PROGRAM,...p}) as Promise<Record<string,unknown>>;
   const edit=async(n:JvmNativeGhidra,copy:WorkingCopy,action:(w:NativeWorker)=>Promise<unknown>)=>{
-    const w=await n.startWorker(copy,'headless');try{await action(w);await w.save();}finally{await w.stop();}
+    // Unsaved edits are reported by the worker until a save writes them into the copy.
+    const w=await n.startWorker(copy,'headless');try{await action(w);assert.equal(await w.changed?.(),true);await w.save();assert.equal(await w.changed?.(),false);}finally{await w.stop();}
   };
   const rename=(n:JvmNativeGhidra,copy:WorkingCopy,from:string,to:string)=>edit(n,copy,async w=>assert.equal((await call(w,'POST','/rename_function',{old_name:from,new_name:to})).status,'success'));
   const view=async(n:JvmNativeGhidra,copy:WorkingCopy)=>{

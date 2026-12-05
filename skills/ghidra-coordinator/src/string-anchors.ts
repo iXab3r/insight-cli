@@ -35,7 +35,7 @@ export function anchorRequest(o:Record<string,unknown>,who:Scope):AnchorRequest{
   return {query:c.query as Query,from:c.next as Frontier,expectedView:String(c.view),budgets:budgets(o,object(c.budgets) as unknown as Budgets)};
  }
  if(typeof o.text!=='string'||typeof o.encodings!=='string'||typeof o.scanFrom!=='string'||typeof o.scanThrough!=='string')fail('invalid','Supply --text, --encodings, --scan-from and --scan-through, or --cursor.');
- const q=query({text:o.text,encodings:o.encodings.split(',').map(x=>x.trim()),start:o.scanFrom,end:o.scanThrough,cap:o.maxStringBytes??1024});
+ const q=query({text:o.text,encodings:o.encodings.trim()==='both'?['ascii','utf16le']:o.encodings.split(',').map(x=>x.trim()),start:o.scanFrom,end:o.scanThrough,cap:o.maxStringBytes??1024});
  return {query:q,from:{address:q.start,encoding:q.encodings[0]!},budgets:budgets(o)};
 }
 export async function inspectAnchors(backend:ResearchBackend,who:Scope,r:AnchorRequest,view:string){
@@ -47,7 +47,7 @@ export async function inspectAnchors(backend:ResearchBackend,who:Scope,r:AnchorR
 }
 export function stringAnchorCommands(research:(c:CommandContext)=>Research){return [command('strings','String research',[command('anchors','Find raw literal byte hits and separate bounded NUL-delimited candidate context',({options:o},c)=>{const who=scope(o);return research(c).stringAnchors(who,anchorRequest(o,who));},{permission:Permission.ReadOnly,options:[...selectedOptions,
  {flags:'--text <literal>',description:'Case-sensitive literal, 1–256 UTF-16 units, no NUL'},
- {flags:'--encodings <encodings>',description:'Explicit ascii, utf16le, or both; no alignment assumption'},
+ {flags:'--encodings <encodings>',description:"ascii, utf16le, ascii,utf16le or 'both'; no alignment assumption"},
  {flags:'--scan-from <address>',description:'Inclusive range start; context stays inside the range'},
  {flags:'--scan-through <address>',description:'Inclusive range end; the whole needle must fit'},
  {flags:'--max-string-bytes <count>',description:'Even candidate/preview payload cap 16–8192, default 1024'},

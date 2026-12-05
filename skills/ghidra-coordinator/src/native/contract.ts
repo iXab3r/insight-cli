@@ -41,6 +41,8 @@ export interface NativeWorker {
    */
   checkin?(repository:RepositoryRef,comment:string):Promise<{state:'published'|'unchanged';version:number}|NativeConflict|undefined>;
   update?(repository:RepositoryRef):Promise<{state:'updated'|'current';version:number}|NativeConflict|undefined>;
+  /** True when the open program has edits not yet saved into the working copy. Optional for fakes. */
+  changed?():Promise<boolean>;
 }
 
 /** Explicit loader choices for the first import of a program (all optional). */

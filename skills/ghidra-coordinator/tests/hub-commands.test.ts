@@ -16,7 +16,7 @@ test('hub config set/show, status of a running hub and stop through the command 
   assert.deepEqual([shown.settings.hub,shown.settings.port],['local',13100]);
   assert.ok(shown.dataRoot.endsWith('.hub'));
   const set=await f.json(app,['hub','config','set','--port','23220','--data-root',dataRoot]) as {changed:string[];restartRequired:boolean};
-  assert.deepEqual(set,{...set,changed:['port','dataRoot'],restartRequired:false});
+  assert.deepEqual(set,{...set,changed:['port','dataRoot']});assert.equal((set as {stopped?:boolean}).stopped,undefined);
   assert.equal(JSON.parse(await readFile(hubSettingsPath(roaming),'utf8')).port,23220);
   const refused=await f.run(app,['hub','config','set','--hub','remote','--json']);
   assert.notEqual(refused.exitCode,0);assert.match(refused.stderr+refused.stdout,/--remote/);
@@ -34,10 +34,9 @@ test('hub config set/show, status of a running hub and stop through the command 
   try{
     const running=await f.json(app,['hub','status']) as {running:boolean;status:{dataRoot:string;pid:number};pendingRestart:boolean};
     assert.deepEqual([running.running,running.status.dataRoot,running.status.pid,running.pendingRestart],[true,dataRoot,process.pid,false]);
-    const moved=await f.json(app,['hub','config','set','--port','23221']) as {restartRequired:boolean;message:string};
-    assert.equal(moved.restartRequired,true);assert.match(moved.message,/hub stop/);
-    await f.json(app,['hub','config','set','--port','23220']);
-    assert.deepEqual(await f.json(app,['hub','stop']),{stopped:true,pid:process.pid});
+    // Moving the running hub stops it; the next command would start it on the new address.
+    const moved=await f.json(app,['hub','config','set','--port','23221']) as {changed:string[];stopped:boolean};
+    assert.deepEqual([moved.changed,moved.stopped],[['port'],true]);
     await hub.done;
     assert.deepEqual(await f.json(app,['hub','stop','--force']),{stopped:false,running:false});
   }finally{await hub.shutdown();}
