@@ -86,8 +86,7 @@ class InsightFunctionDatabases {
         try{
             if(operation.equals("fid-build"))return fidBuild(p,monitor);
             Object consumer=new Object();var db=PackedDatabase.getPackedDatabase(Path.of(text(p,"snapshot")).toFile(),true,monitor).open(monitor);ProgramDB program=new ProgramDB(db,OpenMode.IMMUTABLE,monitor,consumer);
-            try{long before=program.getModificationNumber();Object result=switch(operation){case "fid-query"->fidQuery(program,p,monitor);case "bsim-build"->bsim(program,p,monitor,true);case "bsim-query"->bsim(program,p,monitor,false);default->throw new IllegalArgumentException("Unknown native function database operation");};
-                if(program.getModificationNumber()!=before)throw new IllegalStateException("Function database query modified the source program");return result;
+            try{return switch(operation){case "fid-query"->fidQuery(program,p,monitor);case "bsim-build"->bsim(program,p,monitor,true);case "bsim-query"->bsim(program,p,monitor,false);default->throw new IllegalArgumentException("Unknown native function database operation");};
             }finally{program.release(consumer);}
         }finally{monitor.finished();}
     }

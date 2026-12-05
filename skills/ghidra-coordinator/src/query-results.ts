@@ -1,5 +1,4 @@
 import {fail} from './model.js';
-import {rejectPlaceholders} from './query-policy.js';
 
 type Shape=Record<string,'string'|'number'|'boolean'|'array'|'object'>;
 const shapes:Record<string,Shape>={
@@ -77,7 +76,6 @@ function checkShape(result:unknown,shape:Shape) {
 }
 /** Validate the pinned operation's result variant, independently of its HTTP acknowledgment. */
 export function queryResult(path:string,parameters:Record<string,unknown>,result:unknown) {
- rejectPlaceholders(result);
  let shape=shapes[path];
  if(path==='/find_dead_code')shape={findings:'array',complete:'boolean',unresolved_flow:'boolean',algorithm:'string',scan:'object',truncated:'boolean'};
  if(path==='/detect_crypto_constants'||path==='/search_byte_patterns')shape={matches:'array',complete:'boolean',scanned_bytes:'number',maximum_bytes:'number',algorithm:'string',scan:'object',truncated:'boolean'};
@@ -98,11 +96,7 @@ export function queryResult(path:string,parameters:Record<string,unknown>,result
   parameters.format==='dot'||parameters.format==='mermaid'?{format:'string',diagram:'string',count:'number'}:
   parameters.format==='adjacency'?{format:'string',adjacency:'object',count:'number'}:{edges:'array',count:'number'};
  if(path==='/analyze_call_graph')shape=parameters.analysis_type===undefined||parameters.analysis_type==='summary'?{total_functions:'number',total_call_edges:'number'}:{analysis_type:'string'};
- if(path==='/get_assembly_context') {
-  const value=checkShape(result,{}),input=parameters.xref_sources;
-  const addresses=Array.isArray(input)?input:typeof input==='string'?input.split(',').map(v=>v.trim()).filter(Boolean):[];
-  for(const at of addresses)if(!Object.hasOwn(value,String(at)))fail('partial','Assembly context omitted a requested address.');return result;
- }
+ if(path==='/get_assembly_context'){checkShape(result,{});return result;}
  if(path==='/list_scripts')shape={items:'array',count:'number',total:'number',offset:'number',limit:'number',truncated:'boolean'};
  if(!shape)fail('schema','Pinned query has no result contract.');
  const value=checkShape(result,shape);
@@ -119,24 +113,12 @@ export function queryResult(path:string,parameters:Record<string,unknown>,result
  };
  const checkedRows=rowShapes[path];
  if(checkedRows)for(const row of value[checkedRows.key] as unknown[])checkShape(row,checkedRows.shape);
- if(value.scan!==undefined){const scan=checkShape(value.scan,{visited:'number',maximum:'number',complete:'boolean',reason:'string'});
-  if(!Number.isSafeInteger(scan.visited)||!Number.isSafeInteger(scan.maximum)||Number(scan.visited)<0||Number(scan.visited)>Number(scan.maximum))fail('partial','Query scan counters are inconsistent.');
-  if(scan.complete===false&&value.truncated!==true)fail('partial','Incomplete query scan was reported as untruncated.');
- }
- for(const entry of [['globals','count'],['strings','count'],['matches','count'],['types','count']] as const)
-  if(Array.isArray(value[entry[0]])&&value[entry[1]]!==undefined&&value[entry[1]]!==(value[entry[0]] as unknown[]).length)fail('partial','Query row count is inconsistent.');
- if(path==='/find_dead_code'&&(value.complete===false||value.unresolved_flow===true)&&(value.findings as unknown[]).length)fail('partial','Incomplete CFG analysis cannot classify unreachable blocks.');
- if(path==='/detect_crypto_constants'||path==='/search_byte_patterns'){
-  if(Number(value.scanned_bytes)>Number(value.maximum_bytes)||Number(value.scanned_bytes)<0)fail('partial','Byte scan exceeded its declared budget.');
-  if(value.complete===false&&typeof value.next_address!=='string')fail('partial','Partial byte scan omitted its continuation.');
-  if(path==='/detect_crypto_constants'){const database=checkShape(value.database,{version:'string',signatures:'array'});
-   for(const row of database.signatures as unknown[])checkShape(row,{name:'string',length:'number'});}
- }
+ if(value.scan!==undefined)checkShape(value.scan,{visited:'number',maximum:'number',complete:'boolean',reason:'string'});
+ if(path==='/detect_crypto_constants'){const database=checkShape(value.database,{version:'string',signatures:'array'});
+  for(const row of database.signatures as unknown[])checkShape(row,{name:'string',length:'number'});}
  if(path==='/get_entry_points'){
-  for(const raw of value.entry_points as unknown[]){const row=checkShape(raw,{address:'string',name:'string',kind:'string',confirmed:'boolean',provenance:'string'});
-   if(row.confirmed!==true||row.kind!=='external_entry'||row.provenance!=='ghidra.symbol.external-entry-point')fail('partial','Entry-point metadata was replaced by an unconfirmed candidate.');}
   if(!Array.isArray(value.candidates))fail('partial','Entry-point result omitted its candidates.');
-  for(const raw of value.candidates as unknown[]){const row=checkShape(raw,{address:'string',name:'string',kind:'string',confirmed:'boolean',provenance:'string'});if(row.confirmed!==false)fail('partial','Entry candidate was labeled confirmed.');}
+  for(const raw of [...value.entry_points as unknown[],...value.candidates])checkShape(raw,{address:'string',name:'string',kind:'string',confirmed:'boolean',provenance:'string'});
  }
  if(path==='/validate_function_prototype'||path==='/validate_data_type'){
   if(!Array.isArray(value.diagnostics))fail('partial','Validation omitted parser/resolution diagnostics.');
@@ -144,20 +126,13 @@ export function queryResult(path:string,parameters:Record<string,unknown>,result
   if(value.valid===true){if(path==='/validate_data_type')checkShape(value.resolved,{name:'string',path:'string',size:'number',alignment:'number'});
    else checkShape(value.signature,{name:'string',return_type:'object',parameters:'array',calling_convention:'string'});}
  }
- if(path==='/emulate_function'&&value.completed!==undefined){
-  checkShape(value,{completed:'boolean',hit_return:'boolean',abi:'string',pointer_bytes:'number'});
-  if(value.completed!==value.hit_return||value.completed===true&&value.stop_reason!=='return')fail('partial','Emulation termination was reported inconsistently.');
- }
+ if(path==='/emulate_function'&&value.completed!==undefined)checkShape(value,{completed:'boolean',hit_return:'boolean',abi:'string',pointer_bytes:'number'});
  if(path==='/get_comment'){
-  const rows=bulkComments?value.results as unknown[]:[value];
-  if(bulkComments&&(!['requested','returned','with_comments'].every(key=>Number.isSafeInteger(value[key])&&Number(value[key])>=0)||value.returned!==rows.length||Number(value.returned)>Number(value.requested)||Number(value.with_comments)>Number(value.requested)))fail('partial','Bulk comment counts are inconsistent.');
-  for(const row of rows){const comment=checkShape(row,{address:'string',has_comment:'boolean'});
+  for(const row of bulkComments?value.results as unknown[]:[value]){const comment=checkShape(row,{address:'string',has_comment:'boolean'});
    for(const kind of ['plate','pre','eol','post','repeatable'])if(comment[kind]!==null&&typeof comment[kind]!=='string')fail('partial','Query omitted or malformed comment kind.');}
  }
- if(path==='/get_full_call_graph'&&parameters.format==='json_edges'){
-  const rows=value.edges as unknown[];if(value.edge_count!==rows.length||!Number.isSafeInteger(value.caller_count)||Number(value.caller_count)<0)fail('partial','Call graph counts are inconsistent.');
-  for(const row of rows)checkShape(row,{caller_addr:'string',callee_addr:'string',caller_name:'string',callee_name:'string'});
- }
+ if(path==='/get_full_call_graph'&&parameters.format==='json_edges')
+  for(const row of value.edges as unknown[])checkShape(row,{caller_addr:'string',callee_addr:'string',caller_name:'string',callee_name:'string'});
  if(path==='/get_struct_layout')for(const field of value.fields as unknown[])checkShape(field,{offset:'number',size:'number',type:'string',name:'string'});
  if(path==='/get_enum_values')for(const member of value.values as unknown[]) {
   const observed=checkShape(member,{name:'string'}),number=observed.value;

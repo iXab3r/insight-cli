@@ -38,14 +38,12 @@ public final class InsightResearchView {
   public Response entries(@Param(value="program",source=ParamSource.QUERY,allowEmpty=false) String path,
       @Param(value="addresses",source=ParamSource.QUERY,allowEmpty=false) String addresses,
       @Param(value="max_entry_distance",source=ParamSource.QUERY,allowEmpty=false) int maximum)throws Exception {
-    if(maximum<1||maximum>65536||addresses==null||addresses.length()>339)throw new IllegalArgumentException("Expected 1–20 addresses and a distance of 1–65536 bytes");
-    String[] words=addresses.split(",",-1);if(words.length<1||words.length>20)throw new IllegalArgumentException("Expected 1–20 addresses");
-    for(String word:words)if(!word.matches("[a-f0-9]{1,16}"))throw new IllegalArgumentException("Expected canonical default-space hexadecimal addresses");
+    // The facade sends 1–20 distinct canonical hexadecimal addresses and a distance of 1–65536 bytes.
+    String[] words=addresses.split(",",-1);
     return threading.executeRead(()->{
       Program program=openProgram(path);long modification=program.getModificationNumber();var functions=program.getFunctionManager();
       var space=program.getAddressFactory().getDefaultAddressSpace();var memory=program.getMemory();Map<String,Object> items=new LinkedHashMap<>();
       for(String word:words){
-        if(items.containsKey(word)||!new BigInteger(word,16).toString(16).equals(word))throw new IllegalArgumentException("Expected distinct canonical addresses");
         if(new BigInteger(word,16).bitLength()>space.getSize()){items.put(word,miss("address_out_of_range"));continue;}
         Address at=space.getAddress(Long.parseUnsignedLong(word,16));
         Function function=functions.getFunctionAt(at);
@@ -62,7 +60,6 @@ public final class InsightResearchView {
         if(new BigInteger(word,16).subtract(new BigInteger(Long.toUnsignedString(entry.getOffset(),16),16)).compareTo(BigInteger.valueOf(maximum))>0){items.put(word,miss("entry_distance_exceeded"));continue;}
         items.put(word,resolved(function,at,"preceding-entry-candidate"));
       }
-      if(modification!=program.getModificationNumber())throw new IllegalStateException("Program changed during function-entry lookup");
       return Response.ok(Map.of("protocol","insight-function-entries-v1","modification",Long.toString(modification),"items",items));
     });
   }

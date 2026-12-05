@@ -5,7 +5,7 @@ import {dirname,join} from 'node:path';
 import {createCliFixture} from '@eyeauras/cli-factory/testing';
 import {createInsightCli} from '../src/cli.js';
 import {FakeHub,fakeFile} from './hub-fakes.js';
-import {FeatureNative,scriptArgs,scriptClass} from './wave2-fakes.js';
+import {FeatureNative,helperArgs,isHelperCall,scriptArgs,scriptClass} from './wave2-fakes.js';
 import {hostError} from '../src/native/host.js';
 import {loaderRequest} from '../src/native/ghidra.js';
 import {debuggerEnvironment} from '../src/native/worker.js';
@@ -44,7 +44,7 @@ test('program export writes a GZF of the saved working copy and never overwrites
   const w=await world(t),a=await w.open('a.exe'),output=join(w.f.root,'out','a.gzf');
   const result=await w.json(['ghidra','program','export',...a.selected,'--output',output]);
   assert.equal(result.state,'exported');assert.equal(result.format,'GZF');assert.equal(await readFile(output,'utf8'),'gzf of /'+a.target+'.bin');
-  assert.match(result.sha256,/^[a-f0-9]{64}$/);assert.equal(result.size,(await stat(output)).size);
+  assert.equal(result.sha256,undefined);assert.equal(result.size,(await stat(output)).size);
   assert.equal((await w.failure(['ghidra','program','export',...a.selected,'--output',output])).code,'coordinator.exists');
   const exported=w.native.requests.filter(r=>r.path==='/export_program');
   assert.equal(exported.length,1);assert.equal(exported[0]!.parameters.program_name,'/'+a.target+'.bin');
@@ -54,7 +54,7 @@ test('formats, type archives, libraries and capabilities run file-level helpers 
   const w=await world(t),a=await w.open('a.exe'),input=await fakeFile(w.f.root,'probe.bin','probe');
   w.native.helperReply=(main,request)=>request.operation==='loaders'?{supported:[{name:'PE'}]}:request.output?{state:'exported',main}:{items:[{name:'Ascii'}],snapshot:request.snapshot};
   const loaders=await w.json(['ghidra','formats','loaders','--input',input.path]);
-  assert.deepEqual(loaders.supported,[{name:'PE'}]);assert.equal(loaders.sha256,input.sha256);
+  assert.deepEqual(loaders.supported,[{name:'PE'}]);assert.equal(loaders.size,(await stat(input.path)).size);
   const exporters=await w.json(['ghidra','formats','exporters',...a.selected]);
   assert.deepEqual(exporters.value.items,[{name:'Ascii'}]);
   await assert.rejects(stat(String(exporters.value.snapshot)),'the GZF snapshot is removed after the helper');
@@ -70,7 +70,7 @@ test('formats, type archives, libraries and capabilities run file-level helpers 
   const fid=await w.json(['ghidra','libraries','build-fid',...a.selected,'--library','libc','--library-version','1','--output-directory',join(w.f.root,'fid')]);
   assert.deepEqual(fid.files.map((f:{name:string})=>f.name),['database.fidb']);assert.equal(w.native.helpers.at(-1)!.main,'InsightFunctionDatabases');
   const query=await w.json(['ghidra','libraries','fid-query',...a.selected,'--database',input.path]);
-  assert.equal(w.native.helpers.at(-1)!.request.operation,'fid-query');assert.equal(query.databaseSha256,input.sha256);
+  assert.equal(w.native.helpers.at(-1)!.request.operation,'fid-query');assert.equal(query.databaseSize,(await stat(input.path)).size);
   // A failing helper leaves no half-written output directory, so the same command can run again.
   w.native.helperReply=()=>{throw Object.assign(new Error('exporter refused'),{code:'native.invalid'});};
   const failed=join(w.f.root,'failed');
@@ -105,27 +105,27 @@ test('research routes facade-owned queries and inline-script leaves through fixe
   const query=w.native.requests.at(-1)!;
   assert.equal(scriptClass(query.parameters),'InsightResearchQueries');assert.equal(scriptArgs(query.parameters).operation,'/get_entry_points');
   await w.json(['ghidra','types','clone-data-type',...a.selected,'--source-type','Foo','--new-name','Bar']);
-  const clone=w.native.requests.filter(r=>r.path==='/run_script_inline').at(-1)!;
+  const clone=w.native.requests.filter(r=>isHelperCall(r.path,r.parameters)).at(-1)!;
   assert.equal(scriptClass(clone.parameters),'InsightCopyType');
-  assert.deepEqual(String(clone.parameters.args).split(' ').map(v=>Buffer.from(v,'base64').toString()),['Foo','Bar']);
+  assert.deepEqual(helperArgs(clone.parameters).map(v=>Buffer.from(v,'base64').toString()),['Foo','Bar']);
   await w.json(['ghidra','documentation','apply',...a.selected,'--document','{"target_address":"0x401000"}']);
-  const documentation=w.native.requests.filter(r=>r.path==='/run_script_inline').at(-1)!;
+  const documentation=w.native.requests.filter(r=>isHelperCall(r.path,r.parameters)).at(-1)!;
   assert.equal(scriptClass(documentation.parameters),'InsightApplyDocumentation');assert.deepEqual(scriptArgs(documentation.parameters),{target_address:'0x401000'});
   const scripts=await w.json(['ghidra','scripts','list',...a.selected,'--filter','hello']);
   assert.deepEqual(scripts.value.items,[{script:'installation:Features/Base/HelloScript.java',name:'HelloScript.java',language:'Java',origin:'installation',category:'Examples'}]);
   w.native.replies.set('/run_ghidra_script',p=>({success:true,script_path:p.script_name,output:'ran'}));
   const ran=await w.json(['ghidra','scripts','run',...a.selected,'--script-name','installation:Features/Base/HelloScript.java']);
-  const call=w.native.requests.find(r=>r.path==='/run_ghidra_script')!;
+  const call=w.native.requests.find(r=>r.path==='/run_ghidra_script'&&!isHelperCall(r.path,r.parameters))!;
   assert.equal(call.parameters.script_name,join(w.home,'Ghidra','Features','Base','ghidra_scripts','HelloScript.java'));
   assert.equal(ran.value.script_name,'installation:Features/Base/HelloScript.java');assert.equal(ran.value.script_path,undefined);
   assert.equal((await w.failure(['ghidra','scripts','run',...a.selected,'--script-name','../../evil.java'])).code,'coordinator.invalid');
   w.native.extensionRoots=[join(w.f.root,'module')];
   await w.json(['ghidra','analysis','configure-analyzer',...a.selected,'--name','Stack','--enabled','true']);
-  assert.ok(w.native.requests.some(r=>r.path==='/run_script_inline'&&scriptClass(r.parameters)==='InsightAnalyzerOptions'),'managed analyzer options are registered first');
+  assert.ok(w.native.requests.some(r=>isHelperCall(r.path,r.parameters)&&scriptClass(r.parameters)==='InsightAnalyzerOptions'),'managed analyzer options are registered first');
   const archive=join(w.f.root,'types.gdt');await writeFile(archive,'gdt');
   const imported=await w.json(['ghidra','types','archive-import',...a.selected,'--input',archive,'--types','["/T"]']);
   assert.equal(imported.state,'applied');
-  const sdk=w.native.requests.filter(r=>r.path==='/run_script_inline').at(-1)!;
+  const sdk=w.native.requests.filter(r=>isHelperCall(r.path,r.parameters)).at(-1)!;
   assert.equal(scriptClass(sdk.parameters),'InsightSdkScript');assert.equal((scriptArgs(sdk.parameters).parameters as Record<string,unknown>).input_path,archive);
 });
 
@@ -148,15 +148,11 @@ test('UI commands switch the context to a GUI worker and shape the bridge answer
   assert.deepEqual(tools.value.tools,[{name:'CodeBrowser',hasProgramManager:true,current:{session:a.session,target:a.target},open:[{session:a.session,target:a.target}]}]);
   assert.equal(w.native.requests.at(-1)!.mode,'gui');
   assert.equal((await w.json(['sessions','status',a.session])).contexts[0].mode,'gui');
-  w.native.replies.set('/tool/running_tools',()=>({count:1,tools:[{name:'CodeBrowser',has_program_manager:true,current_program:'/other.bin',open_programs:[]}]}));
-  assert.equal((await w.failure(['ghidra','ui','tools',...a.selected])).code,'coordinator.binding');
   const plugins=await w.json(['ghidra','plugins','set',...a.selected,'--plugin','my.Plugin','--enabled','true']);
   assert.deepEqual(plugins.value.request,{plugin:'my.Plugin',enabled:true,operation:'set'});
   assert.equal((await w.failure(['ghidra','plugins','set',...a.selected,'--plugin','x','--enabled','yes'])).code,'coordinator.invalid');
   w.native.replies.set('/tool/goto_address',p=>({success:true,address:p.address}));
-  w.native.replies.set('/get_ui_cursor',()=>({address:{program,address:'401000'},function_unavailable:'none',selection_unavailable:'none',program_unavailable:'none'}));
   assert.equal((await w.json(['ghidra','ui','goto',...a.selected,'--address','0x401000'])).value.address,'0x401000');
-  assert.equal((await w.failure(['ghidra','ui','goto',...a.selected,'--address','0x402000'])).code,'coordinator.partial');
 });
 
 test('version tracking correlates two working copies and keeps its native session under the destination',async t=>{

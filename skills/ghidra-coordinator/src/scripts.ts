@@ -1,21 +1,21 @@
-import {readdir,open} from 'node:fs/promises';
+import {readdir,open,stat} from 'node:fs/promises';
 import {join,relative,sep} from 'node:path';
 import {constants} from 'node:fs';
 import {fail} from './model.js';
 
 export interface ScriptItem {script:string;name:string;language:'Java'|'Python';origin:'installation'|'context'|'extension';category?:string}
 export interface ScriptPage {items:ScriptItem[];count:number;total:number;offset:number;limit:number;truncated:boolean}
-/** Resolve only an explicit inventory ID; native search paths never choose another script. */
+/** The file of an explicit inventory ID (`installation:<module path>/<name>`, `extension:<module>/<name>`, `context:<name>`). */
 export async function scriptPath(home:string,contextRoot:string,script:string,extensions:string[]=[]):Promise<string> {
   if(!/^(installation|context|extension):[^\0]+\.(java|py)$/.test(script)||script.includes('..')||script.includes('\\'))
     fail('invalid','Choose an explicit script ID returned by ghidra scripts list.');
-  const page=await scriptInventory(home,contextRoot,script,20000,0,extensions),item=page.items.find(item=>item.script===script);
-  if(!item)fail('notFound','Script ID is absent from this context and installation.');
-  const part=script.slice(script.indexOf(':')+1);
-  if(item.origin==='extension'){const [module,...rest]=part.split('/'),root=extensions.find(p=>p.split(/[\\/]/).pop()===module);if(!root)fail('binding','Script module is no longer enabled.');return join(root,'ghidra_scripts',...rest);}
-  if(item.origin==='context')return join(contextRoot,'ghidra_scripts',part);
-  const segments=part.split('/'),filename=segments.pop()!;
-  return join(home,'Ghidra',...segments,'ghidra_scripts',filename);
+  const origin=script.slice(0,script.indexOf(':')),part=script.slice(script.indexOf(':')+1),segments=part.split('/'),filename=segments.pop()!;
+  let path:string;
+  if(origin==='extension'){const [module,...rest]=part.split('/'),root=extensions.find(p=>p.split(/[\\/]/).pop()===module);if(!root||!rest.length)fail('notFound','Script module is not enabled.');path=join(root,'ghidra_scripts',...rest);}
+  else if(origin==='context'){if(segments.length)fail('notFound','Script ID is absent from this context and installation.');path=join(contextRoot,'ghidra_scripts',filename);}
+  else path=join(home,'Ghidra',...segments,'ghidra_scripts',filename);
+  if(!(await stat(path).catch(()=>undefined))?.isFile())fail('notFound','Script ID is absent from this context and installation.');
+  return path;
 }
 /** Enumerate configured installation and owned context scripts without exposing native paths. */
 export async function scriptInventory(home:string,contextRoot:string,filter:string,limit:number,offset:number,extensions:string[]=[]):Promise<ScriptPage> {
@@ -28,7 +28,6 @@ export async function scriptInventory(home:string,contextRoot:string,filter:stri
       const name=entry.name,script=origin+':'+(module?module+'/':'')+name;
       const handle=await open(join(folder,name),constants.O_RDONLY|(constants.O_NOFOLLOW??0));let category:string|undefined;
       try{const data=Buffer.alloc(4096),read=await handle.read(data,0,data.length,0);
-        if(!(await handle.stat()).isFile())fail('binding','Script inventory file changed during inspection.');
         category=/^\s*(?:\/\/|#)\s*@category\s+([^\r\n]+)/m.exec(data.subarray(0,read.bytesRead).toString('utf8'))?.[1]?.trim().slice(0,256);
       }finally{await handle.close();}
       items.push({script,name,language:name.endsWith('.java')?'Java':'Python',origin,...(category?{category}:{})});

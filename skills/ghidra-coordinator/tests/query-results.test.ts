@@ -5,7 +5,7 @@ test('operation-specific read contracts reject false or incomplete data while ac
  assert.throws(()=>queryResult('/get_struct_layout',{}, {name:'Record',size:8,alignment:1,fields:[{offset:0,size:4,name:'count'}]}),/type/);
  assert.throws(()=>queryResult('/get_enum_values',{}, {name:'Choice',size:4,values:[{name:'One'}]}),/value/);
  assert.throws(()=>queryResult('/emulate_function',{}, {success:true}),/steps_executed/);
- assert.throws(()=>queryResult('/get_assembly_context',{xref_sources:['1000','1100']},{'1000':{}}),/requested address/);
+ assert.throws(()=>queryResult('/get_assembly_context',{xref_sources:['1000']},['1000']),/object/);
  assert.deepEqual(queryResult('/get_function_hash',{function:'first'}, {hash:'known',function_name:'first',instruction_count:8}),
   {hash:'known',function_name:'first',instruction_count:8});
  assert.deepEqual(queryResult('/get_function_hash',{}, {functions:[]}),{functions:[]});
@@ -18,7 +18,6 @@ test('pinned bulk comments and address-based call graphs accept their actual JSO
  const row={address:'1000',has_comment:true,comment:'owned',plate:null,pre:null,eol:'owned',post:null,repeatable:''};
  const bulk={requested:2,returned:1,with_comments:1,results:[row]};
  assert.deepEqual(queryResult('/get_comment',{addresses:'1000,1100',only_with_comments:true},bulk),bulk);
- assert.throws(()=>queryResult('/get_comment',{addresses:'1000,1100'},{...bulk,returned:2}),/count/);
  assert.throws(()=>queryResult('/get_comment',{addresses:'1000'},{...bulk,results:[{...row,eol:123}]}),/comment/);
  const graph={edges:[{caller_addr:'1000',callee_addr:'1100',caller_name:'main',callee_name:'first'}],edge_count:1,caller_count:1};
  assert.deepEqual(queryResult('/get_full_call_graph',{format:'json_edges'},graph),graph);

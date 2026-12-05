@@ -2,23 +2,20 @@
 // archives, FID/BSim databases and extension inventory. The worker writes a GZF of the working copy; a one-shot
 // helper JVM reads it. Outputs go to new caller directories; nothing about the call is kept.
 import {command,Permission,type CommandContext,type CommandDefinition} from '@eyeauras/cli-factory';
-import {createHash} from 'node:crypto';
-import {createReadStream} from 'node:fs';
-import {copyFile,lstat,mkdir,readdir,rm,stat} from 'node:fs/promises';
-import {dirname,join,resolve} from 'node:path';
+import {lstat,mkdir,readdir,rm,stat} from 'node:fs/promises';
+import {join,resolve} from 'node:path';
 import type {Coordinator,Scope} from './core/coordinator.js';
 import {selectedOptions} from './arguments.js';
 import {parseDomainJson} from './json.js';
 import {address,number,scope} from './research.js';
 import {fail,object,text} from './model.js';
 
-const sha256=async(path:string)=>{const hash=createHash('sha256');for await(const chunk of createReadStream(path))hash.update(chunk as Buffer);return hash.digest('hex');};
 async function absent(path:string,what:string){
   try{await lstat(path);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}
   fail('exists',what+' '+path+' already exists; choose a new path.');
 }
 async function files(directory:string){
-  const items=[];for(const name of (await readdir(directory)).sort()){const path=join(directory,name);items.push({name,size:(await stat(path)).size,sha256:await sha256(path)});}
+  const items=[];for(const name of (await readdir(directory)).sort())items.push({name,size:(await stat(join(directory,name))).size});
   return items;
 }
 
@@ -38,16 +35,13 @@ export class ProgramFiles {
   }
   async exportProgram(s:Scope,output:string){
     await absent(output,'Output file');
-    const directory=await this.core.scratch('snapshots');
-    try{
-      const gzf=join(directory,'program.gzf');await this.core.exportProgram(s,gzf);
-      await mkdir(dirname(output),{recursive:true});await copyFile(gzf,output);
-      return {...s,state:'exported',format:'GZF',output,size:(await stat(output)).size,sha256:await sha256(output)};
-    }finally{await rm(directory,{recursive:true,force:true}).catch(()=>{});}
+    // The coordinator saves the working copy and writes the GZF at `output` itself.
+    await this.core.exportProgram(s,output);
+    return {...s,state:'exported',format:'GZF',output,size:(await stat(output)).size};
   }
   async loaders(input:string){
-    if(!(await stat(input)).isFile())fail('invalid','Loader inspection needs a regular file.');
-    return {input,sha256:await sha256(input),...await this.helper('InsightSdkFiles',{operation:'loaders',input})};
+    const file=await stat(input);if(!file.isFile())fail('invalid','Loader inspection needs a regular file.');
+    return {input,size:file.size,...await this.helper('InsightSdkFiles',{operation:'loaders',input})};
   }
   async exporters(s:Scope){return {...s,value:await this.snapshot(s,gzf=>this.helper('InsightSdkFiles',{operation:'exporters',snapshot:gzf}))};}
   /** Native exporter, type archive or function database written into a new directory. */
@@ -62,7 +56,7 @@ export class ProgramFiles {
   }
   async databaseQuery(s:Scope,operation:'fid-query'|'bsim-query',database:string,parameters:Record<string,unknown>){
     const size=(await stat(database)).size;if(size>268435456)fail('limit','Function database exceeds 256 MiB.');
-    return {...s,databaseSha256:await sha256(database),value:await this.snapshot(s,gzf=>this.helper('InsightFunctionDatabases',{...parameters,operation,database,snapshot:gzf}))};
+    return {...s,databaseSize:size,value:await this.snapshot(s,gzf=>this.helper('InsightFunctionDatabases',{...parameters,operation,database,snapshot:gzf}))};
   }
   capabilities(kind:string,filter:string,limit:number,offset:number){return this.helper('InsightSdkFiles',{operation:'extension-inventory',kind,filter,limit,offset});}
 }

@@ -42,7 +42,7 @@ export function queryCommands(research:(context:CommandContext)=>Research):Comma
       const who=scope(o),result=q.path==='/list_scripts'?
         await research(c).scripts(who,String(parameters.filter??''),Number(o.limit),Number(o.offset)):
         await research(c).read(who,q.path,parameters);
-      return {...who,value:value(qualifyQuery(q.path,queryResult(q.path,parameters,value(result))))};
+      return {...who,value:qualifyQuery(q.path,queryResult(q.path,parameters,value(result)))};
     },{permission:Permission.ReadOnly,options:[...selectedOptions,...q.params.map(option),...(q.path==='/get_functions'?[
       {flags:'--resolve-address <mode>',description:'containing-or-preceding or containing-or-pe-runtime; address selectors only'},
       {flags:'--max-entry-distance <bytes>',description:'Required with containing-or-preceding: fallback distance 1–65536 within the same initialized executable block'},

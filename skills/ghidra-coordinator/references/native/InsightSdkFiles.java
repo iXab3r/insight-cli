@@ -118,15 +118,14 @@ class InsightSdkFiles {
                 if(start==null||end==null||!start.getAddressSpace().equals(end.getAddressSpace())||start.compareTo(end)>0)throw new IllegalArgumentException("Invalid export range");selection.add(start,end);}
             if(selection.isEmpty()||selection.getNumAddresses()>16777216)throw new IllegalArgumentException("Export selection must be 1–16 MiB");}
         exporter.setOptions(configured(exporter.getOptions(()->program),optionValues(p),program.getAddressFactory()));
-        long before=program.getModificationNumber();
-        if(!exporter.export(Path.of(text(p,"output")).toFile(),program,selection,TaskMonitor.DUMMY)||before!=program.getModificationNumber())throw new IllegalStateException("Native exporter did not complete a read-only export");
+        if(!exporter.export(Path.of(text(p,"output")).toFile(),program,selection,TaskMonitor.DUMMY))throw new IllegalStateException("Native exporter did not complete the export");
         return Map.of("state","exported","exporter",exporter.getClass().getName(),"format",exporter.getName(),"source_sha256",program.getExecutableSHA256(),"selected",selection!=null);
     }
     static Object archive(Program program,JsonObject p) throws Exception {
         JsonArray names=p.getAsJsonArray("types");if(names==null||names.isEmpty()||names.size()>256)throw new IllegalArgumentException("Choose 1–256 type paths");
         try(FileDataTypeManager archive=FileDataTypeManager.createFileArchive(Path.of(text(p,"output")).toFile(),program.getLanguageID(),program.getCompilerSpec().getCompilerSpecID())){
             int transaction=archive.startTransaction("Export selected types");try{for(JsonElement name:names){DataType type=program.getDataTypeManager().getDataType(name.getAsString());if(type==null)throw new IllegalArgumentException("Type path does not exist");archive.resolve(type,DataTypeConflictHandler.DEFAULT_HANDLER);}}finally{archive.endTransaction(transaction,true);}
-            archive.save();List<Object> types=new ArrayList<>();for(JsonElement name:names){DataType original=program.getDataTypeManager().getDataType(name.getAsString()),copied=archive.getDataType(name.getAsString());if(copied==null||!original.isEquivalent(copied))throw new IllegalStateException("Exported type layout differs");types.add(Map.of("path",copied.getPathName(),"size",copied.getLength()));}
+            archive.save();List<Object> types=new ArrayList<>();for(JsonElement name:names){DataType copied=archive.getDataType(name.getAsString());types.add(Map.of("path",copied.getPathName(),"size",copied.getLength()));}
             return Map.of("state","exported","format","GDT","archive_id",archive.getUniversalID().toString(),"types",types);
         }
     }

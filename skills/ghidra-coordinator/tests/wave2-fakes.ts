@@ -8,9 +8,12 @@ import {FakeNative} from './hub-fakes.js';
 export interface Recorded {method:string;path:string;parameters:Record<string,unknown>;mode:string;program:string}
 type Reply=(p:Record<string,unknown>)=>unknown;
 
-/** Decodes the JSON argument of an inline helper script (`INSIGHT_QUERY` helpers and InsightPlugins). */
-export const scriptArgs=(p:Record<string,unknown>)=>JSON.parse(Buffer.from(String(p.args),'base64').toString('utf8')) as Record<string,unknown>;
-export const scriptClass=(p:Record<string,unknown>)=>/public class (\w+?)(?:_[a-f0-9]{32})? /.exec(String(p.code))?.[1];
+/** A helper call through the worker's fixed entry script: `<helper class> [base64 args...]`. */
+export const isHelperCall=(path:string,p:Record<string,unknown>)=>path==='/run_ghidra_script'&&p.script_name==='InsightHelperCall.java';
+export const helperArgs=(p:Record<string,unknown>)=>String(p.args).split(' ').slice(1);
+/** Decodes the JSON argument of a helper (`INSIGHT_QUERY` helpers and InsightPlugins). */
+export const scriptArgs=(p:Record<string,unknown>)=>JSON.parse(Buffer.from(helperArgs(p)[0]!,'base64').toString('utf8')) as Record<string,unknown>;
+export const scriptClass=(p:Record<string,unknown>)=>String(p.args).split(' ')[0];
 
 /** FakeNative's repository and checkouts, plus the members the wave 2 features use. */
 export class FeatureNative implements NativeGhidra {
@@ -56,10 +59,10 @@ export class FeatureNative implements NativeGhidra {
     return {pid:inner.pid,program:copy.programPath,save:()=>inner.save(),stop:()=>inner.stop(),
       request:async(method,path,parameters)=>{
         this.requests.push({method,path,parameters,mode,program:copy.programPath});
-        const reply=this.replies.get(path);if(reply)return reply(parameters);
+        const reply=isHelperCall(path,parameters)?undefined:this.replies.get(path);if(reply)return reply(parameters);
         if(path==='/export_program'){await writeFile(join(String(parameters.output_dir),String(parameters.output_name)),'gzf of '+copy.programPath);return {success:true};}
         if(['/import_program','/open_program','/close_program','/delete_file'].includes(path))return {success:true};
-        if(path==='/run_script_inline')return this.script(parameters);
+        if(isHelperCall(path,parameters))return this.script(parameters);
         return inner.request(method,path,parameters);
       }};
   }

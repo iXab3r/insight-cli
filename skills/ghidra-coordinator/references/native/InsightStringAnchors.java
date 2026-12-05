@@ -42,7 +42,6 @@ public final class InsightStringAnchors {
       raw.sort(Comparator.comparing(InsightAnchorScan.Span::start));List<InsightAnchorScan.Span> spans=new ArrayList<>();
       for(var s:raw){if(!spans.isEmpty()&&s.start().equals(spans.getLast().end().add(BigInteger.ONE))){var previous=spans.removeLast();spans.add(new InsightAnchorScan.Span(previous.start(),s.end()));}else spans.add(s);}
       Map<String,Object> value=new LinkedHashMap<>(new InsightAnchorScan(config,spans,(at,out)->memory.getBytes(space.getAddress(at.longValue()),out),System::nanoTime).run());
-      if(program.getModificationNumber()!=modification)throw new IllegalStateException("Program changed during string-anchor scan");
       value.put("modification",Long.toString(modification));return Response.text(JSON.toJson(value));
     });
   }

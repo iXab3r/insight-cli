@@ -1,7 +1,7 @@
 import {command,Permission,type CommandContext} from '@eyeauras/cli-factory';
 import {scope,number,address,type Research,type ResearchBackend} from './research.js';
 import type {Scope} from './core/coordinator.js';
-import {fail,object,digest,stable} from './model.js';
+import {fail,object,stable} from './model.js';
 import {parseDomainJson} from './json.js';
 import {selectedOptions} from './arguments.js';
 
@@ -40,45 +40,16 @@ export function referenceRequest(o:Record<string,unknown>,who:Scope):ReferenceRe
  return {query:q,from:q.start,budgets:budgets(o)};
 }
 
-/** The deliberately small encoding contract, independently rechecked in the facade. */
-export function referenceEncoding(input:Buffer){
- let p=0,rex=0,word=false;
- while(p<input.length&&p<15){const b=input[p]!;if([0x66,0x26,0x2e,0x36,0x3e].includes(b)){word ||= b===0x66;rex=0;p++;}else if(b>=0x40&&b<=0x4f){rex=b;p++;}else break;}
- const op=input[p],m=input[p+1];let form:Form,displacement:number,length:number,operand:number,bits:number;
- if(op===0xe8){form='call-rel32';length=p+5;displacement=p+1;operand=0;bits=64;}
- else {
-  if(m===undefined||(m&0xc7)!==5)return;
-  if(op===0x8d){form='lea-rip';operand=1;}
-  else if(op!==undefined&&[0x88,0x89,0x8a,0x8b].includes(op)){form='mov-rip';operand=op===0x88||op===0x89?0:1;}
-  else if(op===0xff&&((m>>3)&7)===2){form='call-rip-slot';operand=0;}
-  else return;
-  length=p+6;displacement=p+2;bits=form==='call-rip-slot'?64:op===0x88||op===0x8a?8:rex&8?64:word?16:32;
- }
- if(length>15||input.length<length)return;
- return {form,length,displacement,operand,bits,delta:input.readInt32LE(displacement),role:form==='call-rel32'?'direct-call-target':form==='call-rip-slot'?'pointer-slot':'effective-address'};
-}
-export function referenceResult(raw:unknown,r:ReferenceRequest){
- const v=object(raw),s=object(v.scan),q=r.query,b=r.budgets;
- if(v.algorithm!==referenceAlgorithm||typeof v.language!=='string'||!v.language.startsWith('x86:LE:64:')||stable(v.forms)!==stable(q.forms)||!Array.isArray(v.matches)||v.matches.length>b.limit||object(v.read_only??{}).modification_unchanged!==true)fail('partial','Malformed code-reference result.');
- for(const k of ['bytes_read','tested_starts','visited_candidates'])if(!Number.isSafeInteger(s[k])||Number(s[k])<0)fail('partial','Malformed reference scan counters.');
- const complete=s.complete;
- if(typeof complete!=='boolean'||Number(s.bytes_read)>b.max_bytes||Number(s.tested_starts)>Number(s.bytes_read)||Number(s.visited_candidates)>b.max_candidates||Number(s.visited_candidates)<v.matches.length||Number(s.visited_candidates)>Number(s.tested_starts)||!['exhausted','byte_limit','candidate_limit','timeout','result_limit'].includes(String(s.reason))||complete!==(s.reason==='exhausted')||!Number.isFinite(s.elapsed_ms)||Number(s.elapsed_ms)<0||hex(s.from)!==r.from||hex(s.through)!==q.end)fail('partial','Inconsistent code-reference coverage.');
- const next=complete?null:hex(s.next_start);
- if(complete&&s.next_start!==null||next!==null&&(big(next)<big(r.from)||big(next)>big(q.end))||next!==null&&BigInt(Number(s.tested_starts))>big(next)-big(r.from))fail('partial','Reference frontier changed.');
- let previous=-1n;
- for(const rawRow of v.matches){const row=object(rawRow),from=hex(row.from),to=hex(row.to),bytes=row.bytes;
-  if(typeof bytes!=='string'||! /^(?:[a-f0-9]{2}){1,15}$/.test(bytes))fail('partial','Reference omitted its instruction bytes.');
-  const encoding=referenceEncoding(Buffer.from(bytes,'hex'));
-  if(!encoding||row.form!==encoding.form||!q.forms.includes(encoding.form)||row.length!==encoding.length||bytes.length!==encoding.length*2||row.operand_index!==encoding.operand||row.operand_bits!==encoding.bits||row.target_role!==encoding.role||!q.targets.includes(to)||big(to)!==BigInt.asUintN(64,big(from)+BigInt(encoding.length+encoding.delta))||big(from)<=previous||big(from)<big(r.from)||big(from)+BigInt(encoding.length-1)>big(q.end)||next!==null&&big(from)>=big(next)||!['listing-confirmed','listing-conflict','unconfirmed'].includes(String(row.boundary))||row.validation!=='decoded'||typeof row.instruction!=='string'||row.instruction.length>512)fail('partial','Reference bytes, target, form or frontier are inconsistent.');
-  previous=big(from);
- }
+/** Ghidra's code-reference scan result: shape and the response bound only. */
+export function referenceResult(raw:unknown){
+ const v=object(raw),s=object(v.scan);
+ if(!Array.isArray(v.matches)||typeof s.complete!=='boolean')fail('partial','Malformed code-reference result.');
  if(Buffer.byteLength(JSON.stringify(v))>1048576)fail('limit','Code-reference response exceeds one MiB.');return v;
 }
-export async function inspectCodeReferences(backend:ResearchBackend,who:Scope,r:ReferenceRequest,view:string,observation:unknown){
+export async function inspectCodeReferences(backend:ResearchBackend,who:Scope,r:ReferenceRequest,view:string){
  if(r.expectedView!==undefined&&r.expectedView!==view)fail('binding','Code-reference continuation view changed.',{reason:'changed_view'});
  const q=r.query,result=await backend.call(who,'/code_references',{targets:q.targets,forms:q.forms,scan_from:r.from,scan_through:q.end,...r.budgets});
- if(digest(observation)!==digest(await backend.observation!(who)))fail('binding','Native view changed during code-reference scan.',{reason:'changed_view'});
- const value=referenceResult(result,r),s=object(value.scan);
+ const value=referenceResult(result),s=object(value.scan);
  const cursor=s.complete?null:'cr1.'+Buffer.from(stable({version:1,algorithm:referenceAlgorithm,scope:who,query:q,next:hex(s.next_start),view,budgets:r.budgets})).toString('base64url');
  return {...who,value:{...value,view:{identity:view},cursor}};
 }

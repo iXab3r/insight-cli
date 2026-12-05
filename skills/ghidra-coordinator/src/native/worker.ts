@@ -1,6 +1,7 @@
 // Workers on a working copy (#161): the GhidraMCP bridge on loopback without a token.
 import {spawn,type ChildProcess} from 'node:child_process';
-import {mkdir,mkdtemp,rm} from 'node:fs/promises';
+import {copyFile,mkdir,mkdtemp,rm} from 'node:fs/promises';
+import {fileURLToPath} from 'node:url';
 import {createServer} from 'node:net';
 import {join} from 'node:path';
 import type {NativeConflict,NativeWorker,RepositoryRef,WorkingCopy} from './contract.js';
@@ -12,6 +13,14 @@ export const freePort=()=>new Promise<number>((resolve,reject)=>{
   const server=createServer();server.once('error',reject);
   server.listen(0,'127.0.0.1',()=>{const address=server.address();server.close(()=>typeof address==='object'&&address?resolve(address.port):reject(new Error('no port')));});
 });
+
+/**
+ * The fixed script through which a worker runs this package's helpers (references/native/InsightHelperCall.java).
+ * It is placed in the worker's private ~/ghidra_scripts at start, so Ghidra compiles it once per worker; the helpers
+ * themselves are already compiled on the worker classpath.
+ */
+export const helperEntry='InsightHelperCall.java';
+const helperEntrySource=fileURLToPath(new URL('../../../references/native/'+helperEntry,import.meta.url));
 
 interface Descriptor {path:string;method:string;params:{name:string;source:string}[]}
 /** Splits parameters into query and body as the bridge schema says; without a descriptor GET uses the query and POST the body. */
@@ -113,6 +122,8 @@ export async function startWorker(r:NativeRuntime,repository:RepositoryRef,copy:
   let child:ChildProcess|undefined;const stdout=new Tail(),stderr=new Tail();
   try{
     const request={...repositoryRequest(repository),root:copy.root,programPath:copy.programPath,mode,bridgePort:String(port)};
+    // The JVM's user.home is `temp` (jvmArguments), so this is the ~/ghidra_scripts the bridge resolves helperEntry in.
+    await mkdir(join(temp,'ghidra_scripts'));await copyFile(helperEntrySource,join(temp,'ghidra_scripts',helperEntry));
     const agents=mode==='gui'?await debuggerEnvironment(r,temp,host):{};
     const args=await javaClasspathArguments(temp,'ghidra',r.java,jvmArguments(r,temp,'InsightWcWorker',{gui:mode==='gui',args:[JSON.stringify(request)]}));
     const proc=child=spawn(r.java,args,{cwd:temp,windowsHide:mode!=='gui',stdio:['pipe','pipe','pipe'],

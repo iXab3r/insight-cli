@@ -17,6 +17,7 @@ const lists=['launch_offers','modules','list_breakpoints','stack_trace','traces'
 const liveWrites=new Set(['write_memory','write_register']);
 const traceOperations=new Set(['write_memory','write_register','timeline','objects','object_values','schedule']);
 const changing=new Set(['launch','resume','interrupt','step','set_breakpoint','remove_breakpoint',...liveWrites]);
+const executions=new Set(['resume','interrupt','step']);
 function traceInteger(value:unknown){const encoded=text(String(value),32);if(!/^-?\d+$/.test(encoded))fail('invalid','Trace positions require exact signed decimal integers.');const n=BigInt(encoded);
   if(n<-(1n<<63n)||n>=(1n<<63n))fail('invalid','Trace position exceeds signed 64-bit range.');return n.toString();}
 export function debuggerWriteInputs(operation:string,p:Record<string,unknown>){
@@ -27,14 +28,20 @@ export function debuggerWriteInputs(operation:string,p:Record<string,unknown>){
   if(operation==='write_register')for(const key of ['expect_value','value'])if(! /^(?:0x)?[a-f0-9]{1,128}$/i.test(String(p[key])))fail('invalid','Register values must be exact unsigned hex integers.');
 }
 
+/** GUI workers whose Debugger tool InsightStartDebugger has started. */
+const debuggerStarted=new WeakSet<NativeWorker>();
+
 export class Debugger {
   constructor(private readonly core:Coordinator,private readonly profile:Record<string,unknown>={}){}
-  /** Switches the context to GUI and makes sure Ghidra's Debugger tool runs with the program open. */
+  /** Switches the context to GUI and starts Ghidra's Debugger tool with the program open, once per GUI worker. */
   private async prepared<T>(s:Scope,action:(worker:NativeWorker)=>Promise<T>):Promise<T>{
     await this.core.setMode(s,'gui');
     return this.core.withWorker(s,async worker=>{
-      const ready=await helperScript(worker,'InsightStartDebugger');
-      if(ready.success!==true||!String(ready.console_output??'').includes('INSIGHT_DEBUGGER_READY'))fail('partial','Ghidra\'s Debugger tool did not start'+(typeof ready.error==='string'?': '+ready.error.slice(0,500):'.'),{...s});
+      if(!debuggerStarted.has(worker)){
+        const ready=await helperScript(worker,'InsightStartDebugger');
+        if(ready.success!==true||!String(ready.console_output??'').includes('INSIGHT_DEBUGGER_READY'))fail('partial','Ghidra\'s Debugger tool did not start'+(typeof ready.error==='string'?': '+ready.error.slice(0,500):'.'),{...s});
+        debuggerStarted.add(worker);
+      }
       return action(worker);
     });
   }
@@ -83,8 +90,9 @@ export class Debugger {
   }
   async change(s:Scope,operation:string,p:Record<string,unknown>){
     return this.prepared(s,async worker=>{
-      const before=object(debuggerResult('status',{},await this.bridge(s,worker,'status')));
-      if(operation!=='launch'&&before.target_connected!==true)fail('disconnected','The selected trace has no live target; launch one first.',{...s});
+      // Launch refuses a connected target; resume, interrupt and step wait for the execution state to move from this one.
+      const before=operation==='launch'||executions.has(operation)?object(debuggerResult('status',{},await this.bridge(s,worker,'status'))):{};
+      if(executions.has(operation)&&before.target_connected!==true)fail('disconnected','The selected trace has no live target; launch one first.',{...s});
       let raw:unknown;
       if(operation==='launch'){
         if(before.target_connected===true)fail('busy','This context already has a connected debugger target; stop it in Ghidra or use another session.',{...s});
@@ -98,18 +106,10 @@ export class Debugger {
       if(liveWrites.has(operation)&&object(raw).status==='rejected'&&object(raw).target_effect_started===false)
         fail('rejected','The live precondition did not hold; nothing was written to the target.',{...s,value:raw});
       const value=debuggerResult(operation,p,raw);
-      if(['resume','interrupt','step'].includes(operation)){
+      if(executions.has(operation)){
         let settled=false;
         for(let attempt=0;attempt<40&&!settled;attempt++){settled=debuggerExecutionSettled(operation,before,object(debuggerResult('status',{},await this.bridge(s,worker,'status'))));if(!settled)await delay(100);}
         if(!settled)fail('partial','The debugger execution state did not settle after '+operation+'.',{...s});
-      }
-      if(operation==='set_breakpoint'||operation==='remove_breakpoint'){
-        let observed=false;
-        for(let attempt=0;attempt<50&&!observed;attempt++){
-          const rows=debuggerResult('list_breakpoints',{},await this.bridge(s,worker,'list_breakpoints')) as Record<string,unknown>[];
-          observed=rows.some(row=>address(row.address)===address(p.address)&&Number(row.trace_location_count)>0)===(operation==='set_breakpoint');if(!observed)await delay(100);
-        }
-        if(!observed)fail('partial','The breakpoint inventory does not show the '+(operation==='set_breakpoint'?'new':'removed')+' breakpoint.',{...s});
       }
       return {...s,state:'applied',value};
     });

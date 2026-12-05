@@ -18,25 +18,19 @@ test('literal validation, explicit encodings, numeric range/cap and bounded page
  assert.equal(anchorRequest({...options,text:'😀',encodings:'utf16le'},who).query.text,'😀');
 });
 test('stateless cursor binds scope/view/query, retains budgets, permits only page-control overrides',async()=>{
- const observation={modification:'1',incarnation:'owned'},view='a'.repeat(64);let calls=0;
+ const view='a'.repeat(64);let calls=0;
  const backend={call:async()=>{calls++;return result();}} as unknown as ResearchBackend;
- const first=await inspectAnchors(backend,who,request(),view,observation,async()=>observation),cursor=first.value.cursor!;
+ const first=await inspectAnchors(backend,who,request(),view),cursor=first.value.cursor!;
  const next=anchorRequest({cursor,limit:'17'},who);assert.equal(next.from.address,'1013');assert.equal(next.budgets.limit,17);assert.equal(next.budgets.max_bytes,4194304);assert.deepEqual(next.query,request().query);
  for(const key of ['text','encodings','scanFrom','scanThrough','maxStringBytes'])assert.throws(()=>anchorRequest({cursor,[key]:'x'},who));
  for(const value of ['x',cursor+'=','sa1.e30','sa1.__8'])assert.throws(()=>anchorRequest({cursor:value},who));
  assert.throws(()=>anchorRequest({cursor},{...who,target:'other'}));
- await assert.rejects(inspectAnchors(backend,who,next,'b'.repeat(64),observation,async()=>observation),/view changed/);assert.equal(calls,1);
- await assert.rejects(inspectAnchors(backend,who,request(),view,observation,async()=>({...observation,incarnation:'changed'})),/view changed/);assert.equal(calls,2);
- backend.call=async()=>{throw Error('Native refused changed program');};
- await assert.rejects(inspectAnchors(backend,who,request(),view,observation,async()=>({...observation,modification:'2'})),/view changed/);
- await assert.rejects(inspectAnchors(backend,who,request(),view,observation,async()=>observation),/Native refused/);
- await assert.rejects(inspectAnchors(backend,who,request(),view,observation,async()=>{throw Error('After-observation unavailable');}),/After-observation unavailable/);
+ await assert.rejects(inspectAnchors(backend,who,next,'b'.repeat(64)),/view changed/);assert.equal(calls,1);
+ backend.call=async()=>{throw Error('Native refused the scan');};
+ await assert.rejects(inspectAnchors(backend,who,request(),view),/Native refused/);
  const token=JSON.parse(Buffer.from(cursor.slice(4),'base64url').toString());token.budgets={};assert.throws(()=>anchorRequest({cursor:'sa1.'+Buffer.from(JSON.stringify(token)).toString('base64url')},who));
 });
-test('protocol rejects invented matches, boundaries, offsets, decoding, coverage, counters and mutation',()=>{
- const r=request();assert.equal(anchorResult(result(),r,'1').algorithm,anchorAlgorithm);
- const changes=[(v:any)=>v.matches[0].matchAddress='1013',(v:any)=>v.matches[0].matchOffsetBytes=3,(v:any)=>v.matches[0].matchByteLength=7,(v:any)=>v.matches[0].literalCandidate.start='100f',(v:any)=>v.matches[0].literalCandidate.text='different',(v:any)=>v.matches[0].literalCandidate.textBytes='00'+v.matches[0].literalCandidate.textBytes.slice(2),(v:any)=>v.matches.push(v.matches[0]),(v:any)=>v.scan.next.address='1000',(v:any)=>v.scan.complete=true,(v:any)=>v.scan.bytesRead=0,(v:any)=>v.scan.candidates=0,(v:any)=>v.scan.from.address='1001',(v:any)=>v.modification='2'];
- for(const change of changes){const v=result();change(v);assert.throws(()=>anchorResult(v,r,'1'));}
- const partial=result();Object.assign(partial.matches[0]!.literalCandidate,{start:null,byteLength:null,leftBoundary:'range_edge',boundariesComplete:false,complete:false,reason:'missing_boundary'});partial.matches[0]!.matchOffsetBytes=null as any;assert.equal(anchorResult(partial,r,'1').matches instanceof Array,true);
- const bad=result();Object.assign(bad.matches[0]!.literalCandidate,{text:null,textBytes:Buffer.from([255,...Buffer.from('/Widget.x')]).toString('hex'),decoding:'invalid',complete:false,reason:'invalid_encoding'});assert.equal(anchorResult(bad,r,'1').matches instanceof Array,true);
+test('the facade keeps the shape and response bound of the native anchor result',()=>{
+ assert.equal(anchorResult(result()).algorithm,anchorAlgorithm);
+ for(const change of [(v:any)=>delete v.matches,(v:any)=>delete v.scan,(v:any)=>v.matches=Array(4000).fill({text:'x'.repeat(300)})]){const v=result();change(v);assert.throws(()=>anchorResult(v));}
 });

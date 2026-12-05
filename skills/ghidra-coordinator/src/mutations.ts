@@ -26,8 +26,6 @@ export function mutationCommands(research:(context:CommandContext)=>Research):Co
       }
       const selected=scope(o);
       mutationInputs(m.path,values);
-      if(['/set_program_option','/remove_program_option'].includes(m.path)&&values.group==='Program Information'&&values.name==='Executable SHA256')
-        fail('binding','The immutable consumed input identity cannot be rewritten as a program option.');
       return research(c).mutate(selected,m.path,values);
     },{permission:m.access==='DESTRUCTIVE'||['/recreate_struct','/resize_struct','/clone_data_type','/set_global'].includes(m.path)?'Destructive':Permission.Update,
       options:[...selectedOptions,...options]}));

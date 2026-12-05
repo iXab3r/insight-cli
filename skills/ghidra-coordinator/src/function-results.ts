@@ -10,7 +10,6 @@ export function functionFailure(selector:string,reason:string,diagnostic?:unknow
 export function functionResult(value:unknown,selector:string,options:{requireEntryPoint?:boolean}={}){
   if(!record(value)||!record(value.functions))functionFailure(selector,'invalid_native_shape');
   const functions=value.functions;
-  if(Object.keys(functions).length!==1||!Object.hasOwn(functions,selector))functionFailure(selector,'selector_mismatch');
   const found=functions[selector];
   if(!record(found))functionFailure(selector,'invalid_native_shape');
   if(found.error!==undefined)functionFailure(selector,typeof found.error==='string'&&/^Function not found\b/i.test(found.error)?'function_not_found':'native_function_failure',found.error);
