@@ -23,7 +23,7 @@ export interface NativeInputs {
   extensionRoots?:string[];serverClasspath?:string;
 }
 /** Identity of the bundled GhidraMCP bridge, used to name managed installations. Never checked against the file. */
-export const pinnedMcpJar = 'f4a9272e911466ed774c8cf73bc1adf1daef6009d895fda57aa0b28522fcdf32';
+export const pinnedMcpJar = 'ece051612a0081b2f9f936ed1c8cda38725047900beef58c68cdffe5c5f80ff1';
 export const packagedMcpJar=fileURLToPath(new URL('../../runtime/GhidraMCP-7.0.0.jar',import.meta.url));
 /** Ghidra has its own cache/settings overrides in addition to Java's home/tmp properties. */
 export const nativeJvmDirectories=(root:string)=>['-Duser.home='+root,'-Djava.io.tmpdir='+root,
