@@ -29,7 +29,7 @@ skills/ghidra-coordinator/references/native/InsightStringAnchors.java text eol=l
 skills/ghidra-coordinator/references/native/InsightAnchorScan.java text eol=lf
 skills/ghidra-coordinator/references/native/InsightFunctionBoundaries.java text eol=lf
 skills/ghidra-coordinator/references/native/InsightPeRanges.java text eol=lf
-scripts/native/InstallResearchView.java text eol=lf
-scripts/build-research-view-bridge.mjs text eol=lf
+build/Native/InstallResearchView.java text eol=lf
+build/Tasks/BuildResearchViewBridgeTask.cs text eol=lf
 skills/ghidra-coordinator/runtime/GhidraMCP-7.0.0.jar -text
 build/*.sh text eol=lf
