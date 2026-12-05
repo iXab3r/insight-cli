@@ -27,6 +27,14 @@ function valid(c:Context,value:unknown):value is Marker{
   return v.schema===1&&v.application===c.appArguments.AppName&&uuid(v.id)&&
     typeof v.base==='string'&&isAbsolute(v.base)&&v.base===resolve(v.base)&&!/[\0\r\n]/.test(v.base);
 }
+/**
+ * Directory of the installation-wide `.cache` (binaries downloaded from the hub): next to the profiles on the storage
+ * default base when one is set (an external disk stays the only data disk), else the installation's roaming directory.
+ */
+export function cacheBase(c:Context):string{
+  const configured=storageDefault(c);
+  return configured?join(configured.base,c.appArguments.AppName):c.appArguments.RoamingAppDataDirectory;
+}
 /** Storage control metadata, independent of Factory's profile/settings document. */
 export function storageDefault(c:Context):StorageDefault|undefined{
   let value:unknown;

@@ -14,9 +14,9 @@ export type ToolMode='headless'|'gui';
 export interface CoordinatorOptions {
   hub:()=>Promise<HubClient>;
   native:()=>Promise<{native:NativeGhidra;runtimeFingerprint:string}>;
-  /** Profile analysis directory and installation roaming directory (layout.ts localPaths). */
+  /** Profile analysis directory and the directory of the installation-wide cache (layout.ts localPaths). */
   analysis:string;
-  roaming:string;
+  cacheBase:string;
   /** Hub project name: profile setting `project`, default the profile name. */
   project:string;
   /** Idle minutes after the last call before a context worker stops (default 15). */
@@ -54,7 +54,7 @@ export class Coordinator {
   private hubClient?:Promise<HubClient>;
   /** The hub project, looked up once; dropped with the client, or when the hub no longer knows it here. */
   private hubProject?:HubProject;
-  constructor(private readonly o:CoordinatorOptions){this.paths=localPaths(o.analysis,o.roaming);}
+  constructor(private readonly o:CoordinatorOptions){this.paths=localPaths(o.analysis,o.cacheBase);}
 
   private key(s:Scope){return s.session+'/'+s.target;}
   private copy(s:Scope):WorkingCopy{return {root:this.paths.context(s.session,s.target),programPath:programPath(s.target)};}

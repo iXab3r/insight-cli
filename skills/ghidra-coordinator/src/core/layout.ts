@@ -44,13 +44,16 @@ export const hubPaths=(dataRoot:string)=>({
   blob:(sha256:string)=>join(dataRoot,'blobs',sha256.slice(0,2),sha256),
 });
 
-/** Machine-local layout. `analysis` is the profile's analysis directory (analysis-storage.ts analysisDirectory). */
-export const localPaths=(analysis:string,roaming:string)=>({
+/**
+ * Machine-local layout. `analysis` is the profile's analysis directory (analysis-storage.ts analysisDirectory); `cacheBase`
+ * holds the installation-wide `.cache` (cacheBase in analysis-default.ts: the storage default base, else roaming).
+ */
+export const localPaths=(analysis:string,cacheBase:string)=>({
   /** One working copy (Ghidra project) per session and target. */
   context:(session:string,target:string)=>join(analysis,'contexts',session,target),
   contexts:join(analysis,'contexts'),
   /** Installation-wide cache of binaries downloaded from the hub, by sha256. */
-  blobCache:(sha256:string)=>join(roaming,'.cache','blobs',sha256.slice(0,2),sha256),
+  blobCache:(sha256:string)=>join(cacheBase,'.cache','blobs',sha256.slice(0,2),sha256),
 });
 
 /** Path of a target's program inside its repository (kept from the previous layout). */
