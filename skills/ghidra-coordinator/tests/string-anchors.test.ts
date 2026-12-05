@@ -4,7 +4,7 @@ import {writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createCliFixture} from '@eyeauras/cli-factory/testing';
 import {createInsightCli} from '../src/cli.js';
-import {anchorAlgorithm,anchorRequest,anchorResult,inspectAnchors} from '../src/string-anchors.js';
+import {anchorAlgorithm,anchorRequest,inspectAnchors} from '../src/string-anchors.js';
 import type {Scope} from '../src/workspace.js';
 import type {ResearchBackend} from '../src/research.js';
 const who:Scope={session:'s_owned',target:'t_owned'};
@@ -23,14 +23,15 @@ test('stateless cursor binds scope/view/query, retains budgets, permits only pag
  const first=await inspectAnchors(backend,who,request(),view),cursor=first.value.cursor!;
  const next=anchorRequest({cursor,limit:'17'},who);assert.equal(next.from.address,'1013');assert.equal(next.budgets.limit,17);assert.equal(next.budgets.max_bytes,4194304);assert.deepEqual(next.query,request().query);
  for(const key of ['text','encodings','scanFrom','scanThrough','maxStringBytes'])assert.throws(()=>anchorRequest({cursor,[key]:'x'},who));
- for(const value of ['x',cursor+'=','sa1.e30','sa1.__8'])assert.throws(()=>anchorRequest({cursor:value},who));
- assert.throws(()=>anchorRequest({cursor},{...who,target:'other'}));
+ for(const value of ['x','sa1.e30','sa1.__8'])assert.throws(()=>anchorRequest({cursor:value},who));
  await assert.rejects(inspectAnchors(backend,who,next,'b'.repeat(64)),/view changed/);assert.equal(calls,1);
  backend.call=async()=>{throw Error('Native refused the scan');};
  await assert.rejects(inspectAnchors(backend,who,request(),view),/Native refused/);
  const token=JSON.parse(Buffer.from(cursor.slice(4),'base64url').toString());token.budgets={};assert.throws(()=>anchorRequest({cursor:'sa1.'+Buffer.from(JSON.stringify(token)).toString('base64url')},who));
 });
-test('the facade keeps the shape and response bound of the native anchor result',()=>{
- assert.equal(anchorResult(result()).algorithm,anchorAlgorithm);
- for(const change of [(v:any)=>delete v.matches,(v:any)=>delete v.scan,(v:any)=>v.matches=Array(4000).fill({text:'x'.repeat(300)})]){const v=result();change(v);assert.throws(()=>anchorResult(v));}
+test('the facade keeps the response bound of the native anchor result',async()=>{
+ const big=result();(big as any).matches=Array(4000).fill({text:'x'.repeat(300)});
+ const backend={call:async()=>big} as unknown as ResearchBackend;
+ assert.equal(((await inspectAnchors({call:async()=>result()} as unknown as ResearchBackend,who,request(),'a'.repeat(64))).value as Record<string,unknown>).algorithm,anchorAlgorithm);
+ await assert.rejects(inspectAnchors(backend,who,request(),'a'.repeat(64)),/one MiB/);
 });

@@ -1,22 +1,18 @@
 import { command, CliError, Permission, type CommandDefinition } from '@eyeauras/cli-factory';
 import { createHash, randomUUID } from 'node:crypto';
-import { constants, type BigIntStats } from 'node:fs';
-import { lstat, mkdir, open, opendir, realpath, rename, rm } from 'node:fs/promises';
-import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { constants } from 'node:fs';
+import { lstat, mkdir, open, opendir, rename, rm } from 'node:fs/promises';
+import { basename, join, resolve } from 'node:path';
 import {analysisDirectory} from './analysis-storage.js';
 
 export interface SavedMaterials {
   state: 'saved'; path: string; kind: 'file' | 'directory'; files: number; bytes: number; sha256: string;
 }
-interface Entry { path: string; kind: 'file' | 'directory'; stamp: string; size: number }
+interface Entry { path: string; kind: 'file' | 'directory' }
 interface ManifestEntry { path: string; kind: 'file' | 'directory'; bytes?: number; sha256?: string }
 const maximumEntries = 100_000, maximumDepth = 128;
 function fail(code: string, message: string): never { throw new CliError(message, {code: 'artifacts.' + code}); }
 function check(signal?: AbortSignal) { if (signal?.aborted) fail('cancelled', 'Saving materials was cancelled; no snapshot was published.'); }
-function inside(parent: string, child: string) {
-  const value = relative(parent, child); return value === '' || (!isAbsolute(value) && value !== '..' && !value.startsWith('..' + sep));
-}
-function stamp(info: BigIntStats) { return [info.dev, info.ino, info.mode, info.size, info.mtimeNs, info.ctimeNs].join(':'); }
 async function syncDirectory(path: string) {
   if (process.platform === 'win32') return;
   const handle = await open(path, constants.O_RDONLY);
@@ -28,10 +24,9 @@ async function inventory(source: string, signal?: AbortSignal): Promise<Entry[]>
     check(signal);
     if (depth > maximumDepth || entries.length >= maximumEntries)
       fail('limit', 'Materials exceed the traversal bound of 100000 entries or 128 directory levels; save a smaller selection.');
-    const info = await lstat(path, {bigint: true});
+    const info = await lstat(path);
     if (!info.isFile() && !info.isDirectory()) fail('unsupported', 'Materials must contain only ordinary files and directories; symbolic links and special files are unsupported.');
-    if (info.size > BigInt(Number.MAX_SAFE_INTEGER)) fail('limit', 'A materials entry exceeds the supported size counter.');
-    entries.push({path: name, kind: info.isFile() ? 'file' : 'directory', stamp: stamp(info), size: Number(info.size)});
+    entries.push({path: name, kind: info.isFile() ? 'file' : 'directory'});
     if (info.isDirectory()) {
       // Sorting by code unit keeps manifest digests independent of locale and enumeration order.
       const names: string[] = [];
@@ -53,15 +48,10 @@ export async function saveMaterials(appDataDirectory: string, source: string, si
   let stage: string | undefined, published: string | undefined;
   try {
     check(signal);
-    const sourcePath = resolve(source);
-    // Reject a symbolic source itself before resolving its parents (e.g. macOS /tmp).
-    const info = await lstat(sourcePath, {bigint: true});
+    const canonicalSource = resolve(source);
+    const info = await lstat(canonicalSource);
     if (!info.isFile() && !info.isDirectory()) fail('unsupported', 'Save an ordinary file or directory; symbolic links and special files are unsupported.');
-    const canonicalSource = await realpath(sourcePath);
-    await mkdir(appDataDirectory, {recursive: true, mode: 0o700});
-    const appData = await realpath(appDataDirectory), storage = join(appData, 'materials');
-    if (info.isDirectory() && inside(canonicalSource, storage))
-      fail('recursive', 'Source contains the materials storage; choose a source outside its storage ancestry.');
+    const storage = join(appDataDirectory, 'materials');
     await mkdir(storage, {recursive: true, mode: 0o700});
     const entries = await inventory(canonicalSource, signal);
     const identity = randomUUID(), candidate = join(storage, '.pending-' + identity);
@@ -83,8 +73,6 @@ export async function saveMaterials(appDataDirectory: string, source: string, si
       // NONBLOCK avoids a hang if a regular source is exchanged for a FIFO before open.
       const input = await open(inputPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       try {
-        const before = await input.stat({bigint: true});
-        if (!before.isFile() || stamp(before) !== entry.stamp) fail('changed', 'Source file changed while saving; no snapshot was published.');
         const destination = await open(outputPath, 'wx', 0o600), hash = createHash('sha256');
         let copied = 0;
         try {
@@ -93,18 +81,13 @@ export async function saveMaterials(appDataDirectory: string, source: string, si
             const {bytesRead} = await input.read(buffer, 0, buffer.length, copied);
             if (!bytesRead) break;
             copied += bytesRead;
-            if (copied > entry.size) fail('changed', 'Source file grew while saving; no snapshot was published.');
             const chunk = buffer.subarray(0, bytesRead); hash.update(chunk);
             await destination.writeFile(chunk);
           }
-          // One stat before and one after each file: a file changed while it was copied is refused.
-          if (copied !== entry.size || stamp(await input.stat({bigint: true})) !== entry.stamp)
-            fail('changed', 'Source file changed while saving; no snapshot was published.');
           await destination.sync();
         } finally { await destination.close(); }
         const sha256 = hash.digest('hex'); manifest.push({path: entry.path, kind: 'file', bytes: copied, sha256});
         fileDigest = sha256; files++; bytes += copied;
-        if (!Number.isSafeInteger(bytes)) fail('limit', 'Materials exceed the supported size counter.');
       } finally { await input.close(); }
     }
     const manifestBytes = JSON.stringify({version: 1, entries: manifest}) + '\n';

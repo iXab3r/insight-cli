@@ -44,7 +44,7 @@ export class Debugger {
     });
   }
   private trace(s:Scope,worker:NativeWorker,p:Record<string,unknown>){
-    return helperScript(worker,'InsightTraceState',Buffer.from(JSON.stringify({...p,target:s.target,context:s.session+'/'+s.target,owned_root:this.core.copyRoot(s)})).toString('base64'))
+    return helperScript(worker,'InsightTraceState',Buffer.from(JSON.stringify({...p,owned_root:this.core.copyRoot(s)})).toString('base64'))
       .then(result=>markedLine(result,'INSIGHT_TRACE_STATE '));
   }
   private async bridge(s:Scope,worker:NativeWorker,operation:string,p:Record<string,unknown>={}):Promise<unknown>{
@@ -79,7 +79,6 @@ export class Debugger {
       if(operation!=='traces')value=debuggerResult(operation,p,value);
       if(operation==='status'&&object(value).target_connected!==true)await this.clearRuns(s);
       if(lists.includes(operation)){
-        if(!Array.isArray(value))fail('partial','Debugger inventory is absent.');
         const rows=value as unknown[],from=Number(offset??0),size=Number(limit??50);
         value={items:rows.slice(from,from+size),total:rows.length,offset:from,limit:size,truncated:from+size<rows.length};
       }
@@ -94,8 +93,6 @@ export class Debugger {
         raw=await this.bridge(s,worker,'launch',{...parameters,executable_path:executable,cwd:p.cwd??root,
           ...(typeof this.profile.debuggerPython==='string'?{python_executable:this.profile.debuggerPython}:{}),
           ...(typeof this.profile.windbgDir==='string'?{windbg_dir:this.profile.windbgDir}:{})});
-        const launched=object(raw);
-        if(launched.status==='launched'&&typeof launched.trace_name==='string')await this.trace(s,worker,{operation:'bind_new',name:launched.trace_name});
       }else raw=await this.bridge(s,worker,operation,p);
       if(liveWrites.has(operation)&&object(raw).status==='rejected'&&object(raw).target_effect_started===false)
         fail('rejected','The live precondition did not hold; nothing was written to the target.',{...s,value:raw});

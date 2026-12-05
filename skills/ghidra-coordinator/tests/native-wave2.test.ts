@@ -44,8 +44,8 @@ test('loader inputs, export, helpers and changes compare work on a native workin
 
   // Program export: a GZF of the working copy, including the unpublished rename.
   const gzf=join(directory,'out','program.gzf');
-  const exported=await files.exportProgram(s,gzf);
-  assert.equal(exported.size,(await stat(gzf)).size);assert.ok(exported.size>1000);
+  await files.exportProgram(s,gzf);
+  assert.ok((await stat(gzf)).size>1000);
   assert.equal((await readFile(gzf)).subarray(0,2).length,2);
   const exporters=await files.exporters(s) as unknown as {value:{items:{name:string}[]}};
   assert.ok(exporters.value.items.some(e=>/Ascii|C\/C\+\+|Binary/i.test(e.name)),JSON.stringify(exporters.value.items.map(e=>e.name)));

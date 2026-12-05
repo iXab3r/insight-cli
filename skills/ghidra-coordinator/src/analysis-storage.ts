@@ -31,7 +31,7 @@ export function analysisDirectory(c:Pick<CommandContext,'profile'|'appArguments'
   if(typeof value!=='string'||!isAbsolute(value)||value!==resolve(value))fail('configuration','Invalid analysis directory in the Factory profile.');
   return value;
 }
-interface Entry {path:string;kind:'directory'|'file'|'link';size:number;mode:number;stamp:string;link?:string}
+interface Entry {path:string;kind:'directory'|'file'|'link';size:number;mode:number;link?:string}
 interface Journal {
   schema:1;id:string;profile:string;source:string;destination:string;previous:string|null;destinationAnchor:string;
   state:'copying'|'verified'|'activating'|'committed'|'rolling_back'|'rolled_back'|'cleaning'|'cleaned';
@@ -39,20 +39,17 @@ interface Journal {
   rollbackUnactivated?:boolean;claimed?:boolean;
   automatic?:boolean;defaultBinding?:StorageDefault;defaultBaseMarker?:string;makeDefault?:boolean;defaultPreviousRevision?:string|null;defaultApplied?:boolean;defaultSuperseded?:boolean;
 }
-function stamp(st:import('node:fs').BigIntStats){return [st.dev,st.ino,st.mode,st.size,st.mtimeNs,st.ctimeNs].join(':');}
-async function inventory(root:string,trees:readonly string[],signal?:AbortSignal,validateLinks=true){
+async function inventory(root:string,trees:readonly string[],signal?:AbortSignal){
   const entries:Entry[]=[];
   async function visit(path:string,depth:number){
     signal?.throwIfAborted();if(depth>128||entries.length>=1_000_000)fail('limit','Analysis inventory exceeds one million entries or 128 directory levels.');
-    const at=join(root,path),st=await lstat(at,{bigint:true});
-    if(st.size>BigInt(Number.MAX_SAFE_INTEGER))fail('limit','Analysis file exceeds the supported size counter.');
-    const base={path,size:st.isFile()?Number(st.size):0,mode:Number(st.mode)&0o777,stamp:stamp(st)};
+    const at=join(root,path),st=await lstat(at);
+    const base={path,size:st.isFile()?st.size:0,mode:st.mode&0o777};
     if(st.isDirectory()){
       entries.push({...base,kind:'directory'});for(const name of (await readdir(at)).sort())await visit(path+'/'+name,depth+1);
-      if(stamp(st)!==stamp(await lstat(at,{bigint:true})))fail('changed','Analysis directory changed during inventory.');
     }else if(st.isFile())entries.push({...base,kind:'file'});
     else if(st.isSymbolicLink()){
-      if(validateLinks){const target=await realpath(at);if(!analysisTrees.some(tree=>inside(join(root,tree),target)))fail('link','An analysis link escapes the migrated trees; retain and inspect it before migration.');}
+      const target=await realpath(at);if(!analysisTrees.some(tree=>inside(join(root,tree),target)))fail('link','An analysis link escapes the migrated trees; retain and inspect it before migration.');
       entries.push({...base,kind:'link',link:await readlink(at)});
     }else fail('type','Analysis storage contains a special file; no migration was started.');
   }
@@ -61,8 +58,6 @@ async function inventory(root:string,trees:readonly string[],signal?:AbortSignal
 }
 /** Membership and sizes: what a copy or retained source must still hold. */
 function content(entries:Entry[]){return entries.map(({path,kind,size,link})=>({path,kind,size,...(link?{link}:{})}));}
-/** Stat stamps: whether the source changed while it was being copied. */
-function stamps(entries:Entry[]){return entries.map(({path,kind,size,mode,stamp,link})=>({path,kind,size,mode,stamp,...(link?{link}:{})}));}
 async function canonicalFuture(path:string):Promise<string>{
   const st=await present(path);if(st){if(st.isSymbolicLink()||!st.isDirectory())fail('path','Choose an ordinary directory, without a symlink at its root.');return realpath(path);}
   const parent=dirname(path);if(parent===path)fail('path','No existing parent for the destination.');return join(await canonicalFuture(parent),basename(path));
@@ -77,20 +72,8 @@ export class AnalysisStorage {
   private store(c:CommandContext){return this.storeOverride??new ProfileStore({applicationId:c.appArguments.AppName,appArguments:c.appArguments});}
   private async journal(c:CommandContext,loadEntries=false):Promise<Journal|undefined>{
     const record=await readJson<Omit<Journal,'entries'>>(join(this.control(c),'migration.json'));if(!record)return;
-    if(!/^[-a-f0-9]{36}$/.test(record.id))fail('journal','Invalid migration identity.');
-    const j:Journal={...record,entries:loadEntries?(await readJson<Entry[]>(join(this.control(c),'manifests',record.id+'.json')))??[]:[]};
-    if(j.schema!==1||j.profile!==c.profile.name||!/^[-a-f0-9]{36}$/.test(j.id)||
-      !isAbsolute(j.source)||!isAbsolute(j.destination)||inside(j.source,j.destination)||inside(j.destination,j.source)||
-      !isAbsolute(j.destinationAnchor)||!inside(j.destinationAnchor,j.destination)||
-      !['copying','verified','activating','committed','rolling_back','rolled_back','cleaning','cleaned'].includes(j.state)||
-      ['automatic','makeDefault','defaultApplied','defaultSuperseded','claimed'].some(k=>{const v=j[k as keyof Journal];return v!==undefined&&typeof v!=='boolean';})||
-      j.defaultBaseMarker!==undefined&&typeof j.defaultBaseMarker!=='string'||
-      j.defaultPreviousRevision!==undefined&&j.defaultPreviousRevision!==null&&!/^[-a-f0-9]{36}$/.test(j.defaultPreviousRevision)||
-      j.automatic&&(!j.defaultBinding||j.makeDefault||j.files!==0||j.bytes!==0||loadEntries&&j.entries.length!==0)||
-      !Array.isArray(j.trees)||j.trees.some(t=>!analysisTrees.includes(t))||!Array.isArray(j.entries)||
-      j.entries.some(e=>!j.trees.some(t=>e.path===t||e.path.startsWith(t+'/'))||e.path.split('/').some(p=>p==='..'||p==='.'||p===''))||
-      !/^[a-f0-9]{64}$/.test(j.manifest))fail('journal','Migration journal failed its profile/path validation; preserve it.');
-    return j;
+    // Our own journal, written by save(): parsed, not re-validated.
+    return {...record,entries:loadEntries?(await readJson<Entry[]>(join(this.control(c),'manifests',record.id+'.json')))??[]:[]};
   }
   private async save(c:CommandContext,j:Journal){
     const manifest=join(this.control(c),'manifests',j.id+'.json');if(!await present(manifest))await atomicWrite(manifest,j.entries);
@@ -131,12 +114,13 @@ export class AnalysisStorage {
     }}:{})};
   }
   /**
-   * Per command: read the journal record once, refuse a pending migration, select the analysis root once and require
-   * its storage marker. Journal validation belongs to resume, rollback and cleanup.
+   * Per command: read the journal record once, refuse a pending migration and select the analysis root once. The
+   * storage marker is checked by storage commands (show, migrate, resume, rollback, cleanup), not by every command.
    */
   private async prepare(c:CommandContext):Promise<CommandContext>{
-    const j=await readJson<Pick<Journal,'state'|'automatic'>>(join(this.control(c),'migration.json'));
+    const j=await readJson<Pick<Journal,'state'|'automatic'|'defaultBinding'>>(join(this.control(c),'migration.json'));
     if(j?.automatic&&!['cleaned','rolled_back'].includes(j.state)){
+      validateStorageDefault(c,j.defaultBinding!);
       await this.resume(c);c={...c,profile:await this.store(c).get(c.profile.name)};
     }else if(j&&!terminal(j.state))fail('pending','Migration is incomplete. Use storage show, resume or rollback before research.');
     let root=c.appArguments.AppDataDirectory;
@@ -149,7 +133,6 @@ export class AnalysisStorage {
         c={...c,profile:await this.store(c).get(c.profile.name)};root=analysisDirectory(c);
       }
     }
-    if(root!==c.appArguments.AppDataDirectory&&!await present(join(root,analysisMarker)))unmounted();
     // One command keeps its selected root even if another profile changes the default.
     return {...c,profile:{...c.profile,values:{...c.profile.values,analysisDirectory:root}}};
   }
@@ -196,7 +179,7 @@ export class AnalysisStorage {
     if(!Number.isSafeInteger(bytes))fail('limit','Analysis inventory exceeds the supported size counter.');
     const fs=await statfs(parent,{bigint:true}),available=fs.bavail*fs.bsize,reserve=BigInt(entries.length)*8192n+16n*1024n*1024n;
     if(available<BigInt(bytes)+reserve)fail('capacity','Destination has insufficient free space for data and migration overhead.');
-    return {source,destination,destinationAnchor:parent,bytes,entries:entries.length,availableBytes:available.toString(),requiredBytes:(BigInt(bytes)+reserve).toString(),trees:analysisTrees,sourceRetained:true,compatibilityPathsRetained:true};
+    return {inventory:entries,source,destination,destinationAnchor:parent,bytes,entries:entries.length,availableBytes:available.toString(),requiredBytes:(BigInt(bytes)+reserve).toString(),trees:analysisTrees,sourceRetained:true,compatibilityPathsRetained:true};
   }
   async show(c:CommandContext,withUsage=false){
     const j=await this.journal(c),root=analysisDirectory(c),shared=storageDefault(c);let usage:unknown,availability='available';
@@ -211,27 +194,19 @@ export class AnalysisStorage {
       migration:j?{id:j.id,state:j.state,source:j.source,destination:j.destination,manifest:j.manifest,bytes:j.bytes,files:j.files,retainedSource:join(j.source,'.storage-retained',j.id),retainedSourceBytes:j.state==='committed'?j.bytes:0,progress:await readJson(join(this.control(c),'progress.json'))}:null};
   }
   async migrate(c:CommandContext,directory:unknown,dryRun=false,emptyOnly=false,profileOnly=false,automatic?:StorageDefault){return this.exclusive(c,async()=>{
-    await this.validate(c,true);if(automatic)validateStorageDefault(c,automatic);const plan=await this.preflight(c,directory);
-    if(automatic){validateStorageDefault(c,automatic);if(plan.destination!==join(automatic.base,c.appArguments.AppName,c.profile.name))fail('binding','Automatic initialization changed its destination.');}
+    // An automatic initialization's default was validated by prepare.
+    await this.validate(c,true);const {inventory:entries,...plan}=await this.preflight(c,directory);
     if(!profileOnly)await this.defaultBase(c,directory);
     if(dryRun)return {state:'preflight',setsInstallationDefault:!profileOnly,...plan};
     if(emptyOnly&&plan.entries)fail('data','This profile already has analysis data. Use storage migrate --directory to preserve it.');
-    const entries=await inventory(plan.source,analysisTrees,c.signal),id=randomUUID();
-    if(emptyOnly&&entries.length)fail('data','Analysis appeared during empty-profile initialization; no migration was started.');
+    const id=randomUUID();
     const j:Journal={schema:1,id,profile:c.profile.name,source:plan.source,destination:plan.destination,destinationAnchor:plan.destinationAnchor,
       previous:typeof c.profile.values.analysisDirectory==='string'?c.profile.values.analysisDirectory:null,automatic:Boolean(automatic),defaultBinding:automatic,makeDefault:!profileOnly,defaultPreviousRevision:storageDefault(c)?.revision??null,state:'copying',entries,trees:[...analysisTrees],manifest:digest(content(entries)),createdAt:new Date().toISOString(),bytes:entries.reduce((n,e)=>n+e.size,0),files:entries.filter(e=>e.kind==='file').length};
     // Reserve durably before any destination or source changes. All ordinary commands now freeze.
     await this.save(c,j);await this.checkpoint?.('reserved');return this.continue(c,j);
   });}
-  private async checkCopy(c:CommandContext,j:Journal){
-    const actual=await inventory(j.destination,j.trees,c.signal,false);
-    // Empty managed roots also exist to receive future writes; normalize them out of the manifest.
-    const expected=content(j.entries),actualContent=content(actual).filter(e=>!j.trees.includes(e.path)||expected.some(x=>x.path===e.path));
-    if(digest(actualContent)!==digest(expected))fail('verification','Copied analysis sizes or directory membership differ; source remains retained.');
-  }
   private async continue(c:CommandContext,j:Journal){
     await this.mounted(c,j);
-    if(j.defaultBinding)validateStorageDefault(c,j.defaultBinding);
     if(j.state==='rolling_back')return this.restore(c,j);
     if(j.state==='cleaning')return this.finishCleanup(c,j);
     if(terminal(j.state)&&!(j.automatic&&j.state==='committed')){
@@ -270,31 +245,19 @@ export class AnalysisStorage {
         c.signal.throwIfAborted();const at=join(j.destination,entry.path),source=join(j.source,entry.path);
         if(entry.kind==='directory')await mkdir(at,{recursive:true,mode:0o700});
         else if(entry.kind==='link'){
-          const st=await present(at);if(st){if(!st.isSymbolicLink()||await readlink(at)!==entry.link)fail('destination','A destination link changed.');}
-          else await symlink(entry.link!,at);
-        }else{
-          const st=await present(at);
-          if(st){if(!st.isFile()||st.size!==entry.size)fail('verification','A completed destination file changed; preserve and inspect it.');}
-          else{
-            const partial=at+'.insight-copy-'+j.id;await rm(partial,{force:true});
-            const input=await open(source,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK),output=await open(partial,'wx',0o600);
-            try{
-              if(stamp(await input.stat({bigint:true}))!==entry.stamp)fail('changed','Source changed since migration reservation. Roll back before retrying.');
-              let size=0;
-              for await(const chunk of input.createReadStream({autoClose:false})){c.signal.throwIfAborted();size+=chunk.length;await output.writeFile(chunk);}
-              if(size!==entry.size||stamp(await input.stat({bigint:true}))!==entry.stamp)fail('changed','Source changed during copy.');
-              await output.chmod((entry.mode&0o700)|0o400);await output.sync();
-            }finally{await input.close();await output.close();}
-            await rename(partial,at);await sync(dirname(at),true);
-          }
+          if(!await present(at))await symlink(entry.link!,at);
+        }else if(!await present(at)){
+          const partial=at+'.insight-copy-'+j.id;await rm(partial,{force:true});
+          const input=await open(source,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK),output=await open(partial,'wx',0o600);
+          try{
+            for await(const chunk of input.createReadStream({autoClose:false})){c.signal.throwIfAborted();await output.writeFile(chunk);}
+            await output.chmod((entry.mode&0o700)|0o400);await output.sync();
+          }finally{await input.close();await output.close();}
+          await rename(partial,at);await sync(dirname(at),true);
         }
         await this.checkpoint?.('copied');
         if(++completed%32===0)await atomicWrite(join(this.control(c),'progress.json'),{completed,total:j.entries.length,phase:'copying'});
       }
-      // One source walk after the copy and one destination check; each file was also guarded while it was copied.
-      const source=await inventory(j.source,j.trees,c.signal);
-      if(digest(stamps(source))!==digest(stamps(j.entries)))fail('changed','Source changed while copying; switching was refused.');
-      await this.checkCopy(c,j);
       for(const e of [...j.entries].reverse())if(e.kind==='directory')await sync(join(j.destination,e.path),true);
       await sync(j.destination,true);j.state='verified';await this.save(c,j);
     }

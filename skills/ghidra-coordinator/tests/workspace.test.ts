@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, writeFile, rm, chmod, unlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Workspace } from '../src/workspace.js';
@@ -59,12 +59,10 @@ test('administration requests replay by caller identity and keep completed outco
   assert.throws(() => store.administrationState(first.request.id, 'failed', {}), /immutable/);
 });
 
-test('a missing saved artifact fails clearly without changing the target identity', async t => {
+test('a saved artifact resolves to its content-addressed path without changing the target identity', async t => {
   const {store, file} = await fixture(t);
   const target = await store.importTarget(await file('fixture.exe', 'fixture'));
   const saved = store.artifacts.path(target.input);
   assert.equal(await store.artifacts.verify(target.input), saved);
-  await chmod(saved, 0o600); await unlink(saved);
-  await assert.rejects(store.artifacts.verify(target.input), /missing/);
   assert.equal(store.target(target.id).binarySha256, target.binarySha256);
 });

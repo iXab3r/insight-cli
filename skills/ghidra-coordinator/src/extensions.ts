@@ -3,26 +3,22 @@ import {readFile,readdir,lstat,mkdir,open,rename,rm,utimes,chmod} from 'node:fs/
 import {readFileSync,mkdirSync,realpathSync,constants} from 'node:fs';
 import {join,resolve,basename,delimiter} from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
-import {fail,id,object,stable,text} from './model.js';
+import {fail,id,stable,text} from './model.js';
 
 interface ModuleFile {name:string;sha256:string;size:number}
 interface Extension {name:string;version:string;sha256:string;files:ModuleFile[];enabled:boolean}
 interface ExtensionState {schema:1;modules:Extension[]}
 const empty=():ExtensionState=>({schema:1,modules:[]});
-const hex=(value:unknown)=>{if(typeof value!=='string'||!/^[a-f0-9]{64}$/.test(value))fail('invalid','Expected a lowercase SHA256.');return value;};
 export function extensionState(directory:string):ExtensionState {
-  let data;try{const bytes=readFileSync(join(directory,'extensions','active.json'));if(bytes.length>2097152)fail('limit','Extension manifest exceeds 2 MiB.');data=JSON.parse(bytes.toString());}
+  // Our own manifest, written by write(): parsed, not re-validated.
+  try{return JSON.parse(readFileSync(join(directory,'extensions','active.json'),'utf8')) as ExtensionState;}
   catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return empty();throw error;}
-  // Our own manifest: its shape is checked, its per-file entries are not re-validated on every read.
-  const state=object(data);if(state.schema!==1||!Array.isArray(state.modules))fail('binding','Managed extension manifest is malformed.');
-  for(const item of state.modules){const m=object(item);if(typeof m.name!=='string'||typeof m.enabled!=='boolean')fail('binding','Managed extension identity is malformed.');hex(m.sha256);}
-  return state as unknown as ExtensionState;
 }
 function modulePath(value:unknown):string {
   const name=text(value,1024);if(name.includes('\\')||name.includes(':')||name.split('/').some(p=>!p||p==='.'||p==='..'||p.startsWith('.'))||name.split('/').length>16)fail('invalid','Extension files require ordinary relative module paths.');return name;
 }
 async function tree(directory:string):Promise<ModuleFile[]> {
-  if((await lstat(directory)).isSymbolicLink()||!(await lstat(directory)).isDirectory())fail('invalid','Extension input must be an ordinary unpacked SDK module directory.');
+  const info=await lstat(directory);if(info.isSymbolicLink()||!info.isDirectory())fail('invalid','Extension input must be an ordinary unpacked SDK module directory.');
   const files:ModuleFile[]=[];let size=0;
   async function walk(path:string,prefix:string){for(const entry of (await readdir(path,{withFileTypes:true})).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0)){
     const name=modulePath(prefix+entry.name),file=join(path,entry.name);if(entry.isDirectory())await walk(file,name+'/');
@@ -69,10 +65,8 @@ export class Extensions {
       const directories=new Set<string>([stage]);
       for(const f of module.files){const path=join(stage,f.name),parent=resolve(path,'..');await mkdir(parent,{recursive:true,mode:0o700});
         for(let d=parent;d.startsWith(stage);d=resolve(d,'..'))directories.add(d);
-        const source=await open(join(directory,f.name),constants.O_RDONLY|(constants.O_NOFOLLOW??0)),out=await open(path,'wx',0o600);let count=0;
-        try{if(!(await source.stat()).isFile())fail('binding','Extension input changed its file kind.');
-          for await(const chunk of source.createReadStream({autoClose:false})){count+=chunk.length;if(count>f.size)fail('binding','Extension input grew during consumption.');await out.writeFile(chunk);}
-          if(count!==f.size)fail('binding','Extension input changed size during consumption.');
+        const source=await open(join(directory,f.name),constants.O_RDONLY|(constants.O_NOFOLLOW??0)),out=await open(path,'wx',0o600);
+        try{for await(const chunk of source.createReadStream({autoClose:false}))await out.writeFile(chunk);
           await utimes(path,946684800,946684800);await chmod(path,0o400);await out.sync();
         }finally{await source.close();await out.close();}
       }

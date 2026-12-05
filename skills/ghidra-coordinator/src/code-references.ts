@@ -2,7 +2,6 @@ import {command,Permission,type CommandContext} from '@eyeauras/cli-factory';
 import {scope,number,address,type Research,type ResearchBackend} from './research.js';
 import type {Scope} from './core/coordinator.js';
 import {fail,object,stable} from './model.js';
-import {parseDomainJson} from './json.js';
 import {selectedOptions} from './arguments.js';
 
 export const referenceAlgorithm='x86-64-code-reference-candidates-v1';
@@ -26,30 +25,19 @@ function budgets(v:Record<string,unknown>,base=defaults):ReferenceBudgets{return
 export function referenceRequest(o:Record<string,unknown>,who:Scope):ReferenceRequest {
  if(o.cursor!==undefined){
   if(['to','forms','scanFrom','scanThrough'].some(k=>o[k]!==undefined))fail('invalid','Cursor continuation cannot change targets, forms or scan bounds.');
-  if(typeof o.cursor!=='string'||o.cursor.length>16384||!/^cr1\.[A-Za-z0-9_-]+$/.test(o.cursor))fail('invalid','Malformed code-reference cursor.');
-  let c:Record<string,unknown>;try{const encoded=o.cursor.slice(4),bytes=Buffer.from(encoded,'base64url');if(bytes.toString('base64url')!==encoded)throw Error();c=object(parseDomainJson(bytes.toString('utf8')));}catch{fail('invalid','Malformed code-reference cursor.');}
-  if(c.version!==1||c.algorithm!==referenceAlgorithm||stable(c.scope)!==stable(who)||typeof c.view!=='string'||!/^[a-f0-9]{64}$/.test(c.view))fail('invalid','Cursor version, scope or view is incompatible.');
-  const q=query(c.query),from=hex(c.next),b=object(c.budgets);
-  if(big(from)<big(q.start)||big(from)>big(q.end))fail('invalid','Cursor frontier is outside its range.');
-  if(['max_bytes','max_candidates','timeout_seconds','limit'].some(k=>!Number.isSafeInteger(b[k])))fail('invalid','Malformed cursor budgets.');
-  const inherited=budgets({maxBytes:b.max_bytes,maxCandidates:b.max_candidates,timeoutSeconds:b.timeout_seconds,limit:b.limit});
-  return {query:q,from,budgets:budgets(o,inherited),expectedView:c.view};
+  let c:Record<string,unknown>;try{c=object(JSON.parse(Buffer.from(String(o.cursor).slice(4),'base64url').toString('utf8')));}catch{fail('invalid','Malformed code-reference cursor.');}
+  return {query:c.query as ReferenceQuery,from:String(c.next),budgets:budgets(o,object(c.budgets) as unknown as ReferenceBudgets),expectedView:String(c.view)};
  }
  if(typeof o.to!=='string'||typeof o.scanFrom!=='string'||typeof o.scanThrough!=='string')fail('invalid','Supply --to, --scan-from and --scan-through, or --cursor.');
  const q=query({targets:o.to.split(',').map(x=>x.trim()),forms:o.forms===undefined?[...referenceForms]:String(o.forms).split(',').map(x=>x.trim()),start:o.scanFrom,end:o.scanThrough});
  return {query:q,from:q.start,budgets:budgets(o)};
 }
 
-/** Ghidra's code-reference scan result: shape and the response bound only. */
-export function referenceResult(raw:unknown){
- const v=object(raw),s=object(v.scan);
- if(!Array.isArray(v.matches)||typeof s.complete!=='boolean')fail('partial','Malformed code-reference result.');
- if(Buffer.byteLength(JSON.stringify(v))>1048576)fail('limit','Code-reference response exceeds one MiB.');return v;
-}
 export async function inspectCodeReferences(backend:ResearchBackend,who:Scope,r:ReferenceRequest,view:string){
  if(r.expectedView!==undefined&&r.expectedView!==view)fail('binding','Code-reference continuation view changed.',{reason:'changed_view'});
  const q=r.query,result=await backend.call(who,'/code_references',{targets:q.targets,forms:q.forms,scan_from:r.from,scan_through:q.end,...r.budgets});
- const value=referenceResult(result),s=object(value.scan);
+ const value=object(result),s=object(value.scan);
+ if(Buffer.byteLength(JSON.stringify(value))>1048576)fail('limit','Code-reference response exceeds one MiB.');
  const cursor=s.complete?null:'cr1.'+Buffer.from(stable({version:1,algorithm:referenceAlgorithm,scope:who,query:q,next:hex(s.next_start),view,budgets:r.budgets})).toString('base64url');
  return {...who,value:{...value,view:{identity:view},cursor}};
 }

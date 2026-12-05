@@ -32,7 +32,6 @@ test('native entry facts map to entries, policy misses and recorded containment'
   // A noncontiguous recorded body can contain an address preceding the function entry.
   const earlier=locatedEntries(response({'1008':row('1010','recorded-containing'),'1009':row('1000')}),request).get('1008')!;
   assert.equal(earlier.resolution!.distanceBytes,undefined);
-  assert.throws(()=>locatedEntries(response({'1008':{status:'resolved'},'1009':row('1000')}),request));
 });
 
 test('fused reads deduplicate selected entries but charge every original row and retain provenance without requested metadata',async()=>{

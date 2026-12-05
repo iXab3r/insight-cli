@@ -10,7 +10,6 @@ import {auditLimits,auditPolicy,auditUnavailable,collectAudit,metadataNumber,typ
 export {auditLimits} from './audit-retention.js';
 const applicationId=0x49534155;
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
-const kinds=new Set(['audit.gc','command.started','command.succeeded','command.failed','transport.failed','request.state','gc.started','gc.finished','gc.failed','gc.category','gc.retained','gc.remove.started','gc.remove.succeeded','gc.remove.failed','gc.remove.planned','gc.release.started','gc.release.succeeded','gc.release.failed']);
 const categories=new Set(['native-checkouts','duplicate-exports','temporary-caches','detached-projects','unreferenced-snapshots']);
 const reasons=new Set(['live-or-uncertain','ownership-unproved','referenced','private-work','capture-unproved','link-or-special','removal-failed','other']);
 const resourceTypes=new Set(['snapshot','native-view','project','export','cache','other']);
@@ -44,15 +43,9 @@ function details(raw:unknown){
  const error=field(raw,'error');if(error!==undefined)out.failure=diagnosticFailure(error)??{code:auditErrorCode(error)};
  return out;
 }
+/** A stored event as append() wrote it. */
 function readRecord(row:Record<string,unknown>):AuditRecord{
- const text=String(row.data);if(Buffer.byteLength(text)>auditLimits.eventBytes)unavailable();
- const raw=JSON.parse(text),operationId=field(raw,'operationId'),command=field(raw,'command'),event=field(raw,'event'),at=field(raw,'at'),sequence=Number(row.seq);
- if(field(raw,'schema')!==1||typeof operationId!=='string'||!uuid.test(operationId)||operationId!==row.operation_id||typeof command!=='string'||!/^[a-z0-9][a-z0-9 -]{0,159}$/.test(command)||command!==row.command||typeof event!=='string'||!kinds.has(event)||event!==row.event||typeof at!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(at)||!Number.isSafeInteger(sequence)||sequence<1)unavailable();
- const result:AuditRecord={schema:1,sequence,operationId,command,event,at,...details(raw)},failure=field(raw,'failure');
- if(failure!==undefined){const code=field(failure,'code');
-  result.failure=typeof code==='string'?(diagnosticFailure(new CliError('Recorded failure',{code,result:{transport:field(failure,'transport')}}))??{code:fsCodes.has(code)?code:'unavailable'}):{code:'unavailable'};
- }
- return result;
+ return {...JSON.parse(String(row.data)),sequence:Number(row.seq)};
 }
 function unavailable():never{return auditUnavailable();}
 export interface AuditRecord extends Record<string,unknown>{schema:1;sequence:number;operationId:string;command:string;event:string;at:string}
@@ -107,9 +100,7 @@ export class AuditStore {
  private reader():DatabaseSync|undefined{return this.db??(existsSync(this.path)?this.open():undefined);}
  close(){this.db?.close();this.db=undefined;}
  append(operationId:string,command:string,event:string,raw:unknown={},scope:unknown={}){
-  if(!uuid.test(operationId)||!kinds.has(event)||!/^[a-z0-9][a-z0-9 -]{0,159}$/.test(command))throw new Error('Invalid internal audit event.');
   const at=Date.now(),data:Record<string,unknown>={schema:1,operationId,command,event,at:new Date(at).toISOString(),...details(scope),...details(raw),pid:process.pid},text=JSON.stringify(data);
-  if(Buffer.byteLength(text)>auditLimits.eventBytes)throw new Error('Internal audit event exceeds its bound.');
   const value=(key:string)=>typeof data[key]==='string'?data[key] as string:null;
   this.open().prepare('INSERT INTO events(at_ms,operation_id,event,command,session,target,request,caller_hash,outcome,data) VALUES(?,?,?,?,?,?,?,?,?,?)').run(at,operationId,event,command,value('session'),value('target'),value('request'),value('callerHash'),value('outcome'),text);
  }

@@ -13,12 +13,9 @@ public final class InsightResearchView {
   private final ProgramProvider programs;
   private final ThreadingStrategy threading;
   public InsightResearchView(ProgramProvider programs,ThreadingStrategy threading){this.programs=programs;this.threading=threading;}
+  /** The program the worker serves, resolved by GhidraMCP from its path. */
   private Program openProgram(String path){
-    if(programs==null||path==null||!path.startsWith("/")||path.length()>4096)throw new IllegalArgumentException("An explicit open program path is required");
-    Program selected=null;
-    for(Program p:programs.getAllOpenPrograms())if(p!=null&&!p.isClosed()&&p.getDomainFile()!=null&&path.equals(p.getDomainFile().getPathname())){
-      if(selected!=null&&selected!=p)throw new IllegalStateException("Program path is ambiguous");selected=p;
-    }
+    Program selected=programs.resolveProgram(path);
     if(selected==null)throw new IllegalArgumentException("Program is not open");return selected;
   }
   @McpTool(path="/insight/research-view/v1",method="GET",description="Read modification/language/compiler of an already open program",access=ToolAccess.READ_ONLY)

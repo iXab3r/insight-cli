@@ -69,21 +69,23 @@ export async function claimStorageBase(c:Context,base:string):Promise<Marker>{
     const temporary=markerPath(base)+'.new-'+randomUUID(),file=await open(temporary,'wx',0o600);
     try{
       try{await file.writeFile(JSON.stringify(marker)+'\n');await file.sync();}finally{await file.close();}
-      try{await link(temporary,markerPath(base));}catch(e){if((e as NodeJS.ErrnoException).code!=='EEXIST')throw e;}
+      try{await link(temporary,markerPath(base));return marker;}
+      catch(e){if((e as NodeJS.ErrnoException).code!=='EEXIST')throw e;}
     }finally{await unlink(temporary);}
+    // Another process claimed the base first: its marker is the claim.
     await checkStorageDefaultBase(c,base);return readOwnedJson(markerPath(base)) as Marker;
   }
 }
 export async function writeStorageDefault(c:Context,base:string,revision:string=randomUUID(),expected?:string|null):Promise<{state:'configured'|'superseded';base:string|null;revision:string|null;binding?:StorageDefault}>{
   return withToolLock(c.appArguments.RoamingAppDataDirectory,'analysis-storage-default',async()=>{
     const current=storageDefault(c);
-    if(current?.revision===revision){if(current.base!==base)fail('binding','Storage default intent changed.');validateStorageDefault(c,current);return {state:'configured',base,revision,binding:current};}
+    if(current?.revision===revision){if(current.base!==base)fail('binding','Storage default intent changed.');return {state:'configured',base,revision,binding:current};}
     // A resumed migration must never overwrite a later user's default selection.
     if(expected!==undefined&&(current?.revision??null)!==expected)return {state:'superseded',base:current?.base??null,revision:current?.revision??null};
     const st=await lstat(base);
     if(!st.isDirectory()||await realpath(base)!==base)fail('path','Choose an existing ordinary storage base directory.');
     const marker=await claimStorageBase(c,base);
-    const next={...marker,revision};validateStorageDefault(c,next);
+    const next={...marker,revision};
     if(process.platform!=='win32'){const dir=await open(base,'r');try{await dir.sync();}finally{await dir.close();}}
     await atomicWrite(policyPath(c),next);
     return {state:'configured',base,revision,binding:next};

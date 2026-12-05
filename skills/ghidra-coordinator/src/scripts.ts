@@ -1,4 +1,4 @@
-import {readdir,open,stat} from 'node:fs/promises';
+import {readdir,open} from 'node:fs/promises';
 import {join,relative,sep} from 'node:path';
 import {constants} from 'node:fs';
 import {fail} from './model.js';
@@ -14,7 +14,6 @@ export async function scriptPath(home:string,contextRoot:string,script:string,ex
   if(origin==='extension'){const [module,...rest]=part.split('/'),root=extensions.find(p=>p.split(/[\\/]/).pop()===module);if(!root||!rest.length)fail('notFound','Script module is not enabled.');path=join(root,'ghidra_scripts',...rest);}
   else if(origin==='context'){if(segments.length)fail('notFound','Script ID is absent from this context and installation.');path=join(contextRoot,'ghidra_scripts',filename);}
   else path=join(home,'Ghidra',...segments,'ghidra_scripts',filename);
-  if(!(await stat(path).catch(()=>undefined))?.isFile())fail('notFound','Script ID is absent from this context and installation.');
   return path;
 }
 /** Enumerate configured installation and owned context scripts without exposing native paths. */

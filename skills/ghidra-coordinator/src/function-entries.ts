@@ -39,9 +39,8 @@ export function locatedEntries(raw:unknown,request:LegacyEntryRequest):Map<strin
   for(const at of request.addresses){
     const row=object(items[at]);
     if(row.status==='not_found'){out.set(at,{reason:String(row.reason)});continue;}
-    if(typeof row.entryPoint!=='string'||typeof row.kind!=='string')fail('partial','Function-entry lookup omitted its entry facts.');
-    const kind=row.kind;
-    out.set(at,{entry:row.entryPoint,resolution:{requestedAddress:at,kind,recordedBodyContainsAddress:row.recordedBodyContainsAddress===true,...(kind==='recorded-containing'?{}:{distanceBytes:row.distanceBytes as number})}});
+    const kind=String(row.kind);
+    out.set(at,{entry:String(row.entryPoint),resolution:{requestedAddress:at,kind,recordedBodyContainsAddress:row.recordedBodyContainsAddress===true,...(kind==='recorded-containing'?{}:{distanceBytes:row.distanceBytes as number})}});
   }
   return out;
 }

@@ -5,7 +5,6 @@ import {functionResult,functionFailure} from './function-results.js';
 import {inspectFunctions,type FunctionInspectionOptions} from './function-inspection.js';
 import {inspectAnchors,type AnchorRequest} from './string-anchors.js';
 import {inspectCodeReferences,type ReferenceRequest} from './code-references.js';
-import {navigationResult} from './context-diagnostics.js';
 import {fail,id,object,text,digest} from './model.js';
 import {nativeQueries} from './query-policy.js';
 import {sdkWrites} from './sdk-contracts.js';
@@ -50,20 +49,15 @@ export function number(value: unknown, maximum: number, minimum=0): number {
 export function scope(options: Record<string,unknown>): Scope {return {session:id(options.session,'--session'),target:id(options.target,'--target')};}
 function comments(value: unknown) {
   const result=object(value),observed: Record<string,string|null>={};
-  for(const kind of ['eol','pre','post','plate','repeatable']) {
-    if(!Object.hasOwn(result,kind))fail('partial','Comment result omitted a requested field.');
-    observed[kind]=scalarText(result[kind]);
-  }
+  for(const kind of ['eol','pre','post','plate','repeatable'])observed[kind]=typeof result[kind]==='string'&&result[kind]?result[kind] as string:null;
   return observed;
 }
-function pageResult(value: unknown, key: string, limit: number) {
+function pageResult(value: unknown, key: string) {
   const result=object(value);
-  if(!Array.isArray(result[key])||result[key].length>limit)fail('partial','Paged result has no bounded items.');
   return {result,items:result[key] as unknown[],total:Number(result.total)};
 }
 /** Bridge parameters that GhidraMCP expects as JSON text. */
 function wire(operation:string,parameters:Record<string,unknown>) {
-  if(Object.hasOwn(parameters,'program'))fail('invalid','Program routing is owned by the session and target selectors.');
   if(operation==='/set_variables'&&typeof parameters.variables!=='string')return {...parameters,variables:JSON.stringify(parameters.variables)};
   if(operation==='/create_function_signature'&&typeof parameters.parameters!=='string')return {...parameters,parameters:JSON.stringify(parameters.parameters)};
   return parameters;
@@ -73,7 +67,6 @@ function wire(operation:string,parameters:Record<string,unknown>) {
  * through the worker's fixed entry script, so no source is compiled per call.
  */
 export async function helperScript(worker:NativeWorker,base:string,args?:string):Promise<Record<string,unknown>> {
-  if(!/^Insight[A-Za-z]+$/.test(base))fail('invalid','Unsupported helper script.');
   const raw=await worker.request('POST','/run_ghidra_script',{...(worker.program?{program:worker.program}:{}),script_name:helperEntry,args:args===undefined?base:base+' '+args});
   return raw&&typeof raw==='object'&&!Array.isArray(raw)?raw as Record<string,unknown>:{console_output:String(raw)};
 }
@@ -82,19 +75,17 @@ export async function nativeQuery(worker:NativeWorker,operation:string,parameter
   const base=operation==='/code_references'?'InsightCodeReferences':operation.startsWith('/sdk/')?'InsightSdkScript':operation.startsWith('/emulate_')?'InsightEmulation':'InsightResearchQueries';
   const response=await helperScript(worker,base,Buffer.from(JSON.stringify({operation,parameters,...(write?{write:true}:{})}),'utf8').toString('base64'));
   if(response.success!==true||typeof response.console_output!=='string')fail('partial','Native research helper did not complete'+(typeof response.error==='string'?': '+response.error.slice(0,500):'.'));
-  const matches=[...response.console_output.matchAll(/^INSIGHT_QUERY:(.+)$/gm)];
-  if(matches.length!==1)fail('partial','Native research helper omitted its unique result.');
-  let result;try{result=object(JSON.parse(matches[0]![1]!));}catch{fail('partial','Native research helper returned malformed JSON.');}
+  const result=markedLine(response,'INSIGHT_QUERY:');
   if(result.error){const error=object(result.error),code=String(error.code);fail(['invalid','unsupported','limit',...(operation.startsWith('/sdk/')?['rejected']:[])].includes(code)?code:'partial',
     typeof error.message==='string'?error.message.slice(0,500):'Native research failed.');}
-  if(!Object.hasOwn(result,'value'))fail('partial','Native research helper omitted its value.');
   return result.value;
 }
-/** The single `<marker><json>` line a helper script prints. */
+/** The `<marker><json>` line a helper script prints. */
 export function markedLine(response:Record<string,unknown>,marker:string):Record<string,unknown> {
-  const lines=typeof response.console_output==='string'?response.console_output.split(/\r?\n/).filter(line=>line.includes(marker)):[];
-  if(response.success!==true||lines.length!==1)fail('partial','Native helper '+marker.replace(/[: ]+$/,'')+' did not complete'+(typeof response.error==='string'?': '+response.error.slice(0,500):'.'));
-  return object(JSON.parse(lines[0]!.slice(lines[0]!.indexOf(marker)+marker.length)));
+  const output=typeof response.console_output==='string'?response.console_output:'',at=output.indexOf(marker);
+  if(response.success!==true||at<0)fail('partial','Native helper '+marker.replace(/[: ]+$/,'')+' did not complete'+(typeof response.error==='string'?': '+response.error.slice(0,500):'.'));
+  const end=output.indexOf('\n',at);
+  return object(JSON.parse(output.slice(at+marker.length,end<0?undefined:end)));
 }
 /** Workers whose managed analyzer options are registered (InsightAnalyzerOptions runs once per worker). */
 const analyzerOptionsRegistered=new WeakSet<NativeWorker>();
@@ -159,7 +150,6 @@ export class Research {
   /** Installation, managed extension and context scripts (`ghidra_scripts` in the working copy). */
   async scripts(selected:Scope,filter:string,limit:number,offset:number) {
     const native=await this.native();if(!native.ghidraHome)fail('configuration','The native layer does not expose its installation.');
-    await this.core.mode(selected);
     return scriptInventory(native.ghidraHome,this.core.copyRoot(selected),filter,limit,offset,[...native.extensionRoots??[]]);
   }
   /** A GZF of `other` (another context, or this copy's base version) imported next to the selected program for one comparison. */
@@ -183,8 +173,7 @@ export class Research {
       else if(['/bulk_fuzzy_match','/find_similar_functions_fuzzy'].includes(operation))routing={source_program:program,target_program:peer};
       else fail('invalid','Unsupported cross-target comparison.');
       const value=object(await worker.request('GET',operation,{...parameters,...routing}));
-      if(operation==='/compare_programs_documentation'){
-        if(!Array.isArray(value.programs))fail('partial','Comparison omitted its programs.');
+      if(operation==='/compare_programs_documentation'&&Array.isArray(value.programs)){
         value.programs=value.programs.map(raw=>{const row=object(raw),who=row.path===program?selected:otherScope;
           const {name:_n,path:_p,is_current:_c,...counts}=row;return {...who,...counts};});
       }
@@ -202,9 +191,8 @@ export class Research {
   async strings(selected: Scope, contains: string, limit: number, offset: number) {
     const pattern=text(contains,4096).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
     const value=await this.read(selected,'/search_strings',{search_term:pattern,min_length:0,offset,limit});
-    const page=pageResult(value,'matches',limit);
-    const items=page.items.map(item=>{const row=object(item);if(typeof row.value!=='string')fail('malformed','String result lacks decoded text.');
-      return {address:publicAddress(row.address),text:row.value};});
+    const page=pageResult(value,'matches');
+    const items=page.items.map(item=>{const row=object(item);return {address:publicAddress(row.address),text:row.value};});
     return {...selected,items,offset,limit,total:page.total,truncated:object(value).truncated===true||offset+items.length<page.total,
       ...(object(value).scan?{scan:object(value).scan,totalKnown:object(value).total_known!==false}:{})};
   }
@@ -232,12 +220,11 @@ export class Research {
     return this.using(selected,async backend=>inspectCodeReferences(backend,selected,request,await this.view(selected,backend)));
   }
   async navigation(selected:Scope,maximum:number){
-    const value=navigationResult(await this.read(selected,'/navigation_diagnostic',{max_scan:maximum}));
-    return {...selected,value};
+    return {...selected,value:await this.read(selected,'/navigation_diagnostic',{max_scan:maximum})};
   }
   async xrefs(selected: Scope, at: string, limit: number, offset: number) {
     return this.using(selected,async backend=>{
-      const page=pageResult(await backend.call(selected,'/get_xrefs_to',{address:at,limit,offset}),'references',limit);
+      const page=pageResult(await backend.call(selected,'/get_xrefs_to',{address:at,limit,offset}),'references');
       const rows=page.items.map(object);
       // Entry points of the containing functions: one get_functions call per 20 distinct reference sources.
       const sources=[...new Set(rows.filter(row=>row.from_function!==undefined&&row.from_address!=='Entry Point').map(row=>address(row.from_address)))];

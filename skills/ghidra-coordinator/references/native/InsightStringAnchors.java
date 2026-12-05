@@ -29,8 +29,7 @@ public final class InsightStringAnchors {
       @Param(value="limit",source=ParamSource.QUERY,allowEmpty=false) int limit)throws Exception{
     var config=new InsightAnchorScan.Config(text,Arrays.asList(encodings.split(",",-1)),address(start),address(end),address(resume),encoding,cap,bytes,candidates,seconds,limit);
     return threading.executeRead(()->{
-      if(programs==null||path==null||!path.startsWith("/")||path.length()>4096)throw new IllegalArgumentException("Explicit open program path required");
-      Program program=null;for(Program p:programs.getAllOpenPrograms())if(p!=null&&!p.isClosed()&&p.getDomainFile()!=null&&path.equals(p.getDomainFile().getPathname())){if(program!=null&&program!=p)throw new IllegalStateException("Ambiguous program path");program=p;}
+      Program program=programs.resolveProgram(path);
       if(program==null)throw new IllegalArgumentException("Program is not open");
       var space=program.getAddressFactory().getDefaultAddressSpace();if(space.getAddressableUnitSize()!=1)throw new IllegalArgumentException("Only byte-addressed default space is supported");
       if(config.end().bitLength()>space.getSize())throw new IllegalArgumentException("Range outside default address space");

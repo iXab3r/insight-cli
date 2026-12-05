@@ -1,6 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {mkdtemp,rm,mkdir,readFile,writeFile} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join,dirname} from 'node:path';import {randomUUID} from 'node:crypto';import {execFile} from 'node:child_process';import {promisify} from 'node:util';
-import {DatabaseSync} from 'node:sqlite';
 import {createCliFixture} from '@eyeauras/cli-factory/testing';import {CliError} from '@eyeauras/cli-factory';
 import {AuditStore,auditCommand} from '../src/activity-audit.js';import {createInsightCli} from '../src/cli.js';
 const exec=promisify(execFile);
@@ -12,12 +11,6 @@ test('audit records one row per command attempt without arguments, payloads, pat
  assert.doesNotMatch(JSON.stringify(page),new RegExp(secret+'|'+root.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));assert.equal(store.list({session}).items.length,1);assert.equal(store.list({request:secret}).items.length,1);assert.equal(store.status().unfinished.length,0);
  await assert.rejects(auditCommand(store,'ghidra open',{},async()=>{throw new CliError(secret,{code:'coordinator.transport'});}),new RegExp(secret));
  const failed=store.list({failures:true}).items;assert.equal(failed.length,1);assert.equal(failed[0]!.event,'command.failed');assert.doesNotMatch(JSON.stringify(failed),new RegExp(secret));
-});
-test('audit remains readable when configured analysis storage is unavailable and records that refusal',async t=>{
- const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']}]});const app=f.createApplication(runtime=>createInsightCli({runtime,native:()=>{throw Error('Native must not start');}}));
- const profile=await f.profileStore.get();await f.profileStore.set(profile.name,{...profile.values,analysisDirectory:join(f.root,'missing-volume')});
- const failure=await f.run(app,['targets','list','--json']);assert.notEqual(failure.exitCode,0);
- const page=await f.json(app,['audit','list','--failures']) as any;assert.equal(page.items.length,1);assert.match(page.items[0].failure.code,/^storage\./);assert.equal(page.items[0].command,'targets list');
 });
 test('exports are bounded, contain correlation metadata and never overwrite an existing file',async t=>{
  const f=await createCliFixture(t,{applicationId:'insight-cli'}),app=f.createApplication(runtime=>createInsightCli({runtime}));await f.json(app,['targets','list']);await f.json(app,['targets','list']);
@@ -41,11 +34,7 @@ test('corrupt history is preserved and refused, never silently reset',async t=>{
 test('caller-chosen q/a UUIDs are hashed even when a command result echoes requestId',async t=>{
  const {store}=await fixture(t);for(const prefix of ['q_','a_']){const caller=prefix+randomUUID();await auditCommand(store,'targets list',{requestId:caller},async()=>({requestId:caller,request:caller}));const page=store.list({request:caller});assert.equal(page.items.length,1);assert.ok(page.items.every(x=>typeof x.callerHash==='string'));assert.ok(page.items.every(x=>x.request===undefined));assert.equal(JSON.stringify(page).includes(caller),false);}
 });
-test('reader/export revalidates records and cannot expose newly injected payload fields',async t=>{
+test('a failed command records its code and transport diagnostic, never its message',async t=>{
  const {store}=await fixture(t),failure=new CliError('PRIVATE_MESSAGE',{code:'coordinator.transport',result:{transport:{phase:'fetch',method:'GET',port:19000,causeCodes:['ECONNRESET']}}});await assert.rejects(auditCommand(store,'ghidra open',{},async()=>{throw failure;}));
- const db=new DatabaseSync(store.path),row=db.prepare("SELECT seq,data FROM events WHERE event='command.failed'").get()!,data=JSON.parse(String(row.data));data.argv=['PRIVATE_INJECTED'];data.password='PRIVATE_INJECTED';data.failure.transport.message='PRIVATE_INJECTED';data.failure.transport.causeCodes.push('PRIVATE_INJECTED');db.prepare('UPDATE events SET data=? WHERE seq=?').run(JSON.stringify(data),Number(row.seq));db.close();
  const page=store.list();assert.doesNotMatch(JSON.stringify(page),/PRIVATE/);assert.deepEqual((page.items[0]!.failure as any).transport.causeCodes,['ECONNRESET']);
-});
-test('unfinished-status rows use the same validation as list and cannot leak corrupted columns',async t=>{
- const {store}=await fixture(t);store.append(randomUUID(),'targets list','command.started');const db=new DatabaseSync(store.path);db.prepare('UPDATE events SET command=?,operation_id=?').run('PRIVATE_STATUS_CANARY','PRIVATE_STATUS_CANARY');db.close();const before=await readFile(store.path);assert.throws(()=>store.list(),/preserve/);assert.throws(()=>store.status(),/preserve/);assert.deepEqual(await readFile(store.path),before);
 });

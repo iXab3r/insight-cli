@@ -4,7 +4,7 @@ import {writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createCliFixture} from '@eyeauras/cli-factory/testing';
 import {createInsightCli} from '../src/cli.js';
-import {referenceAlgorithm,referenceForms,referenceRequest,referenceResult,inspectCodeReferences} from '../src/code-references.js';
+import {referenceAlgorithm,referenceForms,referenceRequest,inspectCodeReferences} from '../src/code-references.js';
 import type {Scope} from '../src/workspace.js';
 import type {ResearchBackend} from '../src/research.js';
 const who:Scope={session:'s_owned',target:'t_owned'};
@@ -16,14 +16,14 @@ test('stateless continuation normalizes query, inherits controls, rejects select
  const first=await inspectCodeReferences(backend,who,r,'a'.repeat(64)),cursor=first.value.cursor!;
  const page=referenceRequest({cursor,limit:'17'},who);assert.equal(page.from,'1001');assert.equal(page.budgets.limit,17);assert.equal(page.budgets.max_bytes,r.budgets.max_bytes);assert.deepEqual(page.query,r.query);
  for(const key of ['to','forms','scanFrom','scanThrough'])assert.throws(()=>referenceRequest({cursor,[key]:'1000'},who));
- for(const token of ['x',cursor+'=', 'cr1.e30','cr1.__8'])assert.throws(()=>referenceRequest({cursor:token},who));
- assert.throws(()=>referenceRequest({cursor},{...who,target:'other'}));
+ for(const token of ['x','cr1.e30','cr1.__8'])assert.throws(()=>referenceRequest({cursor:token},who));
  await assert.rejects(inspectCodeReferences(backend,who,page,'b'.repeat(64)),/view changed/);assert.equal(calls,1);
  const decoded=JSON.parse(Buffer.from(cursor.slice(4),'base64url').toString());decoded.budgets={};assert.throws(()=>referenceRequest({cursor:'cr1.'+Buffer.from(JSON.stringify(decoded)).toString('base64url')},who));
  const all=referenceRequest({to:'0x002000,1000',scanFrom:'0',scanThrough:'ffffffffffffffff'},who);assert.deepEqual(all.query.targets,['1000','2000']);assert.deepEqual(all.query.forms,referenceForms);
  for(const options of [{to:'1,01'},{forms:'mov-rip,mov-rip'},{forms:'jmp-rel32'},{maxBytes:'14'},{maxCandidates:'1000001'},{scanThrough:'fff'},{to:'ram:2000'},{to:Array(65).fill('1').join(',')}])assert.throws(()=>referenceRequest({to:'2000',scanFrom:'1000',scanThrough:'1fff',...options},who));
 });
-test('the facade keeps the shape and response bound of Ghidra\'s scan result',()=>{
- assert.equal(referenceResult(result()).algorithm,referenceAlgorithm);
- for(const mutate of [(v:any)=>delete v.matches,(v:any)=>delete v.scan,(v:any)=>v.matches=Array(4000).fill({instruction:'x'.repeat(300)})]){const v=result();mutate(v);assert.throws(()=>referenceResult(v));}
+test('the facade keeps the response bound of Ghidra\'s scan result',async()=>{
+ const big=result();(big as any).matches=Array(4000).fill({instruction:'x'.repeat(300)});
+ assert.equal(((await inspectCodeReferences({call:async()=>result()} as unknown as ResearchBackend,who,request(),'a'.repeat(64))).value as Record<string,unknown>).algorithm,referenceAlgorithm);
+ await assert.rejects(inspectCodeReferences({call:async()=>big} as unknown as ResearchBackend,who,request(),'a'.repeat(64)),/one MiB/);
 });

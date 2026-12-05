@@ -36,19 +36,9 @@ export function transportDiagnostic(error:unknown,phase:TransportPhase,method:st
  const name=field(error,'name');
  return {phase,method,port,...(typeof name==='string'&&names.has(name)?{errorName:name}:{}),causeCodes:[...codes],...(status!==undefined?{httpStatus:status}:{})};
 }
-/** Revalidate even our own error results before persisting any structured diagnostics. */
+/** The code and transport diagnostic (built by transportDiagnostic) of one of our own errors, for the audit. */
 export function diagnosticFailure(error:unknown):Record<string,unknown>|undefined {
- try{
  if(!(error instanceof CliError)||!errorCodes.has(error.code))return undefined;
- const result:Record<string,unknown>={code:error.code},raw=field(error.result,'transport')??field(field(error.result,'detail'),'transport');
- const phase=field(raw,'phase'),method=field(raw,'method'),port=field(raw,'port');
- if(typeof phase!=='string'||!['fetch','body','status'].includes(phase)||typeof method!=='string'||!['GET','POST'].includes(method)||!Number.isSafeInteger(port)||Number(port)<0||Number(port)>65535)return result;
- const name=field(raw,'errorName'),codes=field(raw,'causeCodes'),status=field(raw,'httpStatus'),safeCodes:string[]=[];
- const length=field(codes,'length');
- if(array(codes)&&typeof length==='number')for(let i=0;i<4&&i<length;i++){const code=field(codes,String(i));if(typeof code==='string'&&networkCodes.has(code))safeCodes.push(code);}
- result.transport={phase,method,port,...(typeof name==='string'&&names.has(name)?{errorName:name}:{}),
-  causeCodes:safeCodes,
-  ...(Number.isInteger(status)&&Number(status)>=100&&Number(status)<=599?{httpStatus:status}:{})};
- return result;
- }catch{return undefined;}
+ const transport=field(error.result,'transport')??field(field(error.result,'detail'),'transport');
+ return {code:error.code,...(transport&&typeof transport==='object'?{transport}:{})};
 }

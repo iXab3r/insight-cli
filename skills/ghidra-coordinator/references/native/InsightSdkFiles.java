@@ -124,8 +124,10 @@ class InsightSdkFiles {
     static Object archive(Program program,JsonObject p) throws Exception {
         JsonArray names=p.getAsJsonArray("types");if(names==null||names.isEmpty()||names.size()>256)throw new IllegalArgumentException("Choose 1–256 type paths");
         try(FileDataTypeManager archive=FileDataTypeManager.createFileArchive(Path.of(text(p,"output")).toFile(),program.getLanguageID(),program.getCompilerSpec().getCompilerSpecID())){
-            int transaction=archive.startTransaction("Export selected types");try{for(JsonElement name:names){DataType type=program.getDataTypeManager().getDataType(name.getAsString());if(type==null)throw new IllegalArgumentException("Type path does not exist");archive.resolve(type,DataTypeConflictHandler.DEFAULT_HANDLER);}}finally{archive.endTransaction(transaction,true);}
-            archive.save();List<Object> types=new ArrayList<>();for(JsonElement name:names){DataType copied=archive.getDataType(name.getAsString());types.add(Map.of("path",copied.getPathName(),"size",copied.getLength()));}
+            List<Object> types=new ArrayList<>();
+            int transaction=archive.startTransaction("Export selected types");try{for(JsonElement name:names){DataType type=program.getDataTypeManager().getDataType(name.getAsString());if(type==null)throw new IllegalArgumentException("Type path does not exist");
+                DataType copied=archive.resolve(type,DataTypeConflictHandler.DEFAULT_HANDLER);types.add(Map.of("path",copied.getPathName(),"size",copied.getLength()));}}finally{archive.endTransaction(transaction,true);}
+            archive.save();
             return Map.of("state","exported","format","GDT","archive_id",archive.getUniversalID().toString(),"types",types);
         }
     }

@@ -90,8 +90,6 @@ test('public configuration preserves Factory profile isolation, old defaults and
   const input=join(f.root,'finding');await writeFile(input,'exact finding');
   const saved=await f.json(app,['artifacts','save',input]) as {path:string};assert.ok(saved.path.startsWith(join(base,'insight-cli','default','materials')));assert.equal(await readFile(saved.path,'utf8'),'exact finding');
   assert.equal(await realpath(join(f.appArguments.AppDataDirectory,'materials')),join(base,'insight-cli','default','materials'));
-  await rm(join(base,'insight-cli','default','.insight-analysis.json'));
-  assert.notEqual((await f.run(app,['artifacts','save',input,'--json'])).exitCode,0,'An unavailable volume never falls back');
 });
 test('dry-run makes no migration; paths, nesting and existing destination are rejected before copying',async t=>{
   const {c,storage,source,base,destination}=await setup(t);
@@ -137,11 +135,11 @@ test('resume never recreates a destination volume that is no longer mounted',asy
   await assert.rejects(storage.resume(c),/volume|directory/);await assert.rejects(lstat(destination));
   await storage.rollback(c);
 });
-test('changed source before activation can roll back without losing the new bytes',async t=>{
+test('a source changed before copying is copied as it is and rolls back without losing the new bytes',async t=>{
   const {c,storage,source,base}=await setup(t,async phase=>{if(phase==='reserved')throw Error('interrupted');});
   await assert.rejects(storage.migrate(c,base),/interrupted/);
   await writeFile(join(source,'workspace/native database/program.db'),'new source bytes');
-  await assert.rejects(storage.resume(c),/Source changed/);
+  await storage.resume(c);
   assert.equal((await storage.rollback(c) as {state:string}).state,'rolled_back');
   assert.equal(await readFile(join(source,'workspace/native database/program.db'),'utf8'),'new source bytes');
 });

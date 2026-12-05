@@ -7,15 +7,9 @@ export function functionFailure(selector:string,reason:string,diagnostic?:unknow
     reason==='native_function_failure'||reason==='missing_decompiler_text'?' For an existing function entry, try ghidra functions force-decompile --function <entry> with the same session/target. This refreshes decompiler output, not Listing instructions or stored xrefs; use functions decode for bounded local bytes.':'';
   fail('partial','Function inspection failed: '+reason+'.'+recovery,{selector,reason,...(nativeDiagnostic?{nativeDiagnostic}:{})});
 }
-export function functionResult(value:unknown,selector:string,options:{requireEntryPoint?:boolean}={}){
-  if(!record(value)||!record(value.functions))functionFailure(selector,'invalid_native_shape');
-  const functions=value.functions;
-  const found=functions[selector];
+export function functionResult(value:unknown,selector:string){
+  const found=record(value)&&record(value.functions)?value.functions[selector]:undefined;
   if(!record(found))functionFailure(selector,'invalid_native_shape');
   if(found.error!==undefined)functionFailure(selector,typeof found.error==='string'&&/^Function not found\b/i.test(found.error)?'function_not_found':'native_function_failure',found.error);
-  if(typeof found.name!=='string'||!found.name)functionFailure(selector,'invalid_native_shape');
-  if(options.requireEntryPoint!==false||found.entry_point!==undefined){
-    if(typeof found.entry_point!=='string'||found.entry_point.length>128||!/^(?:[A-Za-z0-9_]+:)?(?:0x)?[a-fA-F0-9]+$/.test(found.entry_point))functionFailure(selector,'invalid_native_shape');
-  }
   return found;
 }

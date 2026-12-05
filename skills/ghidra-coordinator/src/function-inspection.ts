@@ -36,7 +36,7 @@ export async function inspectFunctions(backend:ResearchBackend,scope:Scope,param
     const provenance=located?.resolution?{...(located.entry?{entry_point:located.entry}:{}),resolution:{...located.resolution,requestedAddress:selector}}:{};
     if(located?.reason){output[selector]={status:located.status??'not_found',selector,reason:located.reason,error:'No function was selected by the explicit address-resolution policy.',...provenance};continue;}
     let found:Record<string,unknown>;
-    try{found=functionResult({functions:{[selected]:functions[selected]}},selected,{requireEntryPoint:Boolean(entries)||!selectedFields.length||selectedFields.includes('entry_point')});}
+    try{found=functionResult({functions:{[selected]:functions[selected]}},selected);}
     catch(error){if(!(error instanceof CliError))throw error;const detail=object(error.result);output[selector]={error:error.message,...detail,...provenance,...(entries?{selector}:{}),status:detail.reason==='function_not_found'?'not_found':'failed'};continue;}
     const row:Record<string,unknown>={...found,...provenance,status:'success'};
     if(typeof row.decompiled_code==='string'){

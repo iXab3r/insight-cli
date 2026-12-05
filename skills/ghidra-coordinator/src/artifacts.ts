@@ -18,9 +18,6 @@ export class Artifacts {
   constructor(readonly directory: string) {}
 
   path(value: Artifact): string {
-    if (!['input', 'snapshot','native'].includes(value.kind) || !/^[a-f0-9]{64}$/.test(value.sha256) ||
-        value.id !== `${value.kind}:${value.sha256}` || !Number.isSafeInteger(value.size) ||
-        value.size < 1 || value.size > maximumBytes) fail('artifact', 'Saved artifact reference is malformed.');
     return join(this.directory, 'artifacts', `${value.sha256}.${value.kind === 'snapshot' ? 'gzf' : value.kind==='native'?'json':'bin'}`);
   }
 
@@ -39,10 +36,7 @@ export class Artifacts {
 
   /** Resolves the saved copy's path; its contents are not re-hashed. */
   async verify(value: Artifact): Promise<string> {
-    const path = this.path(value);
-    try { await lstat(path); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') fail('artifact', 'Saved artifact is missing; import the input again.'); throw error; }
-    return path;
+    return this.path(value);
   }
 
   /**

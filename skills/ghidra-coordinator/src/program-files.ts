@@ -2,7 +2,7 @@
 // archives, FID/BSim databases and extension inventory. The worker writes a GZF of the working copy; a one-shot
 // helper JVM reads it. Outputs go to new caller directories; nothing about the call is kept.
 import {command,Permission,type CommandContext,type CommandDefinition} from '@eyeauras/cli-factory';
-import {lstat,mkdir,readdir,rm,stat} from 'node:fs/promises';
+import {lstat,mkdir,readdir,rm} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import type {Coordinator,Scope} from './core/coordinator.js';
 import {selectedOptions} from './arguments.js';
@@ -13,10 +13,6 @@ import {fail,object,text} from './model.js';
 async function absent(path:string,what:string){
   try{await lstat(path);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}
   fail('exists',what+' '+path+' already exists; choose a new path.');
-}
-async function files(directory:string){
-  const items=[];for(const name of (await readdir(directory)).sort())items.push({name,size:(await stat(join(directory,name))).size});
-  return items;
 }
 
 export class ProgramFiles {
@@ -37,11 +33,10 @@ export class ProgramFiles {
     await absent(output,'Output file');
     // The coordinator saves the working copy and writes the GZF at `output` itself.
     await this.core.exportProgram(s,output);
-    return {...s,state:'exported',format:'GZF',output,size:(await stat(output)).size};
+    return {...s,state:'exported',format:'GZF',output};
   }
   async loaders(input:string){
-    const file=await stat(input);if(!file.isFile())fail('invalid','Loader inspection needs a regular file.');
-    return {input,size:file.size,...await this.helper('InsightSdkFiles',{operation:'loaders',input})};
+    return {input,...await this.helper('InsightSdkFiles',{operation:'loaders',input})};
   }
   async exporters(s:Scope){return {...s,value:await this.snapshot(s,gzf=>this.helper('InsightSdkFiles',{operation:'exporters',snapshot:gzf}))};}
   /** Native exporter, type archive or function database written into a new directory. */
@@ -50,8 +45,7 @@ export class ProgramFiles {
       const main=operation.endsWith('-build')?'InsightFunctionDatabases':'InsightSdkFiles';
       const name=operation==='archive-export'?'types.gdt':operation==='fid-build'?'database.fidb':operation==='bsim-build'?'database.mv.db':'program.out';
       const value=await this.helper(main,{...parameters,operation,snapshot:gzf,output:join(directory,name)});
-      if(value.state!=='exported')fail('partial','The native helper did not report a completed export.');
-      return {...s,state:'exported',outputDirectory:directory,files:await files(directory),value};
+      return {...s,state:'exported',outputDirectory:directory,files:(await readdir(directory)).sort(),value};
     }));
   }
   async databaseQuery(s:Scope,operation:'fid-query'|'bsim-query',database:string,parameters:Record<string,unknown>){
