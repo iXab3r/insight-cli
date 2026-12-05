@@ -1,8 +1,8 @@
 using Cake.Frosting;
 
 [TaskName("Default")]
-[TaskDescription("Build and run the offline tests.")]
-[IsDependentOn(typeof(TestTask))]
+[TaskDescription("Compile.")]
+[IsDependentOn(typeof(CompileTask))]
 public sealed class DefaultTask : FrostingTask<BuildContext>
 {
 }

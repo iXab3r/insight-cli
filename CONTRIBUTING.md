@@ -16,15 +16,12 @@ The build is Cake Frosting: `dotnet run --project build.csproj -- --target=<Task
 
 | Task | Does |
 | --- | --- |
-| `Build` | `npm ci`, compile, prepare package resources (npm README, skill references and `skill-bundle`, `.cli-package-build.json`) |
-| `Test` (default) | `Build`, then the offline tests |
+| `Compile` (default) | `npm ci`, compile, prepare package resources, run the offline tests, lay out the package tree in `output/package` |
+| `PrepareRelease` | Pack `output/package` with its bundled locked dependencies into `output/release/*.tgz` |
+| `Publish` | Stage `output/release/*.tgz` on npm with `NPM_TOKEN`; the owner approves the stage on npm |
+| `Build`, `Test` | The compile and test parts of `Compile` |
 | `SyncReadme` | Write the npm README from the root README |
-| `CacheFactory` | Put the locked keyring archives of all platforms into the npm cache (network) |
-| `Pack` | Pack the standalone tarball with its bundled runtime graph into `artifacts/` |
-| `PackageTest` | `Pack`, then install it offline into isolated project and global prefixes and exercise it |
-| `Package` | `Test` and `PackageTest` |
 | `Version --package-version=x.y.z` | Set the version in the package, lock entry and skill headings |
-| `Release --release-mode=verify\|dry-run\|stage\|verify-registry` | CI release entry (below) |
 
 `npm test` runs only offline synthetic scenarios: no Ghidra, no network, no existing profile.
 To run one compiled test file after a build:
@@ -77,8 +74,6 @@ is refused when the next owner starts.
 
 ## Packaging and release
 
-`CacheFactory` fetches the platform-specific keyring archives once (network); `Pack` then builds the
-tarball offline from the npm cache and `PackageTest` checks an isolated installation. Releases go
-through the `Release` task, which runs these steps in a clean environment with the pinned npm and
-writes its manifest and receipt to `output/release`; do not publish npm packages as part of a
-source PR.
+CI on Vivarium runs the same three stages as jobs: Compile → Prepare release → Publish. Each stage
+takes the previous one's artifact (`package.zip`, then the `.tgz`). Publish stages the version on npm;
+it is public after the owner's 2FA approval. Do not publish npm packages as part of a source PR.

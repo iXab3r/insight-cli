@@ -8,27 +8,23 @@ public sealed class BuildContext : FrostingContext
     public string RepoRoot { get; }
     /// The CLI workspace (`@eyeauras/insight-cli`).
     public string PackageRoot { get; }
-    /// Packed tarballs (`artifacts/`).
-    public string ArtifactsDirectory { get; }
-    /// verify, dry-run, stage or verify-registry (`--release-mode`).
-    public string ReleaseMode { get; }
+    /// The prepared package tree: Compile's artifact and PrepareRelease's input.
+    public string PackageOutput => Path.Combine(RepoRoot, "output", "package");
+    /// The packed tarball: PrepareRelease's artifact and Publish's input.
+    public string ReleaseOutput => Path.Combine(RepoRoot, "output", "release");
     /// `--package-version` for the Version task.
     public string? PackageVersion { get; }
-    /// Applied to every command; a null value removes the variable. The release replaces it with a clean environment.
+    /// Applied to every command; a null value removes the variable.
     public Dictionary<string, string?> CommandEnvironment { get; set; } = NewEnvironment();
 
     /// Environment variable names are case-insensitive on Windows.
     public static Dictionary<string, string?> NewEnvironment() =>
         new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-    /// The `npm pack --json` entry of the tarball packed in this run.
-    public PackedArchive? Packed { get; set; }
 
     public BuildContext(ICakeContext context) : base(context)
     {
         RepoRoot = FindRepoRoot();
         PackageRoot = Path.Combine(RepoRoot, "skills", "ghidra-coordinator");
-        ArtifactsDirectory = Path.Combine(RepoRoot, "artifacts");
-        ReleaseMode = context.Arguments.GetArgument("release-mode") ?? System.Environment.GetEnvironmentVariable("RELEASE_MODE") ?? "verify";
         PackageVersion = context.Arguments.GetArgument("package-version");
     }
 

@@ -94,4 +94,4 @@ node skills/ghidra-coordinator/dist/src/bin.js --help
 | `…/runtime/` | Tool catalog (`toolbox.json`), pinned distributions and native helper binaries |
 | `vendor/` | Note on Factory provenance; Factory Core and IPC now come from npm |
 | `docs/` | [Hub design](docs/HUB.md) |
-| `build.csproj`, `build/` | Cake Frosting build: `Build`, `Test`, `Pack`, `PackageTest`, `Release` (CI entry); see [Contributing](CONTRIBUTING.md) |
+| `build.csproj`, `build/` | Cake Frosting build: `Compile`, `PrepareRelease`, `Publish`; see [Contributing](CONTRIBUTING.md) |

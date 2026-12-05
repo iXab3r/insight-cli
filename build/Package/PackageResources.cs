@@ -36,7 +36,7 @@ public static partial class PackageResources
 
     /// Factory's `.cli-package-build.json` names the packaged files; Factory owns its format.
     public static Task WriteBuildManifest(BuildContext context, string packageRoot) =>
-        context.Run("node", ["-e", "import('@eyeauras/cli-factory-ipc/build').then(m=>m.writePackageBuildManifest(process.argv[1]))", packageRoot]);
+        context.Run("node", ["-e", "import('@eyeauras/cli-factory-ipc/build').then(m=>m.writePackageBuildManifest(process.argv[1]))", packageRoot], packageRoot);
 
     /// Copies each skill's declared resources next to it and collects every skill with the files it links into `skill-bundle`.
     public static void PrepareToolbox(string root)
