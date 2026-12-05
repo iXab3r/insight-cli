@@ -4,16 +4,27 @@ Read [AGENTS](AGENTS.md) first. The [README](README.md) has the repository map.
 
 ## Build and test
 
-Use Node 24+.
+Use Node 24+ and, for the build, .NET 10.
 
 ```sh
 npm ci                 # locked dependencies (separate from offline execution)
-npm run build          # compiles skills/ghidra-coordinator to dist/ and prepares package resources
-npm test               # build, offline unit tests, release/admission checks
+npm run build          # compiles skills/ghidra-coordinator to dist/ (TypeScript only)
+npm test               # compile, then the offline tests
 ```
 
-The same steps run through Cake Frosting (.NET 10): `dotnet run --project build.csproj -- --target=Test`
-(also `Build`, `Package`, and `Release --release-mode=verify|dry-run|stage|verify-registry` for CI).
+The build is Cake Frosting: `dotnet run --project build.csproj -- --target=<Task>`.
+
+| Task | Does |
+| --- | --- |
+| `Build` | `npm ci`, compile, prepare package resources (npm README, skill references and `skill-bundle`, `.cli-package-build.json`) |
+| `Test` (default) | `Build`, then the offline tests |
+| `SyncReadme` | Write the npm README from the root README |
+| `CacheFactory` | Put the locked keyring archives of all platforms into the npm cache (network) |
+| `Pack` | Pack the standalone tarball with its bundled runtime graph into `artifacts/` |
+| `PackageTest` | `Pack`, then install it offline into isolated project and global prefixes and exercise it |
+| `Package` | `Test` and `PackageTest` |
+| `Version --package-version=x.y.z` | Set the version in the package, lock entry and skill headings |
+| `Release --release-mode=verify\|dry-run\|stage\|verify-registry` | CI release entry (below) |
 
 `npm test` runs only offline synthetic scenarios: no Ghidra, no network, no existing profile.
 To run one compiled test file after a build:
@@ -55,20 +66,19 @@ is refused when the next owner starts.
 ## Change rules
 
 - Public command changes include skill/reference updates in the same change.
-- The root README is canonical. After editing it run `node scripts/sync-package-readme.mjs` to
-  update the npm copy with GitHub links; builds reject a stale copy.
+- The root README is canonical. After editing it run the `SyncReadme` task (`Build` does too) to
+  update the npm copy with GitHub links, and commit both.
 - Do not commit AppData, personal runtime paths, private logs or credentials.
 - Factory Core and IPC (`@eyeauras/cli-factory`, `@eyeauras/cli-factory-ipc`) are exact npm
   versions released together; IPC pins the same Core. Upgrade both in the root and the skill
   workspace and resolve the lockfile from `https://registry.npmjs.org/` (for example
-  `npm install --registry https://registry.npmjs.org/ --@eyeauras:registry=https://registry.npmjs.org/`);
-  packaging refuses another registry or a mismatched pair.
+  `npm install --registry https://registry.npmjs.org/ --@eyeauras:registry=https://registry.npmjs.org/`).
 - Prepared dependency artifacts need license and exact upstream source/hash provenance.
 
 ## Packaging and release
 
-`npm run cache:factory` downloads the Factory archives and platform-specific keyring binaries once
-(network) and checks them against the lockfile integrity;
-then `npm run pack:cli` prepares immutable artifacts offline and `npm run test:package` checks an
-isolated installation. Releases go through the Cake `Release` task; do not publish npm packages
-as part of a source PR.
+`CacheFactory` fetches the platform-specific keyring archives once (network); `Pack` then builds the
+tarball offline from the npm cache and `PackageTest` checks an isolated installation. Releases go
+through the `Release` task, which runs these steps in a clean environment with the pinned npm and
+writes its manifest and receipt to `output/release`; do not publish npm packages as part of a
+source PR.

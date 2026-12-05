@@ -9,11 +9,8 @@
   ],
   "scripts": {
     "build": "npm run build --workspaces",
-    "test": "npm run build && node --test skills/ghidra-coordinator/dist/tests/*.test.js && npm run test:release",
-    "test:release": "node --test scripts/tests/*.test.mjs",
-    "pack:cli": "node scripts/pack-cli.mjs",
-    "cache:factory": "node scripts/factory-bundle.mjs --cache",
-    "test:package": "node scripts/test-package.mjs"
+    "test": "npm run build && npm run test:node",
+    "test:node": "node --test skills/ghidra-coordinator/dist/tests/*.test.js scripts/tests/*.test.mjs"
   },
   "engines": {
     "node": ">=24"

@@ -92,7 +92,7 @@ node skills/ghidra-coordinator/dist/src/bin.js --help
 | `…/tests/` | Offline `node:test` suites, compiled to `dist/tests` |
 | `…/SKILL.md`, `…/skills/` | Agent skill entrypoint and short per-tool skills shipped in the package |
 | `…/runtime/` | Tool catalog (`toolbox.json`), pinned distributions and native helper binaries |
-| `scripts/` | Build, packaging and release |
+| `scripts/` | Helper scripts (native helper builds, tool distributions) and their tests |
 | `vendor/` | Note on Factory provenance; Factory Core and IPC now come from npm |
 | `docs/` | [Hub design](docs/HUB.md) |
-| `build.csproj`, `build/` | Cake Frosting build: `Build`, `Test`, `Package`, `Release` (CI entry) |
+| `build.csproj`, `build/` | Cake Frosting build: `Build`, `Test`, `Pack`, `PackageTest`, `Release` (CI entry); see [Contributing](CONTRIBUTING.md) |

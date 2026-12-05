@@ -1,13 +1,9 @@
 using Cake.Frosting;
 
 [TaskName("Package")]
-[TaskDescription("Pack the CLI and check an isolated install of the package.")]
+[TaskDescription("Offline tests, the packed tarball and its isolated install check.")]
 [IsDependentOn(typeof(TestTask))]
-public sealed class PackageTask : AsyncFrostingTask<BuildContext>
+[IsDependentOn(typeof(PackageTestTask))]
+public sealed class PackageTask : FrostingTask<BuildContext>
 {
-    public override async Task RunAsync(BuildContext context)
-    {
-        await context.Npm("run", "cache:factory");
-        await context.Npm("run", "test:package");
-    }
 }
