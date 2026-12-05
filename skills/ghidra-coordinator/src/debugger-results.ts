@@ -3,12 +3,6 @@ import {object,fail,text} from './model.js';
 import {publicAddress} from './research.js';
 const array=(raw:unknown)=>{if(!Array.isArray(raw))fail('partial','Debugger inventory is absent.');return raw.map(object);};
 const count=(value:unknown)=>{if(!Number.isSafeInteger(value)||Number(value)<0)fail('partial','Debugger count is invalid.');};
-export function debuggerExecutionSettled(operation:string,before:Record<string,unknown>,after:Record<string,unknown>){
-  if(after.target_connected!==true)return false;
-  const advanced=/^\d+$/.test(String(after.snap))&&/^\d+$/.test(String(before.snap))&&BigInt(String(after.snap))>BigInt(String(before.snap));
-  if(operation==='resume')return after.execution_state==='RUNNING'||after.execution_state==='STOPPED'&&advanced;
-  return after.execution_state==='STOPPED'&&(operation!=='step'||advanced);
-}
 export function debuggerResult(operation:string,p:Record<string,unknown>,raw:unknown){
   if(['launch_offers','traces','modules','list_breakpoints','stack_trace'].includes(operation)){
     const rows=array(raw);for(const row of rows){

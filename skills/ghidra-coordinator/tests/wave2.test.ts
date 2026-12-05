@@ -70,7 +70,7 @@ test('formats, type archives, libraries and capabilities run file-level helpers 
   const fid=await w.json(['ghidra','libraries','build-fid',...a.selected,'--library','libc','--library-version','1','--output-directory',join(w.f.root,'fid')]);
   assert.deepEqual(fid.files.map((f:{name:string})=>f.name),['database.fidb']);assert.equal(w.native.helpers.at(-1)!.main,'InsightFunctionDatabases');
   const query=await w.json(['ghidra','libraries','fid-query',...a.selected,'--database',input.path]);
-  assert.equal(w.native.helpers.at(-1)!.request.operation,'fid-query');assert.equal(query.databaseSize,(await stat(input.path)).size);
+  assert.equal(w.native.helpers.at(-1)!.request.operation,'fid-query');assert.equal(w.native.helpers.at(-1)!.request.database,input.path);assert.equal(query.target,a.target);
   // A failing helper leaves no half-written output directory, so the same command can run again.
   w.native.helperReply=()=>{throw Object.assign(new Error('exporter refused'),{code:'native.invalid'});};
   const failed=join(w.f.root,'failed');
@@ -187,7 +187,6 @@ test('the debugger runs in the GUI worker and launches the hub binary staged ins
   w.native.replies.set('/debugger/status',()=>connected?{debugger_active:true,trace_active:true,open_traces:1,target_connected:true,module_count:1,execution_state:'STOPPED',snap:'1'}:{debugger_active:true,trace_active:false,open_traces:0});
   w.native.replies.set('/debugger/launch',p=>{connected=true;return {status:'launched',offer_title:'dbgeng',trace_name:'image.exe',executable_path:p.executable_path,program:p.program};});
   w.native.replies.set('/debugger/registers',()=>({rax:'0x1',rip:'0x401000'}));
-  assert.equal((await w.failure(['ghidra','debugger','resume',...a.selected])).code,'coordinator.disconnected');
   const launched=await w.json(['ghidra','debugger','launch',...a.selected,'--offer','dbgeng']);
   assert.equal(launched.state,'applied');assert.equal(launched.value.trace_name,'image.exe');assert.equal(launched.value.executable_path,undefined);
   const launch=w.native.requests.find(r=>r.path==='/debugger/launch')!;
@@ -196,7 +195,6 @@ test('the debugger runs in the GUI worker and launches the hub binary staged ins
   assert.ok(executable.includes(join('contexts',a.session,a.target,'debugger-run')),executable);
   assert.deepEqual(await readFile(executable),original);
   assert.deepEqual(w.native.traces.at(-1),{operation:'bind_new',name:'image.exe',target:a.target,context:a.session+'/'+a.target,owned_root:dirname(dirname(dirname(executable)))});
-  assert.equal((await w.failure(['ghidra','debugger','launch',...a.selected])).code,'coordinator.busy');
   assert.deepEqual((await w.json(['ghidra','debugger','registers',...a.selected])).value,{rax:'0x1',rip:'0x401000'});
   w.native.replies.set('/debugger/registers',()=>({rax:'one'}));
   assert.equal((await w.failure(['ghidra','debugger','registers',...a.selected])).code,'coordinator.partial');

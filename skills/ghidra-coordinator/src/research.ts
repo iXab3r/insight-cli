@@ -191,11 +191,11 @@ export class Research {
       return logicalPrograms(value,new Map([[program,selected],['program',selected],[peer,otherScope],[peer.slice(1),otherScope]]));
     });
   }
-  /** Copies documentation from another context into this working copy (Ghidra's merge_program_documentation) and saves it. */
+  /** Copies documentation from another context into this working copy (Ghidra's merge_program_documentation). */
   async transfer(selected:Scope,source:Scope,dryRun:boolean):Promise<unknown> {
     const value=await this.peer(selected,source,async(worker,peer)=>{
       const result=transferResult(await worker.request('POST','/merge_program_documentation',{source:peer,target:worker.program??'/'+selected.target+'.bin',dry_run:dryRun}),dryRun);
-      if(!dryRun)await worker.save();return result;
+      return result;
     });
     return {...selected,source,state:dryRun?'preview':'applied',value};
   }
@@ -260,27 +260,24 @@ export class Research {
     const values=comments(await this.read(selected,'/get_comment',{address:at}));
     return {...selected,address:publicAddress(at),...(kind?{kind,text:values[kind]}:{comments:values})};
   }
-  /** Renames a function or sets a comment and saves the working copy. */
+  /** Renames a function or sets a comment; stop, merge, close and export save the working copy. */
   async edit(selected: Scope, at: string, field: 'function.name'|`comment.${ReturnType<typeof commentKind>}`, value: string|null) {
     at=address(at);
     return this.using(selected,async(_backend,worker)=>{
       const changed=object(await worker.request('POST',field==='function.name'?'/rename_function':'/set_comment',
         field==='function.name'?{old_name:at,new_name:value,strict_mode:'off'}:{address:at,type:field.slice(8),comment:value??''}));
       if(changed.status!=='success'&&changed.success!==true)fail('partial','Editing operation was not acknowledged'+(typeof changed.error==='string'?': '+changed.error.slice(0,500):'.'));
-      await worker.save();
       return {...selected,address:publicAddress(at),field,value,state:'applied',sharedState:'pending'};
     });
   }
-  /** Runs one program change on the worker, checks its acknowledgement and saves the working copy. */
-  async mutate(selected:Scope,operation:string,parameters:Record<string,unknown>,verify:(backend:ResearchBackend,result:Record<string,unknown>)=>Promise<unknown>=async(_b,r)=>r) {
-    return this.using(selected,async(backend,worker)=>{
+  /** Runs one program change on the worker and checks its acknowledgement. */
+  async mutate(selected:Scope,operation:string,parameters:Record<string,unknown>) {
+    return this.using(selected,async(_backend,worker)=>{
       const raw=await this.route(selected,worker,'POST',operation,parameters);
       const response=raw&&typeof raw==='object'&&!Array.isArray(raw)?object(raw):{output:raw};
       if(['rejected','partial','failed','error'].includes(String(response.status))||response.success===false)
         fail(operation.startsWith('/sdk/')?'rejected':'partial','Program operation reported a rejected or incomplete effect.',{...selected,response});
-      const value=await verify(backend,response);
-      await worker.save();
-      return {...selected,state:'applied',sharedState:'pending',value};
+      return {...selected,state:'applied',sharedState:'pending',value:response};
     });
   }
 }

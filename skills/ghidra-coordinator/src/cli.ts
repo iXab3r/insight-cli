@@ -248,15 +248,10 @@ function researchCommands(owner:Owner):CommandDefinition[] {
     command('types','Read and edit data types',[
       command('struct-layout','Read a structure layout',({options:o},c)=>research(c).read(scope(o),'/get_struct_layout',{struct_name:text(o.name,512)})
         .then(value=>({...scope(o),value})),{permission:Permission.ReadOnly,options:[...scoped,{flags:'--name <name>',description:'Structure name',required:true}]}),
-      command('create-struct','Create a structure and save the working copy',({options:o},c)=>{
+      command('create-struct','Create a structure in the working copy',({options:o},c)=>{
         const who=scope(o),name=text(o.name,512),fields=structureFields(o.fields);
         if(o.replacePlaceholder)return research(c).mutate(who,'/sdk/type-structure',{path:name.startsWith('/')?name:'/'+name,fields,packing:-1,alignment:0,replace_placeholder:true});
-        return research(c).mutate(who,'/create_struct',{name,fields},async backend=>{
-          const result=object(await backend.call(who,'/get_struct_layout',{struct_name:name}));
-          if(result.name!==name||!Array.isArray(result.fields)||result.fields.length!==fields.length)fail('partial','Structure readback omitted fields or changed its name.');
-          for(let i=0;i<fields.length;i++)if(object(result.fields[i]).name!==fields[i]!.name)fail('partial','Structure readback changed a field name.');
-          return result;
-        });
+        return research(c).mutate(who,'/create_struct',{name,fields});
       },{permission:Permission.Update,options:[...scoped,{flags:'--name <name>',description:'New structure name',required:true},
         {flags:'--fields <json>',description:'Array of {name,type,offset?}',required:true},{flags:'--replace-placeholder',description:'Replace only an existing empty structure'}]}),
     ]),

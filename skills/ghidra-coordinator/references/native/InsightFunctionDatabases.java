@@ -20,25 +20,30 @@ import java.util.concurrent.TimeUnit;
 /** Genuine FID and embedded BSim/H2; no custom hash results are relabeled as database matches. */
 class InsightFunctionDatabases {
     static String text(JsonObject p,String key){return p.has(key)?p.get(key).getAsString():"";}
-    static void bounded(Program p){if(p.getFunctionManager().getFunctionCount()>1000)throw new IllegalArgumentException("Database workflow accepts at most 1000 functions per input");}
+    /** FID's active-file selection is JVM-wide; the host runs requests concurrently, so FID work is serialized. */
+    static final Object FID=new Object();
     static void only(FidFile file){for(FidFile candidate:FidFileManager.getInstance().getFidFiles())candidate.setActive(candidate.equals(file));}
     static Map<String,Object> library(LibraryRecord value){return Map.of("name",value.getLibraryFamilyName(),"version",value.getLibraryVersion(),"variant",value.getLibraryVariant(),
         "ghidra",value.getGhidraVersion(),"language",value.getGhidraLanguageID().toString(),"compiler",value.getGhidraCompilerSpecID().toString());}
-    static Object fidBuild(JsonObject p,TaskMonitor monitor)throws Exception{
+    static void delete(Path root)throws Exception{try(var paths=Files.walk(root)){for(Path path:paths.sorted(Comparator.reverseOrder()).toList())Files.deleteIfExists(path);}}
+    static Object fidBuild(JsonObject p,TaskMonitor monitor)throws Exception{synchronized(FID){
         Path output=Path.of(text(p,"output")),projectRoot=Files.createTempDirectory(Path.of(System.getProperty("java.io.tmpdir")),"fid-source-");Object consumer=new Object();Program program=null;GhidraProject project=null;
         var manager=FidFileManager.getInstance();manager.createNewFidDatabase(output.toFile());var file=manager.addUserFidFile(output.toFile());only(file);
         try(FidDB database=file.getFidDB(true)){
             project=GhidraProject.createProject(projectRoot.toString(),"project",false);var domainFile=project.getProjectData().getRootFolder().createFile("LibraryInput",Path.of(text(p,"snapshot")).toFile(),monitor);
-            program=(Program)domainFile.getDomainObject(consumer,true,false,monitor);bounded(program);
+            program=(Program)domainFile.getDomainObject(consumer,true,false,monitor);
             FidService service=new FidService();
             var result=service.createNewLibraryFromPrograms(database,text(p,"library"),text(p,"version"),"insight-snapshot",List.of(domainFile),null,program.getLanguageID(),List.of(),List.of(),monitor);
             database.saveDatabase("Owned snapshot library",monitor);
             return Map.of("state","exported","format","FID","library",library(result.getLibraryRecord()),"included",result.getTotalAdded(),"excluded",result.getTotalExcluded(),"attempted",result.getTotalAttempted(),"source_sha256",program.getExecutableSHA256());
-        }finally{if(program!=null)program.release(consumer);if(project!=null)project.close();}
-    }
-    static Object fidQuery(Program program,JsonObject p,TaskMonitor monitor)throws Exception{
-        bounded(program);Path copy=Path.of(System.getProperty("java.io.tmpdir"),"query.fidb");Files.copy(Path.of(text(p,"database")),copy);
-        var file=FidFileManager.getInstance().addUserFidFile(copy.toFile());only(file);FidService service=new FidService();
+        }finally{if(program!=null)program.release(consumer);if(project!=null)project.close();manager.removeUserFile(file);delete(projectRoot);}
+    }}
+    static Object fidQuery(Program program,JsonObject p,TaskMonitor monitor)throws Exception{synchronized(FID){
+        var manager=FidFileManager.getInstance();var file=manager.addUserFidFile(Path.of(text(p,"database")).toFile());
+        try{only(file);return fidMatches(program,file,p,monitor);}finally{manager.removeUserFile(file);}
+    }}
+    static Object fidMatches(Program program,FidFile file,JsonObject p,TaskMonitor monitor)throws Exception{
+        FidService service=new FidService();
         if(!service.canProcess(program.getLanguage()))throw new IllegalArgumentException("FID does not support this language");
         if(p.has("function")){var address=program.getAddressFactory().getAddress(text(p,"function"));Function function=address==null?null:program.getFunctionManager().getFunctionAt(address);
             if(function==null)throw new IllegalArgumentException("No function starts at the query address");
@@ -64,8 +69,12 @@ class InsightFunctionDatabases {
         }finally{if(!ready)generator.dispose();}
     }
     static Object bsim(Program program,JsonObject p,TaskMonitor monitor,boolean build)throws Exception{
-        bounded(program);Path file;
-        if(build)file=Path.of(text(p,"output"));else{file=Path.of(System.getProperty("java.io.tmpdir"),"query.mv.db");Files.copy(Path.of(text(p,"database")),file);}
+        if(build)return bsim(program,p,monitor,true,Path.of(text(p,"output")));
+        // H2 locks and may rewrite the file it opens; a per-request copy keeps the caller's database untouched.
+        Path directory=Files.createTempDirectory(Path.of(System.getProperty("java.io.tmpdir")),"bsim-query-");
+        try{Path file=directory.resolve("query.mv.db");Files.copy(Path.of(text(p,"database")),file);return bsim(program,p,monitor,false,file);}finally{delete(directory);}
+    }
+    static Object bsim(Program program,JsonObject p,TaskMonitor monitor,boolean build,Path file)throws Exception{
         FunctionDatabase database=BSimClientFactory.buildClient(new BSimServerInfo(file.toString()),false);
         try{
             if(build){CreateDatabase request=new CreateDatabase();request.config_template=program.getDefaultPointerSize()==8?"medium_64":"medium_32";request.info=new DatabaseInformation();request.info.databasename=text(p,"library");request.info.owner="insight-cli";request.info.description="Explicit owned program snapshots";request.info.trackcallgraph=false;check(database,database.query(request));}

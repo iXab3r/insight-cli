@@ -52,6 +52,20 @@ test('loader inputs, export, helpers and changes compare work on a native workin
   const loaders=await files.loaders(pe) as unknown as {supported:{name:string}[]};
   assert.ok(loaders.supported.some(l=>/Portable Executable/.test(l.name)),JSON.stringify(loaders.supported.map(l=>l.name)));
 
+  // FID and BSim on one long-lived helper host: repeated queries open the caller's database each time and leave nothing behind.
+  const fid=await files.write(s,'fid-build',{library:'tiny',version:'1'},join(directory,'fid')) as unknown as {value:Record<string,unknown>};
+  assert.equal(fid.value.format,'FID');
+  for(let i=0;i<2;i++){
+    const query=await files.databaseQuery(s,'fid-query',join(directory,'fid','database.fidb'),{limit:100,threshold:14.6}) as unknown as {value:Record<string,unknown>};
+    assert.ok(Array.isArray(query.value.items),JSON.stringify(query.value));
+  }
+  const bsim=await files.write(s,'bsim-build',{library:'tiny'},join(directory,'bsim')) as unknown as {value:Record<string,unknown>};
+  assert.equal(bsim.value.format,'BSim/H2');
+  for(let i=0;i<2;i++){
+    const query=await files.databaseQuery(s,'bsim-query',join(directory,'bsim','database.mv.db'),{function:'10001010',limit:20,similarity:0.7,significance:0}) as unknown as {value:Record<string,unknown>};
+    assert.ok(Array.isArray(query.value.items),JSON.stringify(query.value));
+  }
+
   // Changes compare: the working copy against version 1 shows the rename; the worker keeps no comparison program.
   const changes=await research.crossRead(s,'base','/sdk/changes',{categories:['symbols'],max_ranges:100,timeout_seconds:60}) as Record<string,unknown>;
   assert.ok(JSON.stringify(changes).includes('10001010'),JSON.stringify(changes).slice(0,2000));

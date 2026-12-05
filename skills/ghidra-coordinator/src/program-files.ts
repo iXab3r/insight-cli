@@ -55,8 +55,7 @@ export class ProgramFiles {
     }));
   }
   async databaseQuery(s:Scope,operation:'fid-query'|'bsim-query',database:string,parameters:Record<string,unknown>){
-    const size=(await stat(database)).size;if(size>268435456)fail('limit','Function database exceeds 256 MiB.');
-    return {...s,databaseSize:size,value:await this.snapshot(s,gzf=>this.helper('InsightFunctionDatabases',{...parameters,operation,database,snapshot:gzf}))};
+    return {...s,value:await this.snapshot(s,gzf=>this.helper('InsightFunctionDatabases',{...parameters,operation,database,snapshot:gzf}))};
   }
   capabilities(kind:string,filter:string,limit:number,offset:number){return this.helper('InsightSdkFiles',{operation:'extension-inventory',kind,filter,limit,offset});}
 }

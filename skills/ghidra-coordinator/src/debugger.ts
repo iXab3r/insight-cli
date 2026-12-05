@@ -5,19 +5,17 @@ import {command,Permission,type CommandContext,type CommandDefinition} from '@ey
 import {randomBytes} from 'node:crypto';
 import {copyFile,mkdir,readdir,rm} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
-import {setTimeout as delay} from 'node:timers/promises';
 import type {Coordinator,Scope} from './core/coordinator.js';
 import type {NativeWorker} from './native/contract.js';
 import {selectedOptions} from './arguments.js';
 import {address,helperScript,markedLine,number,scope} from './research.js';
 import {fail,object,text} from './model.js';
-import {debuggerExecutionSettled,debuggerResult} from './debugger-results.js';
+import {debuggerResult} from './debugger-results.js';
 
 const lists=['launch_offers','modules','list_breakpoints','stack_trace','traces'];
 const liveWrites=new Set(['write_memory','write_register']);
 const traceOperations=new Set(['write_memory','write_register','timeline','objects','object_values','schedule']);
 const changing=new Set(['launch','resume','interrupt','step','set_breakpoint','remove_breakpoint',...liveWrites]);
-const executions=new Set(['resume','interrupt','step']);
 function traceInteger(value:unknown){const encoded=text(String(value),32);if(!/^-?\d+$/.test(encoded))fail('invalid','Trace positions require exact signed decimal integers.');const n=BigInt(encoded);
   if(n<-(1n<<63n)||n>=(1n<<63n))fail('invalid','Trace position exceeds signed 64-bit range.');return n.toString();}
 export function debuggerWriteInputs(operation:string,p:Record<string,unknown>){
@@ -90,12 +88,8 @@ export class Debugger {
   }
   async change(s:Scope,operation:string,p:Record<string,unknown>){
     return this.prepared(s,async worker=>{
-      // Launch refuses a connected target; resume, interrupt and step wait for the execution state to move from this one.
-      const before=operation==='launch'||executions.has(operation)?object(debuggerResult('status',{},await this.bridge(s,worker,'status'))):{};
-      if(executions.has(operation)&&before.target_connected!==true)fail('disconnected','The selected trace has no live target; launch one first.',{...s});
       let raw:unknown;
       if(operation==='launch'){
-        if(before.target_connected===true)fail('busy','This context already has a connected debugger target; stop it in Ghidra or use another session.',{...s});
         const {root,executable}=await this.stage(s),{stop_at_entry:_,...parameters}=p;
         raw=await this.bridge(s,worker,'launch',{...parameters,executable_path:executable,cwd:p.cwd??root,
           ...(typeof this.profile.debuggerPython==='string'?{python_executable:this.profile.debuggerPython}:{}),
@@ -105,13 +99,7 @@ export class Debugger {
       }else raw=await this.bridge(s,worker,operation,p);
       if(liveWrites.has(operation)&&object(raw).status==='rejected'&&object(raw).target_effect_started===false)
         fail('rejected','The live precondition did not hold; nothing was written to the target.',{...s,value:raw});
-      const value=debuggerResult(operation,p,raw);
-      if(executions.has(operation)){
-        let settled=false;
-        for(let attempt=0;attempt<40&&!settled;attempt++){settled=debuggerExecutionSettled(operation,before,object(debuggerResult('status',{},await this.bridge(s,worker,'status'))));if(!settled)await delay(100);}
-        if(!settled)fail('partial','The debugger execution state did not settle after '+operation+'.',{...s});
-      }
-      return {...s,state:'applied',value};
+      return {...s,state:'applied',value:debuggerResult(operation,p,raw)};
     });
   }
 }
