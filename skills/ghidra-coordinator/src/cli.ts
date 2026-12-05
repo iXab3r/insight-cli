@@ -36,6 +36,7 @@ import {artifactsCommands} from './saved-materials.js';
 import {RuntimeManager,runtimeCommands} from './runtime-manager.js';
 import {packageVersion} from './package-version.js';
 import {AnalysisStorage,analysisDirectory} from './analysis-storage.js';
+import {cacheBase} from './analysis-default.js';
 import {codeReferenceCommands} from './code-references.js';
 import {stringAnchorCommands} from './string-anchors.js';
 import {contextDiagnosticCommands} from './context-diagnostics.js';
@@ -70,7 +71,7 @@ class Owner {
     if(!profile){
       const holder={} as Profile;
       const native=()=>holder.native??=(this.options.native??createNativeGhidra)(holder.context).catch(error=>{holder.native=undefined;throw error;});
-      const core=new Coordinator({hub:()=>(this.options.hub??connectHub)(holder.context),native,analysis:analysisDirectory(c),roaming:c.appArguments.RoamingAppDataDirectory,
+      const core=new Coordinator({hub:()=>(this.options.hub??connectHub)(holder.context),native,analysis:analysisDirectory(c),cacheBase:cacheBase(c),
         project:typeof c.profile.values.project==='string'&&c.profile.values.project?c.profile.values.project:c.profile.name,
         idleMinutes:c.profile.values.contextIdleMinutes===undefined?15:number(c.profile.values.contextIdleMinutes,1440,1)});
       profile=Object.assign(holder,{core,research:new Research(core),context:c});this.profiles.set(directory,profile);

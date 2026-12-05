@@ -3,7 +3,7 @@ name: insight-re
 description: Investigate shipped programs and binary artifacts with insight-cli and other available tools; retain ordinary research files, coordinate independent agents and publish Ghidra annotations. Use for reverse engineering behavior, not ordinary source-repository browsing.
 ---
 
-# Insight RE 0.9.0
+# Insight RE 0.9.1
 
 Discover capabilities with `insight-cli tools list --json` and `insight-cli tools show <tool> --json`;
 each tool names its skill (`insight-cli skill <name>`). Update permission is required for tool preparation,

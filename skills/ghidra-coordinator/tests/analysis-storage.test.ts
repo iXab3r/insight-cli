@@ -5,6 +5,7 @@ import {command,type CommandContext} from '@eyeauras/cli-factory';
 import {mkdir,readFile,writeFile,lstat,realpath,rm,symlink,rename} from 'node:fs/promises';
 import {join} from 'node:path';
 import {AnalysisStorage,analysisDirectory} from '../src/analysis-storage.js';
+import {cacheBase} from '../src/analysis-default.js';
 import {createInsightCli} from '../src/cli.js';
 import {Workspace} from '../src/workspace.js';
 import type {NativeInputs} from '../src/native-inputs.js';
@@ -83,6 +84,7 @@ test('public configuration preserves Factory profile isolation, old defaults and
   const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']},{name:'other',permissions:['ReadOnly']}]});
   const app=f.createApplication(runtime=>createInsightCli({runtime})),base=join(f.root,'storage Ω');
   assert.equal((await f.json(app,['storage','show']) as {directory:string}).directory,f.appArguments.AppDataDirectory);
+  assert.equal(cacheBase({appArguments:f.appArguments} as unknown as CommandContext),f.appArguments.RoamingAppDataDirectory);
   const denied=await f.run(app,['--profile','other','storage','configure','--directory',base,'--json']);assert.notEqual(denied.exitCode,0);assert.match(denied.stderr,/permission/i);
   const configured=await f.json(app,['storage','configure','--directory',base]) as {state:string};assert.equal(configured.state,'committed');
   const profile=await f.profileStore.get();assert.equal(profile.values.analysisDirectory,join(base,'insight-cli','default'));
@@ -90,6 +92,8 @@ test('public configuration preserves Factory profile isolation, old defaults and
   const input=join(f.root,'finding');await writeFile(input,'exact finding');
   const saved=await f.json(app,['artifacts','save',input]) as {path:string};assert.ok(saved.path.startsWith(join(base,'insight-cli','default','materials')));assert.equal(await readFile(saved.path,'utf8'),'exact finding');
   assert.equal(await realpath(join(f.appArguments.AppDataDirectory,'materials')),join(base,'insight-cli','default','materials'));
+  // Binaries downloaded from the hub are cached on the same storage base, not in the installation directory.
+  assert.equal(cacheBase({appArguments:f.appArguments} as unknown as CommandContext),join(base,'insight-cli'));
 });
 test('dry-run makes no migration; paths, nesting and existing destination are rejected before copying',async t=>{
   const {c,storage,source,base,destination}=await setup(t);

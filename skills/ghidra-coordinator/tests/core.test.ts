@@ -20,7 +20,7 @@ async function world(t:{after:(action:()=>Promise<void>)=>void}) {
   native.importPublish=async(...a)=>{const result=await imp(...a);if(result.state==='published')calls.importPublish++;return result;};
   t.after(async()=>{for(const m of machines)await m.dispose();await rm(root,{recursive:true,force:true});});
   const machine=(name:string)=>{const m=new Coordinator({hub:async()=>hub,native:async()=>({native,runtimeFingerprint:'fp-1'}),
-    analysis:join(root,name,'analysis'),roaming:join(root,name,'roaming'),project:'demo'});machines.push(m);return m;};
+    analysis:join(root,name,'analysis'),cacheBase:join(root,name,'roaming'),project:'demo'});machines.push(m);return m;};
   const file=await fakeFile(join(root,'inputs'),'client.exe','synthetic executable');
   return {root,hub,native,calls,machine,file};
 }
@@ -214,7 +214,7 @@ test('one hub connection and one project lookup serve every command; a hub that 
   const project=w.hub.project.bind(w.hub),status=w.hub.status.bind(w.hub),ensure=w.hub.ensureGhidra.bind(w.hub);
   w.hub.project=async(...x)=>{lookups++;return project(...x);};w.hub.status=async()=>{statuses++;return status();};
   const a=new Coordinator({hub:async()=>{connects++;return w.hub;},native:async()=>({native:w.native,runtimeFingerprint:'fp-1'}),
-    analysis:join(w.root,'a','analysis'),roaming:join(w.root,'a','roaming'),project:'demo'});
+    analysis:join(w.root,'a','analysis'),cacheBase:join(w.root,'a','roaming'),project:'demo'});
   t.after(()=>a.dispose());
   const opened=await a.open({file:w.file.path,session:'new'}),s={session:opened.session,target:opened.target};
   await set(a,s,'x','1');await a.merge(s);await a.refresh(s);await a.status(s);await a.targets();await a.merge(s);

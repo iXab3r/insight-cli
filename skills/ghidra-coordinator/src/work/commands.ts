@@ -8,6 +8,7 @@ import {createHash} from 'node:crypto';
 import {type Workspace} from '../workspace.js';
 import {Artifacts} from '../artifacts.js';
 import {analysisDirectory} from '../analysis-storage.js';
+import {cacheBase} from '../analysis-default.js';
 import {localPaths} from '../core/layout.js';
 import {connectHub} from '../hub/client.js';
 import type {HubClient} from '../hub/contract.js';
@@ -266,7 +267,7 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
     },{permission:Permission.ReadOnly,options:[project,{flags:'--output <path>',description:'Optional new snapshot HTML file; existing files are never overwritten'}]}),
     command('evidence','Download and locate a retained content-addressed work attachment',async({options:o},c)=>{
       const digest=sha(o.sha256),size=integer(o.size,1,4*1024*1024*1024);
-      const path=localPaths(analysisDirectory(c),c.appArguments.RoamingAppDataDirectory).blobCache(digest);
+      const path=localPaths(analysisDirectory(c),cacheBase(c)).blobCache(digest);
       const cached=await stat(path).then(s=>s.isFile(),()=>false);
       // Blobs belong to the hub, not to a project: no hub project is needed (or created) to download one.
       if(!cached)await hubs.download(c,digest,path);
