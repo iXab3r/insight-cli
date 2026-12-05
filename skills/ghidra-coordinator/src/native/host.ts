@@ -1,5 +1,5 @@
-// The long-lived Ghidra JVM of a native layer (#161): working-copy operations and file-level helpers run here, so a
-// command pays no JVM start. One host per JvmNativeGhidra; it starts on demand and exits when idle or when its owner goes.
+// The long-lived Ghidra JVMs of a native layer (#161): working-copy operations and file-level helpers run here, so a
+// command pays no JVM start. A small pool per JvmNativeGhidra; hosts start on demand and exit when idle or when their owner goes.
 import {spawn,type ChildProcess} from 'node:child_process';
 import {mkdir,mkdtemp,rm} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -8,10 +8,18 @@ import {jvmArguments,jvmEnvironment,nativeError,Tail,type NativeCode,type Native
 
 /** A host stops this long after its last answer; the next request starts it again. */
 export const NATIVE_HOST_IDLE_MS=10*60_000;
+/** Hosts per native layer unless the profile says otherwise (`nativeHosts`). */
+export const NATIVE_HOSTS=2;
+/** Time limit of one operation or helper unless the profile says otherwise (`operationMinutes`). */
+export const OPERATION_MINUTES=30;
+/** A JVM that has not reported ready by then is stopped. */
+export const JVM_START_MS=15*60_000;
 
 export type HostRequest={kind:'op';request:Record<string,unknown>}|{kind:'helper';main:string;request:Record<string,unknown>}|{kind:'wheels';args:string[]};
 interface Pending {resolve:(value:unknown)=>void;reject:(error:Error)=>void;timer:NodeJS.Timeout}
-interface Running {child:ChildProcess;temp:string;stderr:Tail;pending:Map<number,Pending>;exited:Promise<void>}
+interface Running {child:ChildProcess;temp:string;stderr:Tail;pending:Map<number,Pending>;exited:Promise<void>;idle?:NodeJS.Timeout;
+  /** A request of this host exceeded its time limit: it takes no new requests and is stopped once the others are done. */
+  doomed?:boolean}
 
 const codes:readonly NativeCode[]=['busy','not_found','modified','invalid','unavailable','failed'];
 /** An `{error,message}` answer as a native error; `prefix` names a helper. */
@@ -21,31 +29,33 @@ export function hostError(reply:{error?:unknown;message?:unknown},prefix=''){
 }
 
 export class NativeHost {
-  private current?:Running;
-  private starting?:Promise<Running>;
+  /** Hosts that take new requests. */
+  private readonly live=new Set<Running>();
+  private readonly launching=new Set<Promise<Running>>();
   private next=1;
-  private idle?:NodeJS.Timeout;
   private retiring?:Promise<void>;
   /** `launch` is a test seam: the command that runs the host (default: InsightNativeHost in the runtime's Java). */
   constructor(private readonly runtime:NativeRuntime,private readonly idleMs=NATIVE_HOST_IDLE_MS,
-    private readonly launch?:(temp:string)=>{command:string;args:string[]}){}
+    private readonly launch?:(temp:string)=>{command:string;args:string[]},private readonly size=runtime.hosts??NATIVE_HOSTS){}
 
-  /** PID of the running host, if any (diagnostics and tests). */
-  get pid(){return this.current?.child.pid;}
+  /** PID of a running host, if any (diagnostics and tests). */
+  get pid(){return [...this.live][0]?.child.pid;}
+  /** The profile's time limit of one operation or helper. */
+  get operationMs(){return (this.runtime.operationMinutes??OPERATION_MINUTES)*60_000;}
 
   /**
-   * Sends one request and returns its value. A host that exceeds `timeoutMs` is stopped (with every request it was
-   * running) because a Java thread cannot be stopped safely; the next request starts a new host.
+   * Sends one request to the least busy host and returns its value. A request over `timeoutMs` fails alone: a Java thread
+   * cannot be stopped safely, so its host takes no new requests and is stopped once its other requests are done.
    */
   async call(request:HostRequest,timeoutMs:number):Promise<unknown>{
-    const host=await this.host();
-    if(this.idle){clearTimeout(this.idle);this.idle=undefined;}
+    const host=this.pick()??await this.launched();
+    if(host.idle){clearTimeout(host.idle);host.idle=undefined;}
     const id=this.next++;
     const answer=new Promise<unknown>((resolve,reject)=>{
       const timer=setTimeout(()=>{
         const late=host.pending.get(id);if(!late)return;
-        host.pending.delete(id);late.reject(nativeError('timeout',`The Ghidra operation exceeded ${Math.round(timeoutMs/1000)} seconds; the native host was stopped.`));
-        this.kill(host);
+        host.pending.delete(id);late.reject(nativeError('timeout',`The Ghidra operation exceeded ${Math.round(timeoutMs/1000)} seconds; its native host is replaced once its other requests finish.`));
+        this.doom(host);
       },timeoutMs);
       host.pending.set(id,{resolve,reject,timer});
     });
@@ -54,24 +64,33 @@ export class NativeHost {
     return answer;
   }
 
-  /** Ends the host: running operations finish, then it exits. */
+  /** Ends every host: running operations finish, then they exit. */
   async close(){
-    if(this.idle){clearTimeout(this.idle);this.idle=undefined;}
-    const host=this.current??await this.starting?.catch(()=>undefined);
-    if(!host)return;
-    host.child.stdin?.end();await host.exited;
+    const started=await Promise.all([...this.launching].map(p=>p.catch(()=>undefined)));
+    const hosts=new Set([...this.live,...started.filter((h):h is Running=>h!==undefined)]);
+    for(const host of hosts){if(host.idle){clearTimeout(host.idle);host.idle=undefined;}this.live.delete(host);host.child.stdin?.end();}
+    await Promise.all([...hosts].map(h=>h.exited));
   }
 
-  private host():Promise<Running>{
-    if(this.current&&this.current.child.exitCode===null&&this.current.child.signalCode===null)return Promise.resolve(this.current);
-    return this.starting??=this.start().finally(()=>{this.starting=undefined;});
+  /** The least busy host; while every host is busy and the pool has room another one starts for later requests. */
+  private pick():Running|undefined{
+    let best:Running|undefined;
+    for(const host of this.live)if(host.child.exitCode===null&&host.child.signalCode===null&&(!best||host.pending.size<best.pending.size))best=host;
+    if(best?.pending.size&&this.live.size+this.launching.size<this.size)this.launched(true).catch(()=>{});
+    return best;
+  }
+  /** A host being started, or a new one. */
+  private launched(fresh=false):Promise<Running>{
+    const [first]=this.launching;if(first&&!fresh)return first;
+    const started:Promise<Running>=this.start().finally(()=>this.launching.delete(started));
+    this.launching.add(started);return started;
   }
   private async start():Promise<Running>{
     if(this.retiring){const previous=this.retiring;this.retiring=undefined;await previous;}
     const r=this.runtime;await mkdir(r.temp,{recursive:true});const temp=await mkdtemp(join(r.temp,'host-'));
     let child:ChildProcess|undefined;
     try{
-      const {command,args}=this.launch?.(temp)??{command:r.java,args:await javaClasspathArguments(temp,'ghidra',r.java,jvmArguments(r,temp,'InsightNativeHost'))};
+      const {command,args}=this.launch?.(temp)??{command:r.java,args:await javaClasspathArguments(temp,'ghidra',r.java,jvmArguments(r,temp,'InsightNativeHost',{heap:r.hostHeap??'4g'}))};
       child=spawn(command,args,{cwd:temp,windowsHide:true,stdio:['pipe','pipe','pipe'],env:jvmEnvironment(temp)});
       const proc=child,stderr=new Tail(),pending=new Map<number,Pending>();
       proc.stdin!.on('error',()=>{});proc.stderr!.on('data',c=>stderr.push(c));
@@ -80,7 +99,7 @@ export class NativeHost {
       let lines='',ready:(()=>void)|undefined,timer:NodeJS.Timeout|undefined;
       const readyLine=new Promise<void>((resolve,reject)=>{
         ready=()=>{clearTimeout(timer);resolve();};
-        timer=setTimeout(()=>reject(nativeError('timeout','The Ghidra native host did not start in 3 minutes.')),180_000);
+        timer=setTimeout(()=>reject(nativeError('timeout',`The Ghidra native host did not start in ${JVM_START_MS/60_000} minutes.`)),JVM_START_MS);
         void exited.then(()=>{clearTimeout(timer);reject(this.died(host,'The Ghidra native host exited during startup'));});
       });
       proc.stdout!.on('data',(chunk:Buffer)=>{
@@ -99,14 +118,14 @@ export class NativeHost {
         }
       });
       void exited.then(()=>{
-        if(this.current===host)this.current=undefined;
+        this.live.delete(host);if(host.idle)clearTimeout(host.idle);
         const failure=this.died(host,'The Ghidra native host exited');
         for(const [id,waiting] of pending){pending.delete(id);clearTimeout(waiting.timer);waiting.reject(failure);}
         return rm(temp,{recursive:true,force:true}).catch(()=>{});
       });
       proc.once('error',()=>{});
       await readyLine;
-      this.current=host;this.settled(host);return host;
+      this.live.add(host);this.settled(host);return host;
     }catch(error){
       if(child&&child.exitCode===null&&child.signalCode===null){child.kill('SIGKILL');await new Promise(r=>child!.once('close',r));}
       await rm(temp,{recursive:true,force:true}).catch(()=>{});throw error;
@@ -118,18 +137,18 @@ export class NativeHost {
     if(process.env.INSIGHT_NATIVE_DEBUG)error.message+='\n'+host.stderr.text.slice(-4000);
     return error;
   }
-  /** A host in doubt takes no new requests and exits once its running requests are done. */
+  /** A host in doubt takes no new requests and exits once its running requests are done; they are never cut off. */
   private retire(host:Running){
-    if(this.current===host)this.current=undefined;
+    if(!this.live.delete(host))return;
     // Its leftovers (open files of a working copy) end with its process: the next host starts after it is gone,
     // unless it still runs other requests (those may take hours and must not hold everyone else up).
     if(!host.pending.size)this.retiring=host.exited;
     host.child.stdin?.end();
   }
-  /** A stopped host takes no new requests, even before its process is gone. */
-  private kill(host:Running){
-    if(this.current===host)this.current=undefined;
-    if(host.child.exitCode===null&&host.child.signalCode===null)host.child.kill('SIGKILL');
+  /** A host with a request over its time limit: no new requests; stopped once its other requests are answered. */
+  private doom(host:Running){
+    this.live.delete(host);host.doomed=true;
+    if(!host.pending.size&&host.child.exitCode===null&&host.child.signalCode===null)host.child.kill('SIGKILL');
   }
   /** While requests are pending the host keeps the owner process alive; an idle host does not. */
   private reference(host:Running){
@@ -138,18 +157,19 @@ export class NativeHost {
   }
   private settled(host:Running){
     if(host.pending.size)return;
+    if(host.doomed){this.doom(host);return;}
     host.child.unref();
     for(const stream of [host.child.stdin,host.child.stdout,host.child.stderr])(stream as {unref?:()=>void}|null)?.unref?.();
-    if(this.current!==host)return;
-    if(this.idle)clearTimeout(this.idle);
-    this.idle=setTimeout(()=>{this.idle=undefined;if(this.current===host&&!host.pending.size)host.child.stdin?.end();},this.idleMs);this.idle.unref();
+    if(!this.live.has(host))return;
+    if(host.idle)clearTimeout(host.idle);
+    host.idle=setTimeout(()=>{host.idle=undefined;if(this.live.has(host)&&!host.pending.size){this.live.delete(host);host.child.stdin?.end();}},this.idleMs);host.idle.unref();
   }
 }
 
 /** Operations that stage files (a temporary Ghidra project, the input copy) in a private scratch directory. */
 const scratchOperations=new Set(['import','export']);
 /** Runs one InsightWcOps request in the host; import and export get a private scratch directory. */
-export async function runOperation(host:NativeHost,r:NativeRuntime,request:Record<string,unknown>,timeoutMs=1_800_000):Promise<Record<string,unknown>>{
+export async function runOperation(host:NativeHost,r:NativeRuntime,request:Record<string,unknown>,timeoutMs=host.operationMs):Promise<Record<string,unknown>>{
   let temp:string|undefined;
   if(scratchOperations.has(String(request.operation))){await mkdir(r.temp,{recursive:true});temp=await mkdtemp(join(r.temp,'op-'));}
   try{
@@ -159,7 +179,7 @@ export async function runOperation(host:NativeHost,r:NativeRuntime,request:Recor
   }finally{if(temp)await rm(temp,{recursive:true,force:true}).catch(()=>{});}
 }
 /** Runs one file-level helper (`<main>.run(request)`) in the host; returns its value. */
-export async function runHelper(host:NativeHost,main:string,request:Record<string,unknown>,timeoutMs=1_800_000):Promise<unknown>{
+export async function runHelper(host:NativeHost,main:string,request:Record<string,unknown>,timeoutMs=host.operationMs):Promise<unknown>{
   if(!/^Insight[A-Za-z]+$/.test(main))throw nativeError('invalid','Unsupported native helper.');
   try{return await host.call({kind:'helper',main,request},timeoutMs);}
   catch(error){(error as Error).message=main+' failed: '+(error as Error).message;throw error;}

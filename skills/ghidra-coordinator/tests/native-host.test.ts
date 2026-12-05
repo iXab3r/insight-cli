@@ -4,10 +4,11 @@ import {mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {NativeHost} from '../src/native/host.js';
+import {JvmNativeGhidra} from '../src/native/ghidra.js';
 
 // The host protocol against a stand-in process: what InsightNativeHost does, without Ghidra.
 const STAND_IN=`
-const rl=require('node:readline').createInterface({input:process.stdin});let running=0,closing=false;
+const rl=require('node:readline').createInterface({input:process.stdin});let running=0,closing=false,imports=0;
 const send=v=>process.stdout.write('INSIGHT_HOST '+JSON.stringify(v)+'\\n');
 console.log('INSIGHT_HOST_READY');
 rl.on('line',line=>{
@@ -15,6 +16,7 @@ rl.on('line',line=>{
   const done=v=>{send({id:q.id,...v});running--;if(closing&&!running)process.exit(0);};
   if(mode==='crash'){process.stderr.write('java.lang.OutOfMemoryError: boom\\n');process.exit(3);}
   if(mode==='hang')return;
+  if(q.request?.operation==='import')return setTimeout(()=>done({value:{state:'published',version:++imports}}),300);
   if(mode==='refuse')return done({error:'busy',message:'open in a worker'});
   if(mode==='doubt')return done({value:{echo:'conflict',pid:process.pid},recycle:true});
   setTimeout(()=>done({value:{echo:q.request.value,pid:process.pid}}),q.request.delay??0);
@@ -28,7 +30,7 @@ async function fixture(t:{after:(f:()=>Promise<void>)=>void},idleMs=60_000){
   const host=new NativeHost(runtime(join(dir,'temp')),idleMs,()=>({command:process.execPath,args:[script]}));
   t.after(async()=>{await host.close();await rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});});
   const op=(request:Record<string,unknown>,timeoutMs=30_000)=>host.call({kind:'op',request},timeoutMs) as Promise<{echo:unknown;pid:number}>;
-  return {host,op};
+  return {host,op,dir};
 }
 
 test('one host answers concurrent requests in completion order, each to its caller',async t=>{
@@ -57,11 +59,25 @@ test('a host in doubt answers, then takes no new requests; the next one starts a
   assert.equal((await slow).echo,'still running','requests already running in the retired host finish');
 });
 
-test('a request over its time limit stops the host; the next request gets a new one',async t=>{
+test('a request over its time limit fails alone; its host finishes the others, takes no new ones and is then stopped',async t=>{
+  const {host,op}=await fixture(t);
+  const first=(await op({value:1})).pid;
+  const other=op({value:'other',delay:600});
+  await assert.rejects(op({mode:'hang'},200),(e:{code?:string})=>e.code==='native.timeout');
+  const next=await op({value:2});assert.notEqual(next.pid,first);
+  const finished=await other;assert.equal(finished.echo,'other');assert.equal(finished.pid,first);
+  await new Promise(r=>setTimeout(r,200));
+  assert.throws(()=>process.kill(first,0),'the host with the hung request is stopped once its other requests are done');
+  assert.equal(host.pid,next.pid);
+});
+
+test('the pool spreads requests over its hosts, least busy first',async t=>{
   const {op}=await fixture(t);
   const first=(await op({value:1})).pid;
-  await assert.rejects(op({mode:'hang'},200),(e:{code?:string})=>e.code==='native.timeout');
-  assert.notEqual((await op({value:2})).pid,first);
+  const busy=op({value:'busy',delay:1_500});
+  await op({value:'starts a second host'});await new Promise(r=>setTimeout(r,500));
+  const spread=await op({value:'least busy'});assert.notEqual(spread.pid,first,'a second host answers while the first is busy');
+  assert.equal((await busy).pid,first);
 });
 
 test('an idle host exits by itself; close lets running requests finish',async t=>{
@@ -73,4 +89,13 @@ test('an idle host exits by itself; close lets running requests finish',async t=
   const closed=host.close();
   assert.equal((await second).echo,'finishes');assert.notEqual((await second).pid,first);
   await closed;assert.equal(host.pid,undefined);
+});
+
+test('concurrent imports of one program in a layer share one import; the others see it as existing',async t=>{
+  const {host,dir}=await fixture(t);
+  const native=new JvmNativeGhidra(runtime(join(dir,'temp')),host);
+  const repository={host:'h',port:13100,repository:'r',runtimeFingerprint:'f'},input=(programPath:string)=>({repository,file:'in.exe',programPath,name:'in.exe',analysis:false});
+  const results=await Promise.all([native.importPublish(input('/a')),native.importPublish(input('/a')),native.importPublish(input('/a'))]);
+  assert.deepEqual(results,[{state:'published',version:1},{state:'exists',version:1},{state:'exists',version:1}]);
+  assert.deepEqual(await native.importPublish(input('/b')),{state:'published',version:2},'one import ran for /a; a later import runs again');
 });

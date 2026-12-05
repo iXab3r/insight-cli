@@ -23,6 +23,8 @@ export function loaderRequest(l:LoaderInputs|undefined):Record<string,unknown>{
 export class JvmNativeGhidra implements NativeGhidra {
   /** Workers started by this instance, by working-copy root. Other processes' workers hold Ghidra's project lock. */
   private readonly workers=new Map<string,JvmWorker>();
+  /** Imports in flight, by server, repository and program path. */
+  private readonly imports=new Map<string,Promise<{state:'published'|'exists';version:number}>>();
   /** Runs every operation and helper of this layer: one JVM start per idle period, not per call. */
   readonly host:NativeHost;
   constructor(readonly runtime:NativeRuntime,host?:NativeHost){this.host=host??new NativeHost(runtime);}
@@ -45,10 +47,20 @@ export class JvmNativeGhidra implements NativeGhidra {
   async exists(repository:RepositoryRef,programPath:string){
     return (await runOperation(this.host,this.runtime,{operation:'exists',...repositoryRequest(repository),programPath})).exists===true;
   }
+  /**
+   * Imports of the same program by several agents of this layer share one import and analysis: the first caller's
+   * answer is its own, the others see the program as existing. Other machines race through the server (first writer wins).
+   */
   async importPublish(input:{repository:RepositoryRef;file:string;programPath:string;name:string;analysis:boolean;timeoutSeconds?:number;loader?:LoaderInputs}){
+    const r=input.repository,key=`${r.host}:${r.port}/${r.repository}/${input.programPath}`,running=this.imports.get(key);
+    if(running)return {state:'exists' as const,version:(await running).version};
+    const started=this.importOnce(input).finally(()=>this.imports.delete(key));
+    this.imports.set(key,started);return started;
+  }
+  private async importOnce(input:{repository:RepositoryRef;file:string;programPath:string;name:string;analysis:boolean;timeoutSeconds?:number;loader?:LoaderInputs}){
     const timeout=input.timeoutSeconds===undefined?undefined:Math.max(1,Math.floor(input.timeoutSeconds));
     const result=await runOperation(this.host,this.runtime,{operation:'import',...repositoryRequest(input.repository),file:resolve(input.file),programPath:input.programPath,
-      name:input.name,analysis:input.analysis,...(timeout===undefined?{}:{timeoutSeconds:timeout}),...loaderRequest(input.loader)},timeout===undefined?6*3_600_000:(timeout+1800)*1000);
+      name:input.name,analysis:input.analysis,...(timeout===undefined?{}:{timeoutSeconds:timeout}),...loaderRequest(input.loader)},timeout===undefined?6*3_600_000:timeout*1000+this.host.operationMs);
     if((result.state!=='published'&&result.state!=='exists')||typeof result.version!=='number')throw nativeError('failed','Malformed native import result.');
     return {state:result.state,version:result.version} as {state:'published'|'exists';version:number};
   }

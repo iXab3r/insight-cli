@@ -27,14 +27,14 @@ test('completed migration profile drift fails resume and explicit repair preserv
   const {f,c,storage,source,base,destination}=await setup(t);
   await storage.migrate(c,base,false,false,true);
   await writeFile(join(destination,'workspace','newer-work'),'preserve later research');
-  await f.profileStore.set('default',{analysisDirectory:undefined,maxContexts:7});
+  await f.profileStore.set('default',{analysisDirectory:undefined,nativeHosts:7});
   const stale={...c,profile:await f.profileStore.get()};
   await assert.rejects(storage.resume(stale),e=>(e as {code:string}).code==='storage.configuration');
   assert.equal((await f.profileStore.get()).values.analysisDirectory,undefined);
   const result=await storage.resume(stale,true) as {availability:string};
   assert.equal(result.availability,'available');
   assert.equal((await f.profileStore.get()).values.analysisDirectory,destination);
-  assert.equal((await f.profileStore.get()).values.maxContexts,7);
+  assert.equal((await f.profileStore.get()).values.nativeHosts,7);
   assert.equal((await f.profileStore.get('other')).values.analysisDirectory,undefined);
   assert.equal(await readFile(join(destination,'workspace','newer-work'),'utf8'),'preserve later research');
   const j=JSON.parse(await readFile(join(source,'storage/migration.json'),'utf8'));

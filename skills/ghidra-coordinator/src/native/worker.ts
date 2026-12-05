@@ -6,7 +6,7 @@ import {createServer} from 'node:net';
 import {join} from 'node:path';
 import type {NativeConflict,NativeWorker,RepositoryRef,WorkingCopy} from './contract.js';
 import {javaClasspathArguments} from '../tool-runtime/java-arguments.js';
-import type {NativeHost} from './host.js';
+import {JVM_START_MS,OPERATION_MINUTES,type NativeHost} from './host.js';
 import {jvmArguments,jvmEnvironment,nativeError,parseReply,repositoryRequest,Tail,versionResult,type NativeRuntime} from './jvm.js';
 
 export const freePort=()=>new Promise<number>((resolve,reject)=>{
@@ -42,7 +42,7 @@ export class JvmWorker implements NativeWorker {
   private lines='';
   readonly exited:Promise<void>;
   constructor(private readonly child:ChildProcess,readonly pid:number,readonly endpoint:string,readonly program:string,
-    private readonly temp:string,private readonly stopped:()=>void){
+    private readonly temp:string,private readonly stopped:()=>void,private readonly requestMs=OPERATION_MINUTES*60_000){
     this.exited=new Promise(resolve=>{if(child.exitCode!==null||child.signalCode!==null)resolve();else child.once('close',()=>resolve());});
     void this.exited.then(()=>{
       for(const p of this.pending.splice(0))p.reject(nativeError('failed','The worker exited before answering.'));
@@ -73,7 +73,7 @@ export class JvmWorker implements NativeWorker {
     }
     return this.schema.get(path);
   }
-  private async fetch(url:URL,init:RequestInit,timeoutMs=600_000):Promise<unknown>{
+  private async fetch(url:URL,init:RequestInit,timeoutMs=this.requestMs):Promise<unknown>{
     if(!this.running)throw nativeError('failed','The worker has stopped.');
     let response:Response;
     try{response=await fetch(url,{...init,signal:AbortSignal.timeout(timeoutMs)});}
@@ -90,12 +90,12 @@ export class JvmWorker implements NativeWorker {
     const result=await this.request('GET','/save_program',{program:this.program}) as {success?:unknown;error?:unknown};
     if(!result||typeof result!=='object'||result.success!==true)throw nativeError('remote','Ghidra did not acknowledge saving the working copy'+(result&&typeof result==='object'&&result.error?': '+String(result.error):'.'));
   }
-  /** Asks the worker to save changed programs into the working copy and exit; kills it if it does not. */
+  /** Asks the worker to save changed programs into the working copy and exit; kills it if it does not within 10 minutes. */
   async stop(){
     if(this.running){
       this.child.stdin?.end('stop\n');
       let timer:NodeJS.Timeout|undefined;
-      const exited=await Promise.race([this.exited.then(()=>true),new Promise<boolean>(r=>{timer=setTimeout(()=>r(false),120_000);})]);
+      const exited=await Promise.race([this.exited.then(()=>true),new Promise<boolean>(r=>{timer=setTimeout(()=>r(false),600_000);})]);
       clearTimeout(timer);
       if(!exited){this.child.kill('SIGKILL');await this.exited;}
     }
@@ -111,7 +111,7 @@ export async function debuggerEnvironment(r:NativeRuntime,temp:string,host?:Nati
   if(r.debuggerWheels?.length!==3||!host)return {};
   const python=join(temp,'python');await mkdir(python,{recursive:true});
   let prepared:unknown;
-  try{prepared=await host.call({kind:'wheels',args:[python,...r.debuggerWheels]},120_000);}
+  try{prepared=await host.call({kind:'wheels',args:[python,...r.debuggerWheels]},host.operationMs);}
   catch(error){throw nativeError('failed','Ghidra debugger Python agents could not be prepared: '+(error as Error).message);}
   if((prepared as {state?:unknown}|null)?.state!=='prepared')throw nativeError('failed','Ghidra debugger Python agents could not be prepared.');
   return {INSIGHT_DEBUGGER_PYTHON:python,PYTHONPATH:python,PYTHONNOUSERSITE:'1',PYTHONDONTWRITEBYTECODE:'1',PYTHONPYCACHEPREFIX:join(python,'isolated-cache')};
@@ -131,7 +131,7 @@ export async function startWorker(r:NativeRuntime,copy:WorkingCopy,mode:'headles
     proc.stdin.on('error',()=>{});
     proc.stderr.on('data',c=>stderr.push(c));
     const ready=await new Promise<Record<string,unknown>>((resolve,reject)=>{
-      let buffer='';const timer=setTimeout(()=>{proc.kill('SIGKILL');reject(nativeError('timeout','The worker did not become ready in 5 minutes.'));},300_000);
+      let buffer='';const timer=setTimeout(()=>{proc.kill('SIGKILL');reject(nativeError('timeout',`The worker did not become ready in ${JVM_START_MS/60_000} minutes.`));},JVM_START_MS);
       proc.stdout.on('data',chunk=>{
         stdout.push(chunk);buffer+=chunk.toString();
         const line=buffer.split(/\r?\n/).find(l=>l.startsWith('INSIGHT_WC_READY ')||l.startsWith('INSIGHT_WC '));
@@ -141,7 +141,7 @@ export async function startWorker(r:NativeRuntime,copy:WorkingCopy,mode:'headles
       proc.once('error',error=>{clearTimeout(timer);reject(error);});
       proc.once('close',()=>{clearTimeout(timer);try{parseReply(stdout.text,stderr.text);reject(nativeError('failed','The worker exited during startup.'));}catch(error){reject(error);}});
     });
-    const worker=new JvmWorker(proc,proc.pid!,`http://127.0.0.1:${port}/`,copy.programPath,temp,stopped);
+    const worker=new JvmWorker(proc,proc.pid!,`http://127.0.0.1:${port}/`,copy.programPath,temp,stopped,(r.operationMinutes??OPERATION_MINUTES)*60_000);
     if(mode==='gui'){
       for(const deadline=Date.now()+120_000;;){
         try{await worker.request('GET','/mcp/instance_info',{});break;}

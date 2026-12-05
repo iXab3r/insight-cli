@@ -11,7 +11,10 @@ export interface NativeRuntime {
   user:string;
   /** Parent of per-call private JVM directories (user.home, tmpdir, Ghidra settings). */
   temp:string;
-  heap?:string;
+  /** Maximum heap of a worker JVM (`-Xmx`, default 2g) and of a native host (default 4g). */
+  heap?:string;hostHeap?:string;
+  /** Native hosts of the layer (default NATIVE_HOSTS) and the time limit of one operation (default OPERATION_MINUTES). */
+  hosts?:number;operationMinutes?:number;
   /** Managed extension module roots (script inventory). */
   extensionRoots?:string[];
   /** Pure Python wheels of Ghidra's trace RMI agents, extracted for GUI workers (debugger). */
@@ -22,8 +25,8 @@ export type NativeCode='busy'|'not_found'|'modified'|'invalid'|'unavailable'|'fa
 /** Errors carry code: 'native.<code>', as the offline fakes do (CliError codes cannot contain '_'). */
 export const nativeError=(code:NativeCode,message:string)=>Object.assign(new Error(message),{code:'native.'+code});
 
-export function jvmArguments(r:NativeRuntime,temp:string,main:string,options:{gui?:boolean;args?:string[]}={}):string[]{
-  return ['-Xmx'+(r.heap??'2g'),'-Djava.awt.headless='+String(!options.gui),'-Dghidra.home='+r.ghidraHome,'-Duser.name='+r.user,
+export function jvmArguments(r:NativeRuntime,temp:string,main:string,options:{gui?:boolean;args?:string[];heap?:string}={}):string[]{
+  return ['-Xmx'+(options.heap??r.heap??'2g'),'-Djava.awt.headless='+String(!options.gui),'-Dghidra.home='+r.ghidraHome,'-Duser.name='+r.user,
     ...nativeJvmDirectories(temp),...r.jvm,'-cp',r.classpath,main,...options.args??[]];
 }
 /** Only what a JVM needs: private home/temp directories and the platform essentials, never caller secrets. */
