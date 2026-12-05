@@ -1,6 +1,5 @@
 import {spawn,type ChildProcess,type SpawnOptions} from 'node:child_process';
-import {access,mkdir,readdir} from 'node:fs/promises';
-import {constants} from 'node:fs';
+import {mkdir,readdir} from 'node:fs/promises';
 import {join,isAbsolute,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
@@ -52,7 +51,7 @@ export async function launchProcess(directory:string,spec:ProcessSpec,executable
  const root=join(directory,'runtime/runs',id),path=join(directory,'runtime/processes',id+'.json');await prepareRunRoot(directory,id);
  const gated=process.platform!=='win32'&&typeof process.execve==='function';
  const record:ProcessRecord={schema:1,id,...spec,state:'starting',executable,root,ownerPid:process.pid,gated,phase:'reserved',createdAt:new Date().toISOString()};
- await atomicWrite(path,record);try{control.signal?.throwIfAborted();await access(executable,process.platform==='win32'?constants.F_OK:constants.X_OK);}catch(error){Object.assign(record,{state:'failed',phase:'preflight_failed'});await atomicWrite(path,record);throw error;}
+ await atomicWrite(path,record);
  const environment=options.env??{PATH:process.env.PATH,HOME:root,TMPDIR:root};
  const stdio=Array.isArray(options.stdio)?[...options.stdio]:Array(3).fill(options.stdio??'pipe'),fd=stdio.length,nonce=randomUUID();if(gated)stdio.push('pipe');
  let child:TrackedChild;try{args=await javaClasspathArguments(root,spec.tool,executable,args);control.signal?.throwIfAborted();child=spawn(gated?process.execPath:executable,gated?['--no-warnings',fileURLToPath(new URL('./launch-worker.js',import.meta.url)),directory,id,String(fd)]:args,

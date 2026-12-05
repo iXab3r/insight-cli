@@ -45,32 +45,40 @@ export class Artifacts {
     return path;
   }
 
-  /** `limit` bounds the file as it is opened, so a file replaced after an earlier size check is never retained. */
+  /**
+   * `limit` bounds the file as it is opened, so a file replaced after an earlier size check is never retained.
+   * The input is hashed first; it is copied only when that content is not saved yet.
+   */
   async capture(source: string, kind: ArtifactKind, limit = maximumBytes): Promise<Artifact> {
     if (!['input', 'snapshot','native'].includes(kind)) fail('artifact', 'Unsupported artifact kind.');
-    const directory = await this.ownedDirectory();
-    const temporary = join(directory, 'pending-' + randomUUID());
     const input = await open(source, constants.O_RDONLY);
-    let output;
+    let output, temporary: string | undefined;
     try {
       const info = await input.stat({bigint: true});
       if (!info.isFile() || info.size < 1n || info.size > BigInt(Math.min(limit, maximumBytes)))
         fail('limit', limit < maximumBytes ? `Input must be a nonempty regular file of at most ${limit} bytes.` : 'Input must be a nonempty regular file of at most 4 GiB.');
-      output = await open(temporary, 'wx', 0o600);
       const hash = createHash('sha256');
       let size = 0;
-      for await (const chunk of input.createReadStream({autoClose: false})) {
+      for await (const chunk of input.createReadStream({autoClose: false, start: 0})) {
         size += chunk.length;
         if (size > Math.min(limit, maximumBytes)) fail('limit', 'Input exceeds its size limit.');
         hash.update(chunk);
-        await output.writeFile(chunk);
       }
-      const after = await input.stat({bigint: true});
-      if (BigInt(size) !== info.size || after.size !== info.size || after.mtimeNs !== info.mtimeNs ||
-          after.ctimeNs !== info.ctimeNs)
-        fail('inputChanged', 'Input changed while being copied; retry against a stable file.');
+      const unchanged = async () => {
+        const after = await input.stat({bigint: true});
+        if (BigInt(size) !== info.size || after.size !== info.size || after.mtimeNs !== info.mtimeNs ||
+            after.ctimeNs !== info.ctimeNs)
+          fail('inputChanged', 'Input changed while being copied; retry against a stable file.');
+      };
       const sha256 = hash.digest('hex');
       const result: Artifact = {id: `${kind}:${sha256}`, kind, sha256, size};
+      const saved = await lstat(this.path(result)).then(() => true, error => { if (error.code === 'ENOENT') return false; throw error; });
+      if (saved) { await unchanged(); return result; }
+      const directory = await this.ownedDirectory();
+      temporary = join(directory, 'pending-' + randomUUID());
+      output = await open(temporary, 'wx', 0o600);
+      for await (const chunk of input.createReadStream({autoClose: false, start: 0})) await output.writeFile(chunk);
+      await unchanged();
       await output.chmod(0o400);
       await output.sync(); await output.close(); output = undefined;
       // Link publishes without replacing a previous artifact, including a concurrent capture.
@@ -81,7 +89,7 @@ export class Artifacts {
     } finally {
       await input.close();
       await output?.close();
-      await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; });
+      if (temporary) await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; });
     }
   }
 }

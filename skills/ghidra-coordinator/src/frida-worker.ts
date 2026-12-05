@@ -1,9 +1,8 @@
 // Internal bounded collector process, never a second public CLI or persistent service.
 import {pathToFileURL} from 'node:url';
-import {processIdentity} from './tool-runtime/identity.js';
 import {inheritedDeadlineEnvironment} from './tool-runtime/deadline.js';
 import {mkdir} from 'node:fs/promises';import {join} from 'node:path';
-interface Configuration {module:string;mode:'probe'|'modules'|'exports'|'observe';pid?:number;expectedBirth?:string;moduleName?:string;source?:string;durationMs?:number;deadlineUnixSeconds:number}
+interface Configuration {module:string;mode:'probe'|'modules'|'exports'|'observe';pid?:number;moduleName?:string;source?:string;durationMs?:number;deadlineUnixSeconds:number}
 async function main(){
  let input='';for await(const chunk of process.stdin){input+=chunk;if(Buffer.byteLength(input)>2*1024**2)throw Error('Collector request exceeds two MiB');}
  const config=JSON.parse(input) as Configuration;
@@ -18,15 +17,10 @@ async function main(){
  const done=new Promise<void>(ok=>resolveDone=ok);let observation:NodeJS.Timeout|undefined;
  const stop=()=>{interrupted=true;error=true;emit({kind:'interrupted',signal:'SIGTERM'});resolveDone();if(!loaded)cancellable.cancel();};process.once('SIGTERM',stop);
  try{
-  if(!config.pid||(await processIdentity(config.pid))?.birth!==config.expectedBirth)throw Error('Target birth identity changed before attach');
   session=await frida.attach(config.pid,{},cancellable);session.detached.connect((reason:string,crash:unknown)=>{detached=true;if(!finished){error=true;emit({kind:'detached',reason,crash:Boolean(crash)});resolveDone();}});
   let source=config.source;
   if(config.mode==='modules')source='send({kind:"modules",items:Process.enumerateModules().map(m=>({name:m.name,path:m.path,base:m.base.toString(),size:m.size}))});';
   if(config.mode==='exports')source='send({kind:"exports",module:'+JSON.stringify(config.moduleName)+',items:Process.getModuleByName('+JSON.stringify(config.moduleName)+').enumerateExports()});';
-  // Keep user source untouched (strict directives and source line numbers matter).
-  const bootstrap=await session.createScript('send(Frida.version);',{},cancellable);let versionTimer:NodeJS.Timeout|undefined;
-  const version=new Promise<string>((ok,bad)=>{bootstrap.message.connect((message:any)=>message.type==='send'?ok(message.payload):bad(new Error('Frida runtime version probe failed')));versionTimer=setTimeout(()=>bad(new Error('Frida runtime version probe timed out')),5000);});void version.catch(()=>{});
-  try{await bootstrap.load(cancellable);const actual=await version;emit({kind:'runtime',version:actual});if(actual!=='17.24.0')throw Error('Frida runtime version differs from 17.24.0');}finally{if(versionTimer)clearTimeout(versionTimer);await bootstrap.unload(cancellable);}
   script=await session.createScript(source,{},cancellable);
   script.message.connect((message:any,data:Buffer|null)=>{
    if(++count>10000){error=true;if(count===10001)emit({kind:'limit',message:'Collector exceeded 10000 messages'});resolveDone();return;}
