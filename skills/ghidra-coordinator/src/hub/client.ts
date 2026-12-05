@@ -1,6 +1,7 @@
 // HubClient over HTTP and connectHub (docs/HUB.md, On-demand start and Upgrade).
+import {runtimeIdentity} from '../runtime-identity.js';
 import {spawn} from 'node:child_process';
-import {createHash,randomUUID} from 'node:crypto';
+import {randomUUID} from 'node:crypto';
 import {closeSync,createReadStream,createWriteStream,mkdirSync,openSync} from 'node:fs';
 import {mkdir,rename,rm} from 'node:fs/promises';
 import {dirname,join} from 'node:path';
@@ -74,13 +75,9 @@ export class HttpHubClient implements HubClient {
   async getBlob(sha256:string,destination:string){
     const response=await this.request('GET','/blobs/'+sha256,{timeoutMs:3_600_000});
     await mkdir(dirname(destination),{recursive:true});
-    const temporary=destination+'.download-'+randomUUID(),hash=createHash('sha256');
+    const temporary=destination+'.download-'+randomUUID();
     try{
-      const body=Readable.fromWeb(response.body as import('node:stream/web').ReadableStream);
-      body.on('data',(chunk:Buffer)=>hash.update(chunk));
-      await pipeline(body,createWriteStream(temporary,{flags:'wx'}));
-      const actual=hash.digest('hex');
-      if(actual!==sha256)throw hubError('hub.invalid',`Downloaded binary hashes to ${actual}, not ${sha256}.`);
+      await pipeline(Readable.fromWeb(response.body as import('node:stream/web').ReadableStream),createWriteStream(temporary,{flags:'wx'}));
       await rename(temporary,destination);
     }finally{await rm(temporary,{force:true});}
   }
@@ -89,7 +86,7 @@ export class HttpHubClient implements HubClient {
 /** Runtime of the calling profile, passed to a hub it starts (absent when Ghidra is not installed). */
 export function profileRuntime(c:CommandContext):HubRuntime|undefined{
   try{const s=runtimeSelection(c.appArguments.AppDataDirectory,analysisDirectory(c));
-    return s&&!s.uninstalledAt?{java:s.java,ghidraHome:s.ghidraHome,fingerprint:s.fingerprint}:undefined;}catch{return;}
+    return s&&!s.uninstalledAt?{java:s.java,ghidraHome:s.ghidraHome,fingerprint:runtimeIdentity(s.ghidraHome)}:undefined;}catch{return;}
 }
 /** The configured hub data root, else the default below the installation storage base. A broken storage default is an error, never a different, empty hub. */
 export function hubDataRoot(c:Pick<CommandContext,'appArguments'>,settings:HubSettings):string{

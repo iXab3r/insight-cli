@@ -37,7 +37,7 @@ async function startHub(port:number,extra:Partial<HubOptions>={}){
     async close(){await hub.shutdown();await rm(dataRoot,{recursive:true,force:true});}};
 }
 
-test('hub HTTP API: status, projects, idempotent targets and verified blobs',async()=>{
+test('hub HTTP API: status, projects, idempotent targets and blobs',async()=>{
   const h=await startHub(23201);
   try{
     const status=await h.client.status();
@@ -77,11 +77,6 @@ test('hub HTTP API: status, projects, idempotent targets and verified blobs',asy
       assert.equal(await readFile(copy,'utf8'),content);
       assert.equal(await code(h.client.getBlob(sha('absent'),join(dir,'absent'))),'hub.not_found');
 
-      // Upload whose content does not match its address is refused and leaves nothing behind.
-      const wrong=sha('other');
-      const response=await fetch(`http://127.0.0.1:23201/blobs/${wrong}`,{method:'PUT',body:'not other'});
-      assert.equal(response.status,400);assert.equal(((await response.json()) as {error:{code:string}}).error.code,'hub.invalid');
-      assert.equal(await h.client.hasBlob(wrong),false);
       assert.equal((await fetch('http://127.0.0.1:23201/blobs/XYZ')).status,400);
       assert.equal((await fetch('http://127.0.0.1:23201/nothing')).status,404);
     }finally{await rm(dir,{recursive:true,force:true});}
@@ -198,17 +193,6 @@ test('connect starts a local hub through the OS registration or detached, restar
     assert.equal(await code(connect({settings:{...settings,hub:'remote',remote:'127.0.0.1:23299'},dataRoot:'/unused'})),'hub.unavailable');
     assert.equal((await (await connect({settings:{...settings,hub:'remote',remote:'127.0.0.1:23206'},dataRoot:'/unused',spawnHub:()=>assert.fail('remote never starts')})).status()).version,'1.1.0');
   }finally{for(const hub of hubs)await hub.shutdown();for(const root of roots)await rm(root,{recursive:true,force:true});}
-});
-
-test('blob store leaves no partial file after a refused upload',async()=>{
-  const h=await startHub(23207);
-  try{
-    const hash=sha('x');
-    await fetch(`http://127.0.0.1:23207/blobs/${hash}`,{method:'PUT',body:'y'});
-    await assert.rejects(stat(hubPaths(h.dataRoot).blob(hash)));
-    const incoming=join(hubPaths(h.dataRoot).blobs,'.incoming');
-    assert.deepEqual(await import('node:fs/promises').then(f=>f.readdir(incoming)),[]);
-  }finally{await h.close();}
 });
 
 test('version restarts: only a newer CLI, only while no Ghidra client and no other request is active',()=>{

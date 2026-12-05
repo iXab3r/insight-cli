@@ -21,5 +21,5 @@ export async function nativeRuntime(inputs:NativeInputs,directory:string,temp:st
 export async function createNativeGhidra(c:CommandContext):Promise<{native:NativeGhidra;runtimeFingerprint:string}>{
   const analysis=analysisDirectory(c),directory=join(analysis,'workspace');
   const inputs=await nativeInputs(c.profile.values,directory,c);
-  return {native:new JvmNativeGhidra(await nativeRuntime(inputs,directory,join(analysis,'temp','native'),c)),runtimeFingerprint:inputs.baseFingerprint??inputs.fingerprint};
+  return {native:new JvmNativeGhidra(await nativeRuntime(inputs,directory,join(analysis,'temp','native'),c)),runtimeFingerprint:inputs.fingerprint};
 }

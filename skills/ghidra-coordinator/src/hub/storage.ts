@@ -1,11 +1,11 @@
-// `hub storage move` (docs/HUB.md, Storage and garbage collection): copy a stopped hub's data root, verify every
-// file hash, and only then let the caller switch the setting. The source lock is held for the whole copy.
+// `hub storage move` (docs/HUB.md, Storage and garbage collection): copy a stopped hub's data root, and only then let
+// the caller switch the setting. The source lock is held for the whole copy.
 import {readdir,rename,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {isAbsolute,relative,resolve} from 'node:path';
 import {hubPaths} from '../core/layout.js';
 import {acquireHubLock} from './lock.js';
-import {copyTree,exists,listFiles,verifyTree} from './repository.js';
+import {changedSince,copyTree,exists,listFiles} from './repository.js';
 import {hubError,invalid} from './settings.js';
 
 /** Derived state that a hub rebuilds (compiled wrapper, JVM home), the lock, and interrupted imports are not moved. */
@@ -13,7 +13,7 @@ const derived=(path:string)=>/^(hub\.lock(-.*)?|runtime|incoming)(\/|$)/.test(pa
 const inside=(parent:string,child:string)=>{const r=relative(parent,child);return r===''||!!r&&!r.startsWith('..')&&!isAbsolute(r);};
 
 /**
- * Copies and verifies the data root. `whileLocked` (e.g. switching the setting to the destination) runs while the
+ * Copies the data root. `whileLocked` (e.g. switching the setting to the destination) runs while the
  * source hub.lock is still held, so no hub can start on the source between the copy and the switch.
  */
 export async function copyDataRoot(source:string,destination:string,whileLocked?:()=>Promise<void>):Promise<{files:number;bytes:number}>{
@@ -26,9 +26,9 @@ export async function copyDataRoot(source:string,destination:string,whileLocked?
   try{
     const stage=destination+'.partial';await rm(stage,{recursive:true,force:true});
     const copied=await copyTree(source,stage,derived);
-    const problems=await verifyTree(stage,copied);
-    const changed=await verifyTree(source,copied,derived);
-    if(problems.length||changed.length)invalid('The copied hub data differs from its source: '+[...problems,...changed].slice(0,10).join('; '));
+    // Nothing may write the source while it is copied (its lock is held); a change means the copy is not the data.
+    const changed=await changedSince(source,copied,derived);
+    if(changed.length)invalid('The hub data changed while it was copied: '+changed.slice(0,10).join('; '));
     await rm(destination,{recursive:true,force:true});await rename(stage,destination);
     await whileLocked?.();
     return {files:copied.length,bytes:copied.reduce((n,f)=>n+f.size,0)};

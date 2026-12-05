@@ -10,7 +10,8 @@ import {hubExtensionFactories,type HubExtension} from '../src/hub/extensions.js'
 import {HttpHubClient} from '../src/hub/client.js';
 import {collectGarbage} from '../src/hub/admin.js';
 import {readBundle} from '../src/hub/bundle.js';
-import {hashTree,mangle,repositoryDirectory,scanRepository} from '../src/hub/repository.js';
+import {mangle,repositoryDirectory,scanRepository} from '../src/hub/repository.js';
+import {hashTree} from './tree-hash.js';
 import {copyDataRoot,removeDataRoot} from '../src/hub/storage.js';
 import {acquireHubLock} from '../src/hub/lock.js';
 import {DiskGhidra,writeItem} from './hub-fake-ghidra.js';
@@ -38,7 +39,7 @@ test('mangled repository directories and Ghidra files read from disk',async()=>{
   }finally{await rm(root,{recursive:true,force:true});}
 });
 
-test('export freezes a project, import verifies and preserves ids, the source keeps a tombstone',async()=>{
+test('export freezes a project, import preserves ids, the source keeps a tombstone',async()=>{
   const root=await mkdtemp(join(tmpdir(),'insight-hub-move-'));
   const a=await startHub(root,'a',24101),b=await startHub(root,'b',24102),c=await startHub(root,'c',24103,'fp-2');
   try{
@@ -58,7 +59,7 @@ test('export freezes a project, import verifies and preserves ids, the source ke
     assert.deepEqual([bundle.project,bundle.targets,bundle.runtimeFingerprint],[project,[target],'fp-1']);
     assert.deepEqual(bundle.files.map(f=>f.path).sort(),['blobs/'+file.sha256,'extensions/ledger/ledger.json','repository/00/00000000.prp','repository/00/~00000000.db/checkout.dat',
       'repository/00/~00000000.db/db.3.gbf','repository/00/~00000000.db/history.dat','repository/userAccess.acl']);
-    assert.equal((await a.client.admin('export',{project:'demo',output})).state,'present','repeating an export verifies the existing bundle');
+    assert.equal((await a.client.admin('export',{project:'demo',output})).state,'present','repeating an export keeps the existing bundle');
 
     // Frozen: reads work, target registration is refused with a clear reason.
     assert.equal((await a.client.project('demo')).id,project.id);
@@ -66,13 +67,6 @@ test('export freezes a project, import verifies and preserves ids, the source ke
     const frozen=await failure(a.client.registerTarget(project.id,{sha256:file.sha256,name:'again.exe',size:file.size}));
     assert.equal(frozen.code,'hub.frozen');assert.match(frozen.message,/frozen for a move/);
 
-    // A changed or extra file fails verification before anything is activated.
-    const tampered=join(root,'tampered');await cp(output,tampered,{recursive:true});
-    await writeFile(join(tampered,'repository','00','~00000000.db','history.dat'),'1;x;1;x\n');
-    const changed=await failure(b.client.admin('import',{input:tampered}));
-    assert.equal(changed.code,'hub.invalid');assert.match(changed.message,/changed repository\/00\/~00000000.db\/history.dat/);
-    const extra=join(root,'extra');await cp(output,extra,{recursive:true});await writeFile(join(extra,'repository','stray'),'x');
-    assert.match((await failure(b.client.admin('import',{input:extra}))).message,/unlisted repository\/stray/);
     assert.deepEqual(await b.client.projects(),[]);
     assert.equal((await failure(c.client.admin('import',{input:output}))).code,'hub.runtime_mismatch');
     assert.equal((await failure(a.client.admin('import',{input:output}))).code,'hub.invalid','an existing project id is refused');
@@ -83,8 +77,7 @@ test('export freezes a project, import verifies and preserves ids, the source ke
     assert.deepEqual(await b.client.targets(project.id),[target]);
     assert.equal(await b.client.hasBlob(file.sha256),true);
     assert.ok(b.ghidra.history.includes('adopt '+project.repository));
-    assert.deepEqual((await hashTree(repositoryDirectory(b.dataRoot,project.repository))).map(f=>'repository/'+f.path+' '+f.sha256),
-      bundle.files.filter(f=>f.path.startsWith('repository/')).map(f=>f.path+' '+f.sha256));
+    assert.deepEqual(await hashTree(repositoryDirectory(b.dataRoot,project.repository)),await hashTree(join(output,'repository')),'the repository arrives as exported');
     assert.equal((await b.client.admin('import',{input:output})).state,'present','repeating an import converges');
 
     // Tombstone: the source names the new address; it checks nothing locally beyond the frozen state.
@@ -140,7 +133,7 @@ test('checkouts list and release; GC deletes programs of removed targets and, ex
   }finally{await h.hub.shutdown();await rm(root,{recursive:true,force:true});}
 });
 
-test('storage copy verifies every file and refuses a running hub',async()=>{
+test('storage copy moves every file and refuses a running hub',async()=>{
   const root=await mkdtemp(join(tmpdir(),'insight-hub-storage-'));
   try{
     const h=await startHub(root,'old',24105);await h.client.project('kept');

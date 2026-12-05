@@ -2,6 +2,7 @@
 // named like the old one, a checkout owned by `publisher`, a project whose OWNER is another name, a workspace DB with
 // a target row) is imported into a hub; the copied working copy re-binds and checks in. Never touches real profiles.
 import test from 'node:test';
+import {hashTree} from './tree-hash.js';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {mkdtemp,rename,rm,writeFile} from 'node:fs/promises';
@@ -14,7 +15,7 @@ import {JvmNativeGhidra,nativeRuntime} from '../src/native/index.js';
 import type {WorkingCopy} from '../src/native/contract.js';
 import {Hub} from '../src/hub/server.js';
 import {HttpHubClient} from '../src/hub/client.js';
-import {hashTree,scanRepository,setProperty} from '../src/hub/repository.js';
+import {scanRepository,setProperty} from '../src/hub/repository.js';
 import {compileTestServer,startTestServer,tinyPe,type TestServer} from './native-wc-fixture.js';
 import {legacyPaths,writeLegacyProfile} from './hub-legacy-fixture.js';
 

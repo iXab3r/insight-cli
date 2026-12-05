@@ -2,12 +2,13 @@
 // import, freeze and tombstone, checkouts, target removal and GC. Ghidra Server state is read from Ghidra itself.
 import {CliError} from '@eyeauras/cli-factory';
 import {createReadStream} from 'node:fs';
-import {mkdir,rename,rm,writeFile} from 'node:fs/promises';
+import {copyFile,mkdir,rename,rm,writeFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {hubPaths,programPath} from '../core/layout.js';
 import type {HubProject} from './contract.js';
-import {BUNDLE_FILE,comparePrograms,programOf,readBundle,verifyBundle,type Bundle} from './bundle.js';
-import {copyFileVerified,copyTree,exists,hashTree,listFiles,repositoryDirectory,scanRepository} from './repository.js';
+import {BUNDLE_FILE,comparePrograms,programOf,readBundle,type Bundle} from './bundle.js';
+import {copyTree,exists,listFiles,listTree,repositoryDirectory,scanRepository} from './repository.js';
+import {installationHash} from '../runtime-identity.js';
 import type {Hub} from './server.js';
 import {hubError,invalid,remoteAddress} from './settings.js';
 import type {ProjectState} from './store.js';
@@ -49,7 +50,6 @@ export async function exportProject(hub:Hub,body:Record<string,unknown>){
   if(await exists(join(output,BUNDLE_FILE))){
     const bundle=await readBundle(output);
     if(bundle.project.id!==p.id)invalid(`${output} holds a bundle of another project (${bundle.project.name}).`);
-    await verifyBundle(output,bundle);
     return {state:'present',output,project:p.name,projectId:p.id,targets:bundle.targets.length,programs:bundle.programs,files:bundle.files.length};
   }
   if(await exists(output)&&(await listFiles(output)).length)invalid(`Output ${output} exists and is not empty.`);
@@ -65,9 +65,8 @@ export async function exportProject(hub:Hub,body:Record<string,unknown>){
   if(changed.length)throw hubError('hub.unavailable','The repository changed while it was copied: '+changed.join('; '));
   const targets=hub.store.targets(p.id),blobs=new Map<string,number>();
   const copyBlob=async(sha256:string)=>{
-    const copy=await copyFileVerified(hub.blobs.path(sha256),join(stage,'blobs',sha256));
-    if(copy.sha256!==sha256)invalid(`Binary ${sha256} on the hub hashes to ${copy.sha256}.`);
-    blobs.set(sha256,copy.size);
+    await mkdir(join(stage,'blobs'),{recursive:true});await copyFile(hub.blobs.path(sha256),join(stage,'blobs',sha256));
+    blobs.set(sha256,(await hub.blobs.size(sha256))!);
   };
   for(const t of targets)if(!blobs.has(t.sha256)){
     if(await hub.blobs.size(t.sha256)===undefined)invalid(`Binary ${t.sha256} of target ${t.id} is missing from the hub.`);
@@ -80,7 +79,7 @@ export async function exportProject(hub:Hub,body:Record<string,unknown>){
   for(const e of hub.extensions)if(e.exportProject){const directory=join(stage,'extensions',e.prefix);await mkdir(directory,{recursive:true});await e.exportProject(p.id,directory);extensions.push(e.prefix);}
   const bundle:Bundle={schema:1,format:'insight-hub-project',createdAt:new Date().toISOString(),source:{hubId:hub.store.hubId,address:`${hub.o.listen}:${hub.o.port}`},
     runtimeFingerprint:hub.ghidra.runtime?.fingerprint??null,project:{id:p.id,name:p.name,repository:p.repository,createdAt:p.createdAt},targets,programs,
-    blobs:[...blobs].map(([sha256,size])=>({sha256,size})),extensions,files:await hashTree(stage)};
+    blobs:[...blobs].map(([sha256,size])=>({sha256,size})),extensions,files:(await listTree(stage)).map(({path,size})=>({path,size}))};
   await writeFile(join(stage,BUNDLE_FILE),JSON.stringify(bundle,null,1));
   await rm(output,{recursive:true,force:true});await rename(stage,output);
   return {state:'exported',output,project:p.name,projectId:p.id,targets:targets.length,programs,files:bundle.files.length,
@@ -98,22 +97,18 @@ export async function importProject(hub:Hub,body:Record<string,unknown>){
   if(hub.store.projectByName(p.name))invalid(`A different project named ${p.name} already exists on this hub.`);
   const missing=bundle.extensions.filter(prefix=>!hub.extensions.some(e=>e.prefix===prefix&&e.importProject));
   if(missing.length)invalid(`This hub cannot import extension data of ${missing.join(', ')}.`);
-  await verifyBundle(input,bundle);
   await hub.ghidra.ensure();
   const runtime=hub.ghidra.runtime?.fingerprint;
-  if(bundle.runtimeFingerprint&&runtime!==bundle.runtimeFingerprint)
+  // A bundle of an older version names its runtime by an installation hash, which compares with nothing.
+  if(bundle.runtimeFingerprint&&!installationHash(bundle.runtimeFingerprint)&&runtime!==bundle.runtimeFingerprint)
     throw hubError('hub.runtime_mismatch',`The bundle comes from Ghidra runtime ${bundle.runtimeFingerprint}; this hub runs ${runtime}. Both hubs must run the same runtime.`);
   const directory=repositoryDirectory(hub.o.dataRoot,p.repository);
   // A directory without a project row is a previous interrupted import of this bundle.
   if(await exists(directory)){await hub.ghidra.call('drop',{repository:p.repository,delete:false});await rm(directory,{recursive:true,force:true});}
   const stage=join(hub.o.dataRoot,'incoming',p.id);await rm(stage,{recursive:true,force:true});
-  const copied=await copyTree(join(input,'repository'),stage),expected=bundle.files.filter(f=>f.path.startsWith('repository/'));
-  if(copied.length!==expected.length||copied.some(f=>{const e=expected.find(x=>x.path==='repository/'+f.path);return !e||e.sha256!==f.sha256;}))
-    invalid('The copied repository does not match the bundle manifest.');
+  await copyTree(join(input,'repository'),stage);
   await mkdir(hubPaths(hub.o.dataRoot).ghidra,{recursive:true});await rename(stage,directory);
   for(const b of bundle.blobs)await hub.blobs.put(b.sha256,createReadStream(join(input,'blobs',b.sha256)));
-  // Every binary of the bundle (targets and extension attachments) is present here with its size before activation.
-  for(const b of bundle.blobs)if(await hub.blobs.size(b.sha256)!==b.size)invalid(`Binary ${b.sha256} of the bundle is not on this hub after the import.`);
   try{
     await hub.ghidra.call('adopt',{repository:p.repository});
     const problems=comparePrograms(bundle.programs,await live(hub,p));

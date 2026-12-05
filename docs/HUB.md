@@ -108,7 +108,7 @@ in the message.
 **Configuration.** `hub config` shows and sets mode, remote address, listen address, port and data
 root. A change that needs a restart says so; it does not restart a running hub on its own.
 
-**Ghidra runtime of the hub.** The hub records the Ghidra runtime (Java, Ghidra home, fingerprint)
+**Ghidra runtime of the hub.** The hub records the Ghidra runtime (Java, Ghidra home, identity)
 it runs Ghidra Server with in `hub.db` and uses it on every start, including a start by the OS
 registration or a version restart. A hub without one adopts the runtime of the first local client
 (`hub service install` and a detached start also pass the caller's runtime as the initial one). A
@@ -134,8 +134,8 @@ Hub data root:
   blobs/        binaries by sha256
 ```
 
-`hub storage move --to <dir>` moves the hub data root, e.g. to another disk: stop the hub, copy,
-verify every file hash, switch the setting, start, and then delete the source. The source
+`hub storage move --to <dir>` moves the hub data root, e.g. to another disk: stop the hub, copy
+(a source file that changed during the copy fails it), switch the setting, start, and then delete the source. The source
 `hub.lock` is held from the copy until the setting is switched, and the source is deleted only
 while its lock is free again: a hub that started there meanwhile keeps it.
 `--keep-source` keeps it. Machine-local storage (working copies, binary cache, runtime) keeps its
@@ -197,14 +197,14 @@ the hub.
 ## Flows
 
 **Open a new executable.** The CLI hashes the file and asks the hub for that `sha256` in the
-project. If absent, it uploads the binary (the hub verifies the hash), the hub registers the target
+project. If absent, it uploads the binary, the hub registers the target
 atomically and returns its id; the machine imports, optionally analyses, and publishes version 1.
 If present, there is no upload and no import: the machine takes a checkout. When two machines open
 the same new file at once, the second receives the registered target.
 
 **Work on another machine.** `ghidra targets list` shows the project's targets;
 `ghidra open --target <id>` opens one. Ghidra work needs only the checkout. Tools that need the
-file itself (debugger, ILSpy) download it into the local cache and verify the hash.
+file itself (debugger, ILSpy) download it into the local cache once.
 
 **Publish and refresh.** Unchanged: one context and checkout per agent, `merge` checks in,
 refresh updates, Ghidra's multi-user merge resolves conflicts. Machines differ only by user name.
@@ -233,8 +233,11 @@ listed and released by an explicit command.
 - HTTP + JSON for projects, targets, binaries and ledger; Ghidra Server protocol for repository data.
 - Changing requests are idempotent by their content (see Determinism): registering a known
   `sha256` returns the existing target, uploading a present binary is a no-op.
-- On connect the client checks the hub API version and the Ghidra runtime fingerprint; a mismatch
-  is a clear refusal, never a silent database upgrade.
+- On connect the client checks the hub API version and the Ghidra runtime identity, which is the Ghidra
+  version (`ghidra-12.1.2`) read from `application.properties`; a mismatch is a clear refusal, never a
+  silent database upgrade. Installations are never hashed: the same version matches on every machine and
+  operating system, and no file of an installation, cache, bundle or copy is re-hashed to detect tampering
+  or corruption. A sha256 is computed only where it names content (a new binary, a cache key).
 - **Hub unavailable:** open contexts keep working locally (reads, analysis, edits in the working
   copy). A context whose worker stopped (idle, owner restart) starts it again from the working copy
   at its last known repository address. `merge`/refresh, new targets, binary download and `work` fail with an explicit
@@ -249,7 +252,7 @@ machine:
    reads keep working).
 2. Export bundles the repository directory, target registry, referenced binaries (targets and
    ledger attachments) and ledger.
-   Import on the destination verifies every hash and version count before activation.
+   Import on the destination compares the version counts Ghidra reads with the bundle before activation.
    Project id, target ids and ledger fencing counters are preserved.
 3. The destination activates the project. The source hub accepts the tombstone only after the
    destination lists the project id, and keeps a tombstone "moved to <address>" so a
@@ -260,7 +263,7 @@ machine:
    and ledger data; `hub gc` then removes the binaries nothing references any more).
 
 Import refuses a project id that already exists on the destination. Binaries are deduplicated by
-hash. Both hubs must run the same Ghidra runtime.
+hash. Both hubs must run the same Ghidra version.
 
 The migration of current per-profile servers uses the same import path: a legacy profile is an
 export source (its repository, its `materials` inputs, its targets with their existing ids, its

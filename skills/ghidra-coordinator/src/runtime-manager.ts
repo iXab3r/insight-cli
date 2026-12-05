@@ -135,8 +135,6 @@ export class RuntimeManager {
      archives:[...(nativeOverlay?[{sha256:nativeOverlay.sha256,source:nativeOverlay.url}]:[]),...(ghidra?[{sha256:ghidra.artifact.sha256,source:o.archive?'local':catalog.ghidra.url}]:[]),...(jdk?[{sha256:jdk.artifact.sha256,source:o.javaArchive?'local':catalog.java.url}]:[])],verifiedAt:new Date().toISOString(),checks:['jdk','native-decompiler']};
     return receipt;
   },async receipt=>{
-   const inputs=await nativeInputs({...this.c.profile.values,java:receipt.java,ghidraHome:receipt.ghidraHome},undefined,this.c);
-   if(inputs.fingerprint!==receipt.fingerprint)fail('binding','Installed runtime differs from its verified installation receipt.');
   },this.c.signal);
   const selected:RuntimeSelection={schema:1,mode:external?'external':'managed',id:identity,ghidraHome:String(receipt.ghidraHome),java:String(receipt.java),fingerprint:String(receipt.fingerprint),selectedAt:new Date().toISOString()};
   const debuggerRuntime=managedGhidraDebugger()?await prepareGhidraDebugger(this.c,{archive:o.debuggerArchive,archiveSha256:o.debuggerArchiveSha256,offline:o.offline}):undefined;

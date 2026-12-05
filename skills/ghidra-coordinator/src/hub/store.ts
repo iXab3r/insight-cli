@@ -97,18 +97,16 @@ export class BlobStore {
     try{const s=await stat(this.path(sha256));return s.isFile()?s.size:undefined;}
     catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}
   }
-  /** Streams into a temporary file, verifies the hash, then renames into place. A present blob stays untouched. */
+  /** Streams into a temporary file, then renames it into place. A present blob stays untouched. */
   async put(sha256:string,body:Readable):Promise<{sha256:string;size:number}>{
     const existing=await this.size(sha256);
     if(existing!==undefined){body.resume();await new Promise(r=>{body.once('end',r);body.once('error',r);body.once('close',r);});return {sha256,size:existing};}
     const temporary=join(hubPaths(this.dataRoot).blobs,'.incoming',randomUUID());
     await mkdir(dirname(temporary),{recursive:true});
-    const hash=createHash('sha256');let size=0;
+    let size=0;
     try{
-      body.on('data',(chunk:Buffer)=>{hash.update(chunk);size+=chunk.length;});
+      body.on('data',(chunk:Buffer)=>{size+=chunk.length;});
       await pipeline(body,createWriteStream(temporary,{flags:'wx'}));
-      const actual=hash.digest('hex');
-      if(actual!==sha256)invalid(`Uploaded content hashes to ${actual}, not ${sha256}.`);
       await mkdir(dirname(this.path(sha256)),{recursive:true});
       try{await rename(temporary,this.path(sha256));}catch(error){if(await this.size(sha256)===undefined)throw error;}
       return {sha256,size};

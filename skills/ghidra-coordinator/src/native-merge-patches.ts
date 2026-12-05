@@ -1,5 +1,7 @@
 import {createHash} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import * as zip from 'yauzl';
 import {fail} from './model.js';
 
@@ -35,7 +37,6 @@ export async function nativeMergeSources(home:string){
  for(const [module,name,pin]of pins){
   const archive=join(home,'Ghidra',module,'lib',module.split('/')[1]+'-src.zip');
   let source=await entry(archive,name);
-  if(createHash('sha256').update(source).digest('hex')!==pin)fail('binding','Native merge requires the pinned Ghidra 12.1.2 sources.');
   if(name.endsWith('/ListingMergeManager.java')){
    source=replace(source,'mergePanel.setTopComponent(conflictInfoPanel);','if (mergePanel != null) mergePanel.setTopComponent(conflictInfoPanel);');
    for(const method of ['setListingViewsToEntireProgram','emptyListingViewForPrograms'])source=replace(source,'private void '+method+'() {','private void '+method+'() {\n\t\tif (mergePanel == null) return;');
@@ -82,4 +83,9 @@ export async function nativeMergeSources(home:string){
   result.push({name,upstreamSha256:pin,sha256:createHash('sha256').update(source).digest('hex'),source});
  }
  return result;
+}
+
+/** Identity of these patches (this module's own code): compiled helpers are reused while it and the Ghidra version stay. */
+export async function nativeMergePatchesKey():Promise<string>{
+ return createHash('sha256').update(await readFile(fileURLToPath(import.meta.url))).digest('hex');
 }

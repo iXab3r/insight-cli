@@ -1,4 +1,5 @@
 // The hub process (`hub run`): HTTP API from contract.ts over hub.db, blobs/ and a Ghidra Server child.
+import {currentIdentity} from '../runtime-identity.js';
 import {createServer,type IncomingMessage,type Server,type ServerResponse} from 'node:http';
 import {existsSync} from 'node:fs';
 import {mkdir} from 'node:fs/promises';
@@ -73,7 +74,7 @@ export class Hub {
     const recorded=this.store.runtime();
     // A recorded runtime whose Java is gone (uninstalled) no longer binds the hub; the next local client offers its own.
     if(recorded&&o.javaExists!==false&&!(o.javaExists??existsSync)(recorded.java))this.log(`Recorded Ghidra runtime ${recorded.fingerprint.slice(0,12)} is no longer installed (${recorded.java}).`);
-    else if(recorded)this.ghidra.runtime=recorded;
+    else if(recorded)this.ghidra.runtime={...recorded,fingerprint:currentIdentity(recorded)};
     if(!this.ghidra.runtime&&o.runtime)this.adopt(o.runtime);
   }
   /** Records the runtime the hub runs Ghidra Server with; only while it has none, or on an explicit replacement. */

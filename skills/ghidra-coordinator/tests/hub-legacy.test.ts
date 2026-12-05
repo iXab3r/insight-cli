@@ -1,5 +1,6 @@
 // Offline legacy import (#161): a synthetic per-profile model in temp becomes a hub project; the source stays untouched.
 import test from 'node:test';
+import {hashTree} from './tree-hash.js';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFile,mkdtemp,rm} from 'node:fs/promises';
@@ -10,7 +11,7 @@ import {localPaths} from '../src/core/layout.js';
 import {importLegacyProfile} from '../src/core/legacy-import.js';
 import {Hub} from '../src/hub/server.js';
 import {HttpHubClient} from '../src/hub/client.js';
-import {hashTree,properties,repositoryDirectory,scanRepository} from '../src/hub/repository.js';
+import {properties,repositoryDirectory,scanRepository} from '../src/hub/repository.js';
 import {DiskGhidra,writeItem} from './hub-fake-ghidra.js';
 import {writeLegacyProfile,writeLegacyProject} from './hub-legacy-fixture.js';
 

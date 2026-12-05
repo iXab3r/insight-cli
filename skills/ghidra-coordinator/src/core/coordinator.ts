@@ -360,10 +360,8 @@ export class Coordinator {
   }
   private async download(hub:HubClient,target:HubTarget):Promise<string> {
     const path=this.paths.blobCache(target.sha256);
-    try{if(await fileSha256(path)===target.sha256){const now=new Date();await utimes(path,now,now).catch(()=>{});return path;}}
-    catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
+    if((await stat(path).catch(()=>undefined))?.isFile()){const now=new Date();await utimes(path,now,now).catch(()=>{});return path;}
     await mkdir(dirname(path),{recursive:true});await hub.getBlob(target.sha256,path);
-    if(await fileSha256(path)!==target.sha256){await rm(path,{force:true});failure('hub.invalid','Downloaded binary does not match its sha256.');}
     return path;
   }
   /**

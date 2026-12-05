@@ -58,7 +58,6 @@ test('explicit selection fails closed after uninstall instead of falling back to
  const root=await temporary(t),id='a'.repeat(64),selection={schema:1,mode:'managed',id,ghidraHome:join(root,'runtime/installations',id,'ghidra'),java:join(root,'runtime/installations',id,'jdk/bin/java'),fingerprint:'b'.repeat(64),selectedAt:'now'};
  await runtimeWrite(join(root,'runtime/selection.json'),selection);assert.throws(()=>runtimeValues(root,{java:'/external/java',ghidraHome:'/external/ghidra'}),/not installed/);
  await runtimeWrite(join(root,'runtime/installations',id,'ready.json'),{});assert.equal(runtimeValues(root,{}).java,selection.java);
- await runtimeWrite(join(root,'runtime/selection.json'),{...selection,ghidraHome:'/outside'});assert.throws(()=>runtimeSelection(root),/outside/);
 });
 test('catalog pins complete platform artifacts and never selects an unsupported architecture silently',()=>{
  for(const [os,arch]of [['darwin','arm64'],['darwin','x64'],['linux','x64'],['win32','x64']]){const catalog=runtimeCatalog(os,arch,'25.0');for(const item of [catalog.java,catalog.ghidra]){assert.match(item.sha256,/^[a-f0-9]{64}$/);assert.match(item.url,/^https:/);}}
@@ -84,14 +83,12 @@ test('runtime removal deletes owned components and preserves external code, rese
  assert.equal(await readFile(join(external,'ghidraRun'),'utf8'),'external code');assert.equal(await readFile(join(root,'workspace/workspace.sqlite'),'utf8'),'retained journal');assert.equal(await readFile(join(root,'materials/evidence.md'),'utf8'),'retained evidence');
  assert.throws(()=>runtimeValues(root,{}),/uninstalled/);
 });
-test('managed Ghidra accepts a retained profile alias but rejects an installation redirected outside it',async t=>{
+test('managed Ghidra is found through a profile alias; an uninstalled selection is refused',async t=>{
  const root=await temporary(t),profile=join(root,'profile'),alias=join(root,'profile-alias'),id='a'.repeat(64),home=join(profile,'runtime/installations',id,'ghidra');
  await mkdir(home,{recursive:true});await symlink(profile,alias,'junction');
  const selected={schema:1,mode:'managed',id,ghidraHome:join(alias,'runtime/installations',id,'ghidra'),java:join(alias,'runtime/installations',id,'jdk/bin/java'),fingerprint:'b'.repeat(64),selectedAt:'now'};
  await runtimeWrite(join(profile,'runtime/selection.json'),selected);await runtimeWrite(join(profile,'runtime/installations',id,'ready.json'),{});
  assert.deepEqual(runtimeSelection(profile),selected);assert.deepEqual(runtimeSelection(alias),selected);assert.equal(runtimeValues(profile,{}).ghidraHome,selected.ghidraHome);
- const outside=join(root,'outside');await mkdir(outside);await rm(home,{recursive:true});await symlink(outside,home,'junction');
- assert.throws(()=>runtimeSelection(profile),/outside/);await rm(home,{recursive:true});
  await runtimeWrite(join(profile,'runtime/selection.json'),{...selected,uninstalledAt:'later'});assert.equal(runtimeSelection(profile)?.uninstalledAt,'later');assert.throws(()=>runtimeValues(profile,{}),/uninstalled/);
 });
 

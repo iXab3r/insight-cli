@@ -3,12 +3,12 @@
 //   repository/**          the Ghidra Server repository directory
 //   blobs/<sha256>         binaries of the project's targets
 //   extensions/<prefix>/** data of each hub extension
-// Every file is listed with its size and sha256; programs list version numbers and checkout ids as Ghidra holds them.
+// Every file is listed with its size; programs list version numbers and checkout ids as Ghidra holds them.
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import type {HubProject,HubTarget} from './contract.js';
 import type {GhidraItem} from './ghidra.js';
-import {verifyTree,type DiskItem,type FileEntry} from './repository.js';
+import type {DiskItem} from './repository.js';
 import {invalid} from './settings.js';
 import {isSha256} from './store.js';
 
@@ -21,7 +21,7 @@ export interface Bundle {
   /** Ghidra runtime of the source hub; import requires the same one. Null for a legacy profile. */
   runtimeFingerprint:string|null;
   project:HubProject;targets:HubTarget[];programs:BundleProgram[];
-  blobs:{sha256:string;size:number}[];extensions:string[];files:FileEntry[];
+  blobs:{sha256:string;size:number}[];extensions:string[];files:{path:string;size:number}[];
 }
 
 export const programOf=(item:GhidraItem|DiskItem):BundleProgram=>({path:item.path,fileId:item.fileId,
@@ -42,7 +42,7 @@ export function comparePrograms(expected:BundleProgram[],actual:BundleProgram[])
 }
 
 const string=(v:unknown)=>typeof v==='string';
-/** Reads and validates bundle.json; files are verified separately by verifyBundle. */
+/** Reads and validates bundle.json. */
 export async function readBundle(directory:string):Promise<Bundle>{
   let value:Bundle;
   try{value=JSON.parse(await readFile(join(directory,BUNDLE_FILE),'utf8')) as Bundle;}
@@ -55,15 +55,9 @@ export async function readBundle(directory:string):Promise<Bundle>{
     invalid(`Bundle target ${JSON.stringify(t?.id)} is malformed.`);
   for(const b of value.blobs)if(!isSha256(b?.sha256)||!Number.isSafeInteger(b.size))invalid('Bundle blob entry is malformed.');
   for(const t of value.targets)if(!value.blobs.some(b=>b.sha256===t.sha256))invalid(`Bundle has no binary for target ${t.id}.`);
-  for(const f of value.files)if(!string(f?.path)||f.path.split('/').some(s=>s===''||s==='.'||s==='..')||!isSha256(f.sha256)||!Number.isSafeInteger(f.size))
+  for(const f of value.files)if(!string(f?.path)||f.path.split('/').some(s=>s===''||s==='.'||s==='..')||!Number.isSafeInteger(f.size))
     invalid('Bundle file entry is malformed.');
   for(const e of value.extensions)if(!string(e)||!/^[a-z][a-z0-9-]*$/.test(e))invalid('Bundle extension entry is malformed.');
   for(const g of value.programs)if(!string(g?.path)||!string(g.fileId)||!Array.isArray(g.versions)||!Array.isArray(g.checkouts))invalid('Bundle program entry is malformed.');
   return value;
-}
-/** Every file listed with its hash, nothing else; every blob is the file blobs/<sha256> of its size. */
-export async function verifyBundle(directory:string,bundle:Bundle){
-  const problems=await verifyTree(directory,bundle.files,path=>path===BUNDLE_FILE);
-  for(const b of bundle.blobs){const f=bundle.files.find(x=>x.path==='blobs/'+b.sha256);if(!f||f.sha256!==b.sha256||f.size!==b.size)problems.push('blob '+b.sha256+' is not listed with its hash');}
-  if(problems.length)invalid(`Bundle ${directory} failed verification: ${problems.slice(0,10).join('; ')}${problems.length>10?` (+${problems.length-10} more)`:''}.`);
 }

@@ -1,18 +1,18 @@
 // `hub import-legacy` (#161, docs/HUB.md Moving between hubs): one per-profile owned server of the previous model
 // becomes hub project <profile>. The old repository is copied (never moved) into a bundle and imported through the
-// same verified path as `hub import`; target ids, the repository name (so the project id) and session ids are kept.
+// same path as `hub import`; target ids, the repository name (so the project id) and session ids are kept.
 // Old native working copies are copied into localPaths(...).context(session,target). In the copies only, the project
 // OWNER and the server checkout owner become clientUserName(); the first NativeGhidra.checkout re-binds the address.
 // The source profile data is only read.
 import {randomUUID} from 'node:crypto';
-import {copyFile,mkdir,readFile,readdir,rename,rm,writeFile} from 'node:fs/promises';
+import {copyFile,mkdir,readFile,readdir,rename,rm,stat,writeFile} from 'node:fs/promises';
 import {connect as tcp} from 'node:net';
 import {userInfo} from 'node:os';
 import {join,resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import type {HubProject,HubTarget} from '../hub/contract.js';
 import {BUNDLE_FILE,comparePrograms,programOf,type Bundle} from '../hub/bundle.js';
-import {copyTree,exists,fileHash,hashTree,listFiles,mangle,properties,rewriteCheckouts,scanRepository,setProperty,verifyTree} from '../hub/repository.js';
+import {changedSince,copyTree,exists,listFiles,listTree,mangle,properties,rewriteCheckouts,scanRepository,setProperty} from '../hub/repository.js';
 import {hubError,invalid} from '../hub/settings.js';
 import {clientUserName,localPaths,programPath} from './layout.js';
 
@@ -86,9 +86,7 @@ async function plan(o:LegacyImportOptions,temp:string){
     const sha256=String(t.binarySha256??''),file=join(workspace,'artifacts',sha256+'.bin');
     if(!/^t_[a-f0-9]{32}$/.test(String(t.id))||!/^[a-f0-9]{64}$/.test(sha256))invalid(`Old target ${String(t.id)} is malformed.`);
     if(!await exists(file))invalid(`Input of target ${String(t.id)} is missing: ${file}.`);
-    const hash=await fileHash(file);
-    if(hash.sha256!==sha256)invalid(`Input of target ${String(t.id)} hashes to ${hash.sha256}, not ${sha256}.`);
-    targets.push({id:String(t.id),projectId:id,sha256,name:String(t.name),size:hash.size,createdAt:String(t.createdAt??new Date().toISOString()),createdBy:user});
+    targets.push({id:String(t.id),projectId:id,sha256,name:String(t.name),size:(await stat(file)).size,createdAt:String(t.createdAt??new Date().toISOString()),createdBy:user});
     inputs.set(sha256,file);
   }
   const items=await scanRepository(source),copies:LegacyCopy[]=[],skipped:{session:string;target:string;reason:string}[]=[];
@@ -134,18 +132,12 @@ export async function importLegacyProfile(o:LegacyImportOptions){
         expected.push({path:item.path,id:c.id,user:update?.user??c.user,project:update?.project??c.project});
         return update;
       });
-      // Ghidra's checkout files are read again: every owner and working-copy path is what was written.
-      const rewritten=await scanRepository(repo);
-      for(const e of expected){
-        const c=rewritten.find(i=>i.path===e.path)?.checkouts.find(x=>x.id===e.id);
-        if(!c||c.user!==e.user||c.project!==e.project)invalid(`Checkout ${e.id} of ${e.path} reads back as ${c?c.user+' '+c.project:'missing'}, not ${e.user} ${e.project}.`);
-      }
       const programs=(await scanRepository(repo)).map(programOf),problems=comparePrograms(p.items.map(programOf),programs);
       if(problems.length)invalid('The copied legacy repository differs from its source: '+problems.join('; '));
       for(const [sha256,file] of p.inputs){await mkdir(join(bundleDir,'blobs'),{recursive:true});await copyFile(file,join(bundleDir,'blobs',sha256));}
       const bundle:Bundle={schema:1,format:'insight-hub-project',createdAt:new Date().toISOString(),source:{legacyProfile:o.profile},runtimeFingerprint:o.runtimeFingerprint??null,
         project:{id:p.id,name:o.profile,repository:p.repository,createdAt:new Date().toISOString()},targets:p.targets,programs,
-        blobs:[...p.inputs.keys()].map(sha256=>({sha256,size:p.targets.find(t=>t.sha256===sha256)!.size})),extensions:[],files:await hashTree(bundleDir)};
+        blobs:[...p.inputs.keys()].map(sha256=>({sha256,size:p.targets.find(t=>t.sha256===sha256)!.size})),extensions:[],files:(await listTree(bundleDir)).map(({path,size})=>({path,size}))};
       await writeFile(join(bundleDir,BUNDLE_FILE),JSON.stringify(bundle,null,1));
       await hub.admin('import',{input:bundleDir});
     }
@@ -168,11 +160,9 @@ async function importCopy(c:LegacyCopy,user:string,target:HubTarget|undefined,o:
   try{
     const skip=lockFile,rep=await copyTree(join(c.source,c.project+'.rep'),join(stage,'wc.rep'),skip);
     await copyFile(join(c.source,c.project+'.gpr'),join(stage,'wc.gpr'));
-    const problems=await verifyTree(join(c.source,c.project+'.rep'),rep,skip);
+    const problems=await changedSince(join(c.source,c.project+'.rep'),rep,skip);
     if(problems.length)invalid(`Working copy ${c.source} changed while it was copied: ${problems.join('; ')}.`);
     await setProperty(join(stage,'wc.rep','project.prp'),'OWNER',user);
-    const owner=properties(await readFile(join(stage,'wc.rep','project.prp'),'utf8')).OWNER;
-    if(owner!==user)invalid(`The copy of ${c.source} reads back owner ${owner}, not ${user}.`);
     const held=await localCheckout(join(stage,'wc.rep'),programPath(c.target));
     if(held!==c.checkout)invalid(`The copy of ${c.source} holds checkout ${held}, expected ${c.checkout}.`);
     await rm(c.destination,{recursive:true,force:true});await rename(stage,c.destination);
