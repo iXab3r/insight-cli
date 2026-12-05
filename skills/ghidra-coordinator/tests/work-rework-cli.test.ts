@@ -7,22 +7,25 @@ import {cliFixture} from './ledger-fixture.js';
 const passport={signature:'void f()',abi:'x64',inputs:'none',outputs:'none',memoryEffects:'none',errors:'none',threading:'any',
   nondeterminism:'none',recheck:'offline',unknowns:['[tool] callee semantics'],dependencies:[],observations:[],inferences:[],rejectedIdeas:[]};
 
-test('rework materialize carries the review note and reason; noWork names the released task that keeps the scope',async t=>{
+test('rework materialize carries the review note and reason; a released task goes to the next worker; noWork names the holder',async t=>{
   const {f,app,target}=await cliFixture(t,24430);
   await f.json(app,['work','create','--project','demo','--target',target.target,'--name','Demo']);
   const inventory=join(f.root,'inventory.json');
   await writeFile(inventory,JSON.stringify({schema:1,kind:'function-definitions',binarySha256:target.binarySha256,
     functions:[{rva:'0x1000',name:'one'},{rva:'0x1010',name:'two'}]}));
   await f.json(app,['work','import','--project','demo','--file',inventory]);
-  // A released lease keeps its reservation; another worker is told who holds it and how to proceed.
+  // A released lease keeps its reservation and goes to the next worker; while it is held, others are told who holds it.
   const held=await f.json(app,['work','next','--project','demo','--worker','author','--count','2']) as any;
   await f.json(app,['work','release','--lease',held.result.lease]);
-  const blocked=await f.run(app,['work','next','--project','demo','--worker','other','--json']);
+  const picked=await f.json(app,['work','next','--project','demo','--worker','other']) as any;
+  assert.equal(picked.result.task.id,held.result.task.id);
+  const blocked=await f.run(app,['work','next','--project','demo','--worker','third','--json']);
   assert.notEqual(blocked.exitCode,0);
   // Error code/message go to stderr, structured details to stdout.
   const error=JSON.parse(blocked.stderr).error,details=JSON.parse(blocked.stdout);
-  assert.equal(error.code,'work.noWork');assert.match(error.message,/work claim --task/);
-  assert.equal(details.reservedBy[0].task,held.result.task.id);assert.equal(details.reservedBy[0].status,'queued');
+  assert.equal(error.code,'work.noWork');
+  assert.equal(details.reservedBy[0].task,held.result.task.id);assert.equal(details.reservedBy[0].status,'leased');
+  await f.json(app,['work','release','--lease',picked.result.lease]);
   // Author reclaims, submits; reviewer rejects with a note.
   const claimed=await f.json(app,['work','claim','--task',held.result.task.id,'--worker','author']) as any;
   const work=join(f.root,'author');

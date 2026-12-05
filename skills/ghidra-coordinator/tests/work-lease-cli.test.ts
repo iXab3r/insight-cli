@@ -22,7 +22,7 @@ test('work next issues a lease token accepted by handoff, heartbeat and release;
   await f.json(app,['work','release','--lease',lease]);
   await f.json(app,['work','release','--lease',lease]);
   const second=await f.json(app,['work','next','--project','demo','--worker','agent-b','--count','1']) as any;
-  assert.notEqual(second.result.task.functions[0],next.result.task.functions[0],'released scope stays reserved for its queued task');
+  assert.equal(second.result.task.id,next.result.task.id,'a released task goes to the next worker');
   const brief=await f.json(app,['work','brief','--project','demo']) as any;
   const stale=await f.run(app,['work','plan','--project','demo','--count','1','--expect-revision','1','--json']);
   assert.notEqual(stale.exitCode,0);assert.match(stale.stderr,/work\.staleRevision/);
