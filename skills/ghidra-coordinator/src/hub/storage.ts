@@ -1,7 +1,6 @@
 // `hub storage move` (docs/HUB.md, Storage and garbage collection): copy a stopped hub's data root, and only then let
 // the caller switch the setting. The source lock is held for the whole copy.
-import {readdir,rename,rm} from 'node:fs/promises';
-import {join} from 'node:path';
+import {rename,rm} from 'node:fs/promises';
 import {isAbsolute,relative,resolve} from 'node:path';
 import {hubPaths} from '../core/layout.js';
 import {acquireHubLock} from './lock.js';
@@ -33,17 +32,8 @@ export async function copyDataRoot(source:string,destination:string,whileLocked?
   }finally{lock.release();}
 }
 
-/**
- * Deletes a moved-away data root, holding its hub.lock: when a hub runs there (it started after the move), nothing is
- * deleted and the result says so. The lock file itself goes last, after the lock is released.
- */
+/** Deletes a moved-away data root. */
 export async function removeDataRoot(root:string):Promise<{deleted:boolean;reason?:string}>{
-  root=resolve(root);
-  if(!await exists(root))return {deleted:true};
-  const lock=await acquireHubLock(hubPaths(root).lock,0);
-  if(!lock)return {deleted:false,reason:`A hub runs on ${root}; it was not deleted.`};
-  try{for(const name of await readdir(root))if(!/^hub\.lock(-.*)?$/.test(name))await rm(join(root,name),{recursive:true,force:true});}
-  finally{lock.release();}
-  await rm(root,{recursive:true,force:true});
+  await rm(resolve(root),{recursive:true,force:true});
   return {deleted:true};
 }

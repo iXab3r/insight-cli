@@ -69,12 +69,13 @@ export function validateHubSettings(value:unknown):HubSettings{
   return settings;
 }
 
+/** Our own file, written validated by writeHubSettings: reading only parses it. */
 export async function readHubSettings(roaming:string):Promise<HubSettings>{
   let content:string;
   try{content=await readFile(hubSettingsPath(roaming),'utf8');}
   catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return defaultHubSettings();throw error;}
-  try{return validateHubSettings(JSON.parse(content));}
-  catch(error){if(error instanceof CliError)throw error;return invalid('Hub settings at '+hubSettingsPath(roaming)+' are not valid JSON.');}
+  try{return JSON.parse(content) as HubSettings;}
+  catch{return invalid('Hub settings at '+hubSettingsPath(roaming)+' are not valid JSON.');}
 }
 export async function writeHubSettings(roaming:string,settings:HubSettings){const valid=validateHubSettings(settings);await atomicWrite(hubSettingsPath(roaming),valid);return valid;}
 

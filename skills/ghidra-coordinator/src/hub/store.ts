@@ -56,8 +56,9 @@ export class HubStore {
   /** A fresh project identity; its repository must exist before insertProject records it. */
   static newProject(name:string):HubProject{const id=randomBytes(16).toString('hex');return {id,name,repository:'insight_'+id,createdAt:new Date().toISOString()};}
   insertProject(p:HubProject){
-    this.db.prepare('INSERT INTO projects(id,name,repository,created_at) VALUES(?,?,?,?) ON CONFLICT(name) DO NOTHING').run(p.id,p.name,p.repository,p.createdAt);
-    return this.projectByName(p.name)!;
+    const {changes}=this.db.prepare('INSERT INTO projects(id,name,repository,created_at) VALUES(?,?,?,?) ON CONFLICT(name) DO NOTHING').run(p.id,p.name,p.repository,p.createdAt);
+    // Nothing inserted: another request created the name first.
+    return Number(changes)===1?p:this.projectByName(p.name)!;
   }
   // Targets of a project: callers look the project up once (the routes through gate, admin through projectRef).
   targets(projectId:string){return this.db.prepare('SELECT * FROM targets WHERE project_id=? ORDER BY created_at,id').all(projectId).map(target);}
@@ -86,10 +87,11 @@ export class HubStore {
   }
   /** Idempotent by sha256 within the project; the id is derived from both, so it is stable across hubs. The project must exist (foreign key). */
   registerTarget(projectId:string,input:{sha256:string;name:string;size:number;createdBy:string}):{target:HubTarget;created:boolean}{
-    const id=targetId(projectId,input.sha256);
-    const changes=this.db.prepare('INSERT INTO targets(id,project_id,sha256,name,size,created_at,created_by) VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING')
-      .run(id,projectId,input.sha256,input.name,input.size,new Date().toISOString(),input.createdBy).changes;
-    return {target:this.target(projectId,id),created:Number(changes)===1};
+    const t:HubTarget={id:targetId(projectId,input.sha256),projectId,sha256:input.sha256,name:input.name,size:input.size,createdAt:new Date().toISOString(),createdBy:input.createdBy};
+    const {changes}=this.db.prepare('INSERT INTO targets(id,project_id,sha256,name,size,created_at,created_by) VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING')
+      .run(t.id,projectId,t.sha256,t.name,t.size,t.createdAt,t.createdBy);
+    // Nothing inserted: the target exists (a repeat, or a concurrent registration).
+    return Number(changes)===1?{target:t,created:true}:{target:this.target(projectId,t.id),created:false};
   }
 }
 

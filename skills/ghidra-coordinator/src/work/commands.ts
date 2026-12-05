@@ -120,17 +120,20 @@ async function importLegacy(ledger:LedgerClient,directory:string,dryRun:boolean,
   const present:Attachment[]=[],missing:Attachment[]=[];
   for(const a of legacy.attachments){
     const path=artifacts.path({id:a.id,kind:'input',sha256:a.sha256,size:a.size});
-    const ok=await stat(path).then(s=>s.isFile()&&s.size===a.size,()=>false);
+    const ok=await stat(path).then(s=>s.isFile(),()=>false);
     (ok?present:missing).push(a);
   }
   const counts=Object.fromEntries(Object.entries(legacy.rows).map(([t,r])=>[t,r.length]));
-  const current=await ledger.call<{empty:boolean;sha256:string}>('ledger-digest');
-  const state=current.empty?'import':current.sha256===ledgerDigest(legacy.rows)?'unchanged':'conflict';
-  if(state==='conflict')fail('conflict','Hub project '+ledger.project.name+' already has other ledger data; the profile ledger is not merged into it.',{source,hubProject:ledger.project});
   const summary={source,hubProject:ledger.project,counts,attachments:{present:present.length,missing:missing.map(a=>({sha256:a.sha256,size:a.size,name:a.name}))},
     sourceKept:'The profile ledger file is not changed or removed.'};
-  if(dryRun)return {dryRun:true,state,...summary};
-  if(missing.length&&!allowMissing&&state==='import')
+  if(dryRun){
+    // Only a dry run compares: the import itself converges or refuses a conflict in the hub.
+    const current=await ledger.call<{empty:boolean;sha256:string}>('ledger-digest');
+    const state=current.empty?'import':current.sha256===ledgerDigest(legacy.rows)?'unchanged':'conflict';
+    if(state==='conflict')fail('conflict','Hub project '+ledger.project.name+' already has other ledger data; the profile ledger is not merged into it.',{source,hubProject:ledger.project});
+    return {dryRun:true,state,...summary};
+  }
+  if(missing.length&&!allowMissing)
     fail('notFound',`${missing.length} ledger attachment(s) are missing from ${join(directory,'artifacts')}: ${missing.map(a=>a.name+' ('+a.sha256+')').join(', ')}. Restore them, or import without them with --allow-missing.`,
       {missing:summary.attachments.missing});
   for(const a of present)await ledger.hub.putBlob(a.sha256,artifacts.path({id:a.id,kind:'input',sha256:a.sha256,size:a.size}));
@@ -264,7 +267,7 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
     command('evidence','Download and locate a retained content-addressed work attachment',async({options:o},c)=>{
       const digest=sha(o.sha256),size=integer(o.size,1,4*1024*1024*1024);
       const path=localPaths(analysisDirectory(c),c.appArguments.RoamingAppDataDirectory).blobCache(digest);
-      const cached=await stat(path).then(s=>s.isFile()&&s.size===size,()=>false);
+      const cached=await stat(path).then(s=>s.isFile(),()=>false);
       // Blobs belong to the hub, not to a project: no hub project is needed (or created) to download one.
       if(!cached)await hubs.download(c,digest,path);
       return {sha256:digest,size,path,hubProject:hubProjectName(c)};

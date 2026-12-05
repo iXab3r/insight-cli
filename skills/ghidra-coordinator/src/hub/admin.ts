@@ -2,12 +2,12 @@
 // import, freeze and tombstone, checkouts, target removal and GC. Ghidra Server state is read from Ghidra itself.
 import {CliError} from '@eyeauras/cli-factory';
 import {createReadStream} from 'node:fs';
-import {copyFile,mkdir,rename,rm,stat,writeFile} from 'node:fs/promises';
+import {copyFile,mkdir,rename,rm,writeFile} from 'node:fs/promises';
 import {dirname,join,resolve} from 'node:path';
 import {hubPaths,programPath} from '../core/layout.js';
 import type {HubProject} from './contract.js';
 import {BUNDLE_FILE,programOf,readBundle,type Bundle} from './bundle.js';
-import {copyTree,exists,listFiles,listTree,repositoryDirectory,scanRepository} from './repository.js';
+import {copyTree,exists,listFiles,repositoryDirectory,scanRepository} from './repository.js';
 import {installationHash} from '../runtime-identity.js';
 import type {Hub} from './server.js';
 import {hubError,invalid,remoteAddress} from './settings.js';
@@ -49,7 +49,7 @@ export async function exportProject(hub:Hub,body:Record<string,unknown>){
   if(await exists(join(output,BUNDLE_FILE))){
     const bundle=await readBundle(output);
     if(bundle.project.id!==p.id)invalid(`${output} holds a bundle of another project (${bundle.project.name}).`);
-    return {state:'present',output,project:p.name,projectId:p.id,targets:bundle.targets.length,programs:bundle.programs,files:bundle.files.length};
+    return {state:'present',output,project:p.name,projectId:p.id,targets:bundle.targets.length,programs:bundle.programs};
   }
   if(await exists(output)&&(await listFiles(output)).length)invalid(`Output ${output} exists and is not empty.`);
   // Frozen first: the hub refuses target and extension writes, Ghidra makes every user read-only (no checkouts, no check-ins).
@@ -60,12 +60,12 @@ export async function exportProject(hub:Hub,body:Record<string,unknown>){
   if(items.some(i=>i.checkinActive))throw hubError('hub.unavailable','A check-in into '+p.name+' is in progress; repeat the export after it ends.');
   const stage=output+'.partial';await rm(stage,{recursive:true,force:true});await mkdir(stage,{recursive:true});
   await copyTree(repositoryOf(hub,p),join(stage,'repository'));
-  const programs=items.map(programOf),targets=hub.store.targets(p.id),blobs=new Map<string,number>();
+  const programs=items.map(programOf),targets=hub.store.targets(p.id),blobs=new Set<string>();
   /** Copies one blob into the bundle; false when the hub has no such blob. */
   const copyBlob=async(sha256:string)=>{
     const copy=join(stage,'blobs',sha256);await mkdir(dirname(copy),{recursive:true});
     try{await copyFile(hub.blobs.path(sha256),copy);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return false;throw error;}
-    blobs.set(sha256,(await stat(copy)).size);return true;
+    blobs.add(sha256);return true;
   };
   for(const t of targets)if(!blobs.has(t.sha256)&&!await copyBlob(t.sha256))invalid(`Binary ${t.sha256} of target ${t.id} is missing from the hub.`);
   // Blobs of the project's extension data (Work ledger attachments). A referenced value that is no blob here was never
@@ -75,10 +75,10 @@ export async function exportProject(hub:Hub,body:Record<string,unknown>){
   for(const e of hub.extensions)if(e.exportProject){const directory=join(stage,'extensions',e.prefix);await mkdir(directory,{recursive:true});await e.exportProject(p.id,directory);extensions.push(e.prefix);}
   const bundle:Bundle={schema:1,format:'insight-hub-project',createdAt:new Date().toISOString(),source:{hubId:hub.store.hubId,address:`${hub.o.listen}:${hub.o.port}`},
     runtimeFingerprint:hub.ghidra.runtime?.fingerprint??null,project:{id:p.id,name:p.name,repository:p.repository,createdAt:p.createdAt},targets,programs,
-    blobs:[...blobs].map(([sha256,size])=>({sha256,size})),extensions,files:(await listTree(stage)).map(({path,size})=>({path,size}))};
+    blobs:[...blobs].map(sha256=>({sha256})),extensions};
   await writeFile(join(stage,BUNDLE_FILE),JSON.stringify(bundle,null,1));
   await rm(output,{recursive:true,force:true});await rename(stage,output);
-  return {state:'exported',output,project:p.name,projectId:p.id,targets:targets.length,programs,files:bundle.files.length,
+  return {state:'exported',output,project:p.name,projectId:p.id,targets:targets.length,programs,
     message:`Project ${p.name} is frozen here. Import it on the destination with \`insight-cli hub import --input <dir>\`, then run \`insight-cli hub tombstone --project ${p.name} --moved-to <host:port>\` here.`};
 }
 
@@ -171,11 +171,8 @@ export async function releaseCheckout(hub:Hub,body:Record<string,unknown>){
   const p=projectRef(hub,body.project);gate(hub,p.id,true);
   const target=text(body.target,'target'),checkout=text(body.checkout,'checkout'),path=programPath(target);
   if(!/^\d+$/.test(checkout))invalid('checkout must be a checkout id.');
-  const item=(await hub.ghidra.inspect(p.repository)).find(i=>i.path===path);
-  if(!item)throw hubError('hub.not_found',`Target ${target} has no program in project ${p.name}.`);
-  const held=item.checkouts.find(c=>c.id===checkout);
-  if(held)await hub.ghidra.call('release',{repository:p.repository,path,checkout:Number(checkout)});
-  return {project:p.name,target,checkout,released:!!held,...(held?{user:held.user}:{})};
+  const released=await hub.ghidra.call('release',{repository:p.repository,path,checkout:Number(checkout)});
+  return {project:p.name,target,checkout,...released};
 }
 
 /** Removes only what nothing references: programs of removed targets, unreferenced binaries, and (explicitly) old versions. */

@@ -41,7 +41,7 @@ export type Stage='discovered'|'partial'|'reconstructed'|'corpus_match'|'reviewe
 export interface WorkFunction {
   id:string; rva:number; name:string; risk:'normal'|'high'|'unknown'; resources:string[];
   stage:Stage; version:number; definition:Record<string,unknown>;
-  definitionRevision?:number;definitionSha256?:string;packageDefinitionRevision?:number;
+  definitionRevision?:number;packageDefinitionRevision?:number;
   invalidated?:{reason:string;at:number;request?:string};
   author?:string; source?:Attachment; contract?:Attachment; passport?:Record<string,unknown>;
   comparison?:Record<string,unknown>; review?:Record<string,unknown>;

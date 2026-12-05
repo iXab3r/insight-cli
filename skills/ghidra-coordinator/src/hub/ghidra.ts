@@ -2,7 +2,7 @@
 // restarted after an unexpected exit. The child exits when its stdin pipe closes, so it never outlives the hub.
 import {execFile,spawn,type ChildProcess} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
-import {mkdir,readFile,rename,rm,writeFile} from 'node:fs/promises';
+import {mkdir,readFile,rename,rm,stat,writeFile} from 'node:fs/promises';
 import {delimiter,dirname,join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
@@ -23,14 +23,15 @@ async function compileWrapper(dataRoot:string,runtime:HubRuntime,jars:string[]):
   const source=await readFile(wrapperSource);
   const key=createHash('sha256').update(source).update('\0'+runtime.java+'\0'+runtime.ghidraHome+'\0'+runtime.fingerprint).digest('hex').slice(0,32);
   const classes=join(hubRuntimeRoot(dataRoot),'classes',key);
-  try{if(await readFile(join(classes,'complete'),'utf8')===key)return classes;}catch{}
+  // The marker is written last: its presence means a complete compilation of this key.
+  if(await stat(join(classes,'complete')).then(()=>true,()=>false))return classes;
   const temporary=join(hubRuntimeRoot(dataRoot),'classes','compiling-'+randomUUID());await mkdir(temporary,{recursive:true});
   try{
     const javac=join(dirname(runtime.java),'javac'+(process.platform==='win32'?'.exe':''));
     const args=['-proc:none','-nowarn','-cp',jars.join(delimiter),'-d',temporary,wrapperSource];
     try{await run(javac,await javaClasspathArguments(temporary,'ghidra',javac,args),{timeout:120000,maxBuffer:1<<20,windowsHide:true});}
     catch(error){const e=error as {stderr?:string;message:string};throw hubError('hub.unavailable','Compiling the hub Ghidra Server wrapper failed: '+(e.stderr||e.message).slice(0,2000));}
-    await writeFile(join(temporary,'complete'),key);
+    await writeFile(join(temporary,'complete'),'');
     await rm(classes,{recursive:true,force:true});await rename(temporary,classes);return classes;
   }finally{await rm(temporary,{recursive:true,force:true});}
 }
