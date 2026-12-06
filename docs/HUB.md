@@ -148,7 +148,7 @@ GC runs on both sides and only removes what nothing references:
 |---|---|
 | `hub gc` | Ghidra items of deleted targets; binaries that no target and no extension data (Work ledger attachments) references; tombstones older than their notice period |
 | `hub gc --versions <keep>` | Older Ghidra versions of each program beyond `<keep>` (explicit only) |
-| `gc` (machine) | Closed and released working copies; cached binaries that no open context of this profile uses and that were not used for a day (the cache is shared by the installation's profiles; files in use are skipped) |
+| `gc` (machine) | Unmodified working copies of closed contexts and of contexts without a running worker not used for a day (released on the server and deleted; `open` runs it at most hourly in the background); cached binaries that no open context of this profile uses and that were not used for a day (the cache is shared by the installation's profiles; files in use are skipped) |
 
 Checkouts left by a machine that no longer exists are listed by `hub checkouts` and released by
 `hub checkouts release` (explicit). GC never deletes unpublished work.
@@ -223,7 +223,7 @@ request and stops after 10 minutes without one, when the owner exits, or before 
 change; on stop, running operations finish first. A request over its time limit stops the host
 (a Java thread cannot be stopped safely), so the next request starts a new one.
 
-**Cleanup.** Working copies: `merge --close`, idle cool-down, `gc`, as today. Binary cache: an
+**Cleanup.** Working copies: `merge --close`, idle cool-down (the worker stops), and `gc`, which `open` also starts in the background at most hourly: it releases unmodified copies of closed contexts and of contexts not used for a day. A copy with unpublished changes is never released by gc. Binary cache: an
 entry may be removed when no context uses its target; it can be downloaded again. The hub deletes
 nothing by itself: removing a target, a project or history is an explicit command; a binary is
 removed with the last target that references it. Checkouts left by a machine that disappeared are

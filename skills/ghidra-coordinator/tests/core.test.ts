@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {CliError} from '@eyeauras/cli-factory';
 import {createCliFixture} from '@eyeauras/cli-factory/testing';
-import {BLOB_CACHE_GRACE_MS,Coordinator,type Scope} from '../src/core/coordinator.js';
+import {BLOB_CACHE_GRACE_MS,CONTEXT_IDLE_MS,Coordinator,type Scope} from '../src/core/coordinator.js';
 import {createInsightCli} from '../src/cli.js';
 import {localPaths} from '../src/core/layout.js';
 import {FakeHub,FakeNative,fakeFile} from './hub-fakes.js';
@@ -169,6 +169,28 @@ test('close keeps the copy, release refuses unpublished work unless forced, and 
   const third=await b.open({target:opened.target,session:'new'}),sc={session:third.session,target:third.target};
   await set(b,sc,'y','2');assert.deepEqual(await b.merge(sc,{close:true}),{...sc,state:'published',version:2,closed:true,released:true});
   assert.deepEqual(await b.contexts(),[]);
+});
+
+test('gc releases unmodified copies of open contexts idle for a day; open runs it in the background (#177)',async t=>{
+  const w=await world(t),a=w.machine('a'),records=localPaths(join(w.root,'a','analysis'),join(w.root,'a','roaming')).contexts;
+  const scope=(o:{session:string;target:string})=>({session:o.session,target:o.target});
+  const first=await a.open({file:w.file.path,session:'new'}),idle=scope(first);
+  const edited=scope(await a.open({target:first.target,session:'new'}));await set(a,edited,'x','unpublished');
+  const recent=scope(await a.open({target:first.target,session:'new'}));
+  const age=async(s:Scope)=>{const old=new Date(Date.now()-CONTEXT_IDLE_MS-60_000);await utimes(join(records,s.session,s.target+'.json'),old,old);};
+  // A running worker keeps its context however old the record is.
+  await age(idle);await age(edited);
+  assert.deepEqual((await a.gc()).released,[]);
+  // Stopped workers (as after the idle cool-down) record that use; the copies are aged again past a day.
+  await a.dispose();await age(idle);await age(edited);
+  const collected=await a.gc();
+  assert.deepEqual([collected.released,collected.retained],[[idle],[{...edited,reason:'modified'}]]);
+  const left=(await a.contexts()).map(r=>r.session).sort();
+  assert.deepEqual(left,[edited.session,recent.session].sort(),'the modified copy and the recently used one stay');
+  // The next owner's first open collects in the background; nothing is waited on by open.
+  await age(recent);const b=w.machine('a');
+  const fresh=scope(await b.open({target:first.target,session:'new'}));await b.dispose();
+  assert.deepEqual((await b.contexts()).map(r=>r.session).sort(),[edited.session,fresh.session].sort());
 });
 
 test('targets list and status are read-only: no project is created and Ghidra Server is not started',async t=>{
