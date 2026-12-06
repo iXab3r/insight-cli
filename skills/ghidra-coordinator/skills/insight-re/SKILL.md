@@ -35,5 +35,13 @@ with these points gave about twice the confirmed fields:
 For many agents: plan tasks centrally and give each agent its task ids to `work claim`; one Ghidra session per
 agent for the whole run, closed with `ghidra close --release` at the end.
 
+**Publication budget.** Every `ghidra merge` of a copy that is behind the latest version holds the program's
+check-in lock while Ghidra merges whole versions: about 40 s for a 200 MB program, one publication at a time.
+Every new session downloads and writes the whole program. So for one program:
+- keep each agent in its own session for the whole run;
+- merge once per several items, not per item; plan at most ~60 publications per hour across all agents;
+- use about 5–8 parallel authors;
+- keep free disk space for sessions × program size and the check-ins.
+
 Generated `--help` is the syntax authority: `insight-cli --help`, then `--help` on any group or command.
 Detailed agent documentation is being rewritten (#165); until then rely on generated help and JSON results.
