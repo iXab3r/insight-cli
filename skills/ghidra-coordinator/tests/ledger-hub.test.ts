@@ -67,6 +67,16 @@ test('two clients share one hub ledger: claim, renew, expire, reclaim, submit an
   assert.equal(await code(a.call('nope')),'hub.not_found');
 });
 
+test('--plan on a task-addressed command must be the task\'s plan (#198)',async t=>{
+  const {h}=await seeded(t,24472);
+  const planned=await h.ledger('owner').call('plan',{project:'demo',expectRevision:2,count:1});
+  assert.equal(await code(h.ledger('w').call('claim',{task:planned.task.id,worker:'w',ttl:60,plan:'other'})),'work.invalid');
+  const claimed=await h.ledger('w').call('claim',{task:planned.task.id,worker:'w',ttl:60,plan:'demo'});
+  assert.equal(await code(h.ledger('w').call('heartbeat',{task:planned.task.id,worker:'w',fence:claimed.task.fence,ttl:60,plan:'other'})),'work.invalid');
+  assert.equal(await code(h.ledger('w').call('handoff',{task:planned.task.id,plan:'other'})),'work.invalid');
+  assert.equal((await h.ledger('w').call('handoff',{task:planned.task.id,plan:'demo'})).task.id,planned.task.id);
+});
+
 test('concurrent claims of one task: exactly one lease is issued',async t=>{
   const {h}=await seeded(t,24471);
   const planned=await h.ledger('owner').call('plan',{project:'demo',expectRevision:2,count:1});

@@ -31,6 +31,9 @@ const fence={flags:'--fence <n>',description:'Current monotonic lease fence',req
 const ttl={flags:'--ttl <seconds>',description:'Lease lifetime on the hub clock, 30..3600 seconds',defaultValue:600};
 const revision={flags:'--expect-revision <n>',description:'Observed revision; only intervening planning changes conflict',required:true};
 const epoch={flags:'--epoch <id>',description:'Optional project incarnation from brief; a mismatch is rejected'};
+/** --plan on commands addressed by task or lease (#198): optional, the hub checks that the task belongs to it. */
+const taskPlan={flags:'--plan <id>',description:'Plan of the task (optional: the task or lease names it; another plan is refused)'};
+const planOf=(o:Record<string,unknown>)=>o.plan===undefined?{}:{plan:identifier(o.plan)};
 const leaseOption={flags:'--lease <token>',description:'Lease token from work next/claim; replaces --task, --worker, --fence and --epoch'};
 /** Lease-holding commands accept one token or the explicit task/worker/fence triple. */
 const held:OptionDefinition[]=[leaseOption,{...task,required:false},{...worker,required:false},{...fence,required:false},epoch];
@@ -170,14 +173,14 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
     command(name,description,({options:o},c)=>call(c,name,body(o),o),{permission:Permission.ReadOnly,options:[...options,hubProject]});
   const changing=(name:string,description:string,options:OptionDefinition[],prepare:(l:LedgerClient,o:Record<string,unknown>,c:CommandContext)=>Promise<{project?:string;body:Record<string,unknown>}>,operation=name)=>
     command(name,description,async({options:o},c)=>{
-      const ledger=await hubs.open(c,named(o)),prepared=await prepare(ledger,o,c),result=await ledger.call(operation,prepared.body);
+      const ledger=await hubs.open(c,named(o)),prepared=await prepare(ledger,o,c),result=await ledger.call(operation,{...(options.includes(project)?{}:planOf(o)),...prepared.body});
       const projectId=prepared.project??result?.task?.project??result?.project?.id;
       // Saved workflow state is authoritative even if the derived view cannot be refreshed.
       let dashboard:unknown={state:'deferred',project:projectId??null};
       if(o.refreshDashboard&&projectId)try{dashboard=await access(c,w=>saveDashboard(w,()=>ledger.call<Snapshot>('brief',{project:projectId,limit:200}),projectId));}
         catch(error){dashboard={state:'stale',message:error instanceof Error?error.message:'View unavailable; rerun work dashboard'};}
       return {result,dashboard};
-    },{permission:Permission.Update,options:[...options,hubProject,{flags:'--refresh-dashboard',description:'Also regenerate the profile HTML view'}]});
+    },{permission:Permission.Update,options:[...options,...(options.includes(project)?[]:[taskPlan]),hubProject,{flags:'--refresh-dashboard',description:'Also regenerate the profile HTML view'}]});
   const upload=(l:LedgerClient,c:CommandContext,path:unknown)=>l.upload(resolve(c.cwd,string(path)));
   return [command('work','Shared strict-reconstruction ledger on the hub: fenced assignments, packages, review and read-only progress views',[
     command('timing','Measure reconstruction and independent review from recorded hub events',
@@ -262,10 +265,10 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
     changing('cancel','Cancel an outstanding task and fence it off before replanning',[task,revision,epoch,{flags:'--reason <text>',description:'Retained cancellation reason',required:true}],
       async(l,o)=>({body:{task:o.task,expectRevision:o.expectRevision,reason:o.reason,epoch:o.epoch}})),
     command('handoff','Exact assigned versions, evidence and lease for a subagent; --materialize writes files and a manifest skeleton',async({options:o},c)=>{
-      const ledger=await hubs.read(c,named(o)),result=await ledger.call('handoff',{task:o.lease!==undefined?parseLease(o.lease).task:identifier(o.task)});
+      const ledger=await hubs.read(c,named(o)),result=await ledger.call('handoff',{task:o.lease!==undefined?parseLease(o.lease).task:identifier(o.task),...planOf(o)});
       if(o.materialize===undefined)return result;
       return {...result,materialized:await materialize(ledger,result,resolve(c.cwd,string(o.materialize,4096)))};
-    },{permission:Permission.ReadOnly,options:[{...task,required:false},leaseOption,hubProject,
+    },{permission:Permission.ReadOnly,options:[{...task,required:false},leaseOption,taskPlan,hubProject,
       {flags:'--materialize <dir>',description:'New or empty directory: retained source/contract per function plus a ready submission or review manifest'}]}),
     changing('submit','Retain exact reconstruction source and passport for the whole leased slice, or the discovery report of a discover task',[...held,file],async(l,o,c)=>{
       const lease=leaseOf(o),path=resolve(c.cwd,string(o.file)),manifest=object(await readJson(path));

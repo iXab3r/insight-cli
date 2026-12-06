@@ -37,6 +37,54 @@ import java.util.concurrent.TimeUnit;
  */
 public final class InsightWcOps {
     static final TaskMonitor MONITOR=TaskMonitor.DUMMY;
+    /**
+     * Saves an open program into its working copy (#198). Ghidra prepares each next save in the background (the
+     * pre-save copy); when that copy fails, e.g. the disk was full, it is not prepared again while the program stays open
+     * and every save fails with "Save not allowed". It is started again here, so the save goes through once space is back.
+     */
+    static void save(Program program,String comment)throws Exception {
+        if(!program.isChanged())return;
+        restartFailedPreSave((ProgramDB)program);
+        // As GhidraMCP's save did: analysis first, and a transaction in progress (GUI, a script) is waited out.
+        AutoAnalysisManager.getAnalysisManager(program).waitForAnalysis(null,MONITOR);
+        for(int attempt=1;;attempt++){
+            try{program.save(comment,MONITOR);return;}
+            catch(IOException failure){
+                String message=String.valueOf(failure.getMessage());
+                // A transaction that stays open is a failure to report, not work to wait for (a GUI dialog, a stuck script).
+                if(message.startsWith("Unable to lock due to active transaction")){
+                    if(attempt<4){Thread.sleep(250);continue;}
+                    throw new IOException("A transaction is open in Ghidra on "+program.getDomainFile().getPathname()+" (a GUI dialog or a running script); finish it and save again.",failure);
+                }
+                if(message.equals("File is read-only")||message.equals("Save not allowed"))
+                    throw new IOException("Ghidra could not prepare saving "+program.getDomainFile().getPathname()+" (is the disk full?). Free space and save again: ghidra merge, or ghidra close without --release.",failure);
+                throw failure;
+            }
+        }
+    }
+    /** Restarts the pre-save copy only after it failed; under the buffer manager's lock, as its own save holds it. */
+    static void restartFailedPreSave(ProgramDB program)throws Exception {
+        var field=db.DBHandle.class.getDeclaredField("bufferMgr");field.setAccessible(true);
+        var buffers=(db.buffers.BufferMgr)field.get(program.getDBHandle());
+        synchronized(buffers){
+            if(!(buffers.getSourceFile() instanceof db.buffers.LocalManagedBufferFile source))return;
+            synchronized(source){
+                var failed=db.buffers.LocalManagedBufferFile.class.getDeclaredField("preSaveFailed");failed.setAccessible(true);
+                if(!failed.getBoolean(source)||source.canSave())return;
+                var start=db.buffers.LocalManagedBufferFile.class.getDeclaredMethod("startPreSave");start.setAccessible(true);start.invoke(source);
+            }
+        }
+    }
+    /**
+     * A merge that failed part-way (e.g. the disk was full) can leave Ghidra's hidden temporary item
+     * `.ghidra.<name>.merge` while the project stays open; the next Update then fails with DuplicateFileException (#198).
+     * It holds nothing to keep (Ghidra itself drops hidden items when the project is opened again).
+     */
+    static void dropFailedMerge(Project project,DomainFile file)throws IOException {
+        var item=((DefaultProjectData)project.getProjectData()).getPrivateFileSystem().getItem(file.getParent().getPathname(),
+            ghidra.framework.store.local.LocalFileSystem.HIDDEN_ITEM_PREFIX+file.getName()+".merge");
+        if(item!=null)item.delete(-1,ClientUtil.getUserName());
+    }
     static final String PROJECT="wc";
     static final Gson GSON=new GsonBuilder().serializeNulls().create();
     /** A refusal with a stable code; the working copy is left as it was. */
@@ -138,7 +186,7 @@ public final class InsightWcOps {
         if(!file.canRecover())return;
         Object consumer=new Object();DomainObject program=file.getDomainObject(consumer,false,true,MONITOR);
         try{
-            if(program.isChanged())try{program.save("Recovered unsaved changes",MONITOR);}
+            try{save((Program)program,"Recovered unsaved changes");}
             catch(Throwable failure){
                 // Releasing an unsaved recovered program deletes Ghidra's recovery data; keep it for the next attempt.
                 failure.printStackTrace(System.err);System.err.flush();Runtime.getRuntime().halt(70);
@@ -383,6 +431,7 @@ public final class InsightWcOps {
     static Map<String,Object> update(Project project,RepositoryAdapter repository,DomainFile file,String path)throws Exception {
         int base=file.getCheckoutStatus().getCheckoutVersion(),latest=file.getLatestVersion();
         if(base>=latest)return Map.of("state","current","version",base);
+        dropFailedMerge(project,file);
         try{file.merge(false,MONITOR);}
         catch(Throwable failure){
             var unresolved=conflict(failure);if(unresolved==null)throw failure;

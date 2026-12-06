@@ -34,7 +34,8 @@ export function parsed(p:Parameter,value:unknown):unknown {
   return p.semantic==='address'?address(value):value;
 }
 export const selectedOptions:OptionDefinition[]=[{flags:'--session <id>',description:'Select the durable research session',required:true},
-  {flags:'--target <id>',description:'Select the immutable input target',required:true}];
+  {flags:'--target <id>',description:'Select the immutable input target',required:true},
+  {flags:'--project <name>',description:'Hub project of the context, name or id (optional: the context remembers it; another project is refused)'}];
 export function option(p:Parameter):OptionDefinition {
   const value=p.default;
   const defaultValue=value===undefined||value===''&&!p.allowEmpty?undefined:parsed(p,value);

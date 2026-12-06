@@ -129,7 +129,11 @@ export function createLedgerExtension({db,dataRoot}:HubExtensionContext,clock:()
       const [project,operation,...rest]=parts,run=operation?operations[operation]:undefined;
       if(method!=='POST'||!project||!run||rest.length)throw hubError('hub.not_found',`No ledger route ${method} /ledger/${parts.join('/')}.`);
       if(!exists(project))throw hubError('hub.not_found','Project '+project+' does not exist on this hub.');
-      try{return {value:await run({s:new LedgerStore(db,project,clock,client),b:await body(),dataRoot})};}
+      try{
+        const s=new LedgerStore(db,project,clock,client),b=await body();
+        if(b.plan!==undefined&&b.plan!==null&&typeof b.task==='string')s.taskInPlan(identifier(b.task),identifier(b.plan));
+        return {value:await run({s,b,dataRoot})};
+      }
       catch(error){
         if(error instanceof CliError&&error.code.startsWith('work.'))return {failure:{code:error.code,message:error.message,...(error.result===undefined?{}:{result:error.result})}};
         throw error;

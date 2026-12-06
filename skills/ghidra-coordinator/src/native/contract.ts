@@ -32,6 +32,8 @@ export interface NativeWorker {
   /** Saves the program into the working copy (not to the server). */
   save():Promise<void>;
   stop():Promise<void>;
+  /** False once the worker process has exited (optional for fakes). */
+  readonly running?:boolean;
   /** Resolves when the worker process has exited, whether stopped or crashed. */
   readonly exited?:Promise<void>;
   /**

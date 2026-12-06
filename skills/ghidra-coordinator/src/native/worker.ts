@@ -90,10 +90,8 @@ export class JvmWorker implements NativeWorker {
     const {url,init}=bridgeRequest(this.endpoint,method,path,parameters,await this.descriptor(path));
     return this.fetch(url,init);
   }
-  async save(){
-    const result=await this.request('GET','/save_program',{program:this.program}) as {success?:unknown;error?:unknown};
-    if(!result||typeof result!=='object'||result.success!==true)throw nativeError('remote','Ghidra did not acknowledge saving the working copy'+(result&&typeof result==='object'&&result.error?': '+String(result.error):'.'));
-  }
+  /** Saves the open program into the working copy; after an IO failure Ghidra's next-save preparation is restarted (#198). */
+  async save(){await this.operate({operation:'save'});}
   /** Asks the worker to save changed programs into the working copy and waits until it exits. */
   async stop(){
     if(this.running)this.child.stdin?.end('stop\n');

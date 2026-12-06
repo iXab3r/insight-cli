@@ -123,8 +123,10 @@ export class Hub {
   private addresses(){return hubAddresses(this.o.listen);}
   private listenOn(address:string){
     return new Promise<Server>((resolve,reject)=>{
-      // No overall request timeout: a long blob upload is not cut; headers still arrive within a minute.
-      const server=createServer({requestTimeout:0,headersTimeout:60_000},(q,s)=>void this.handle(q,s));
+      // No overall request timeout: a long blob upload is not cut. An idle kept-alive connection stays open far longer than
+      // clients keep it (Node's agent drops it at 5 s, or 1 s before the server's announced timeout): with the old 5 s a
+      // hub event loop stalled for a second under load closed connections a client was about to reuse (ECONNRESET, #198).
+      const server=createServer({requestTimeout:0,keepAliveTimeout:65_000,headersTimeout:66_000},(q,s)=>void this.handle(q,s));
       server.once('error',reject);
       server.listen(this.o.port,address,()=>{server.off('error',reject);resolve(server);});
     });

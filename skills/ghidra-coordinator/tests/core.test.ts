@@ -64,6 +64,15 @@ test('a worker that exits on its own is forgotten: the next call starts a new on
   assert.deepEqual(await a.close(s),{...s,state:'closed',released:false});
 });
 
+test('--project on a context command must name its hub project, by name or id (#198)',async t=>{
+  const w=await world(t),a=w.machine('a');
+  const opened=await a.open({file:w.file.path,session:'new'}),s={session:opened.session,target:opened.target};
+  const id=(await w.hub.project('demo')).id;
+  assert.equal(await get(a,{...s,project:'demo'},'x'),null);
+  assert.equal(await get(a,{...s,project:id},'x'),null);
+  await assert.rejects(get(a,{...s,project:'other'},'x'),(e:Error)=>{code('coordinator.invalid')(e);return /in hub project demo, not other; omit --project or pass --project demo/.test(e.message);});
+});
+
 test('a second machine opening the same sha256 or the target id neither uploads nor imports',async t=>{
   const w=await world(t),a=w.machine('a'),b=w.machine('b');
   const first=await a.open({file:w.file.path,session:'new'});
@@ -140,6 +149,19 @@ test('a conflicting merge is refused and keeps the local change; discard drops i
   const discarded=await b.discard(sb);
   assert.deepEqual([discarded.state,discarded.version,discarded.modified],['discarded',2,false]);
   assert.equal(await get(b,sb,'name@401000'),'alpha');
+});
+
+test('a worker that cannot save is kept: close and release fail with the reason and lose nothing (#198)',async t=>{
+  const w=await world(t),a=w.machine('a');
+  const opened=await a.open({file:w.file.path,session:'new'}),s={session:opened.session,target:opened.target};
+  const worker=[...w.native.workers.values()][0]!;
+  worker.save=async()=>{throw Object.assign(new Error('Ghidra could not prepare saving /x.bin (is the disk full?)'),{code:'native.failed'});};
+  await assert.rejects(a.close(s,{release:true}),/is the disk full/);
+  await assert.rejects(a.close(s),/is the disk full/);
+  assert.equal(w.native.workers.size,1);assert.equal((await a.contexts())[0]?.worker,'running');
+  // A profile change waits too; discarding drops the edits without saving.
+  await assert.rejects(a.dispose(),(e:Error)=>{code('coordinator.busy')(e);return /Free space or close those contexts/.test(e.message);});
+  assert.equal((await a.discard(s)).state,'discarded');assert.equal(w.native.workers.size,0);
 });
 
 test('close keeps the copy, release refuses unpublished work unless forced, and gc collects closed copies and unused binaries',async t=>{
