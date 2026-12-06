@@ -44,7 +44,7 @@ const operations:Record<string,(c:Call)=>Promise<unknown>>={
   context:async({s,b})=>b.project===undefined||b.project===null?null:s.tx(()=>s.context(identifier(b.project))),
   list:async({s})=>s.list(),
   show:async({s,b})=>s.show(identifier(b.project)),
-  copy:async({s,b})=>s.tx(()=>s.copyPlan(identifier(b.source),identifier(b.project),b.target===undefined||b.target===null?undefined:string(b.target,128)),true),
+  copy:async({s,b})=>s.tx(()=>s.copyPlan(identifier(b.source),identifier(b.project),b.as===undefined||b.as===null?undefined:identifier(b.as)),true),
   set:async({s,b})=>{
     const name=b.name===undefined||b.name===null?undefined:string(b.name),addTags=tags(b.addTags,'addTags'),removeTags=tags(b.removeTags,'removeTags');
     if(addTags?.some(t=>removeTags?.includes(t)))fail('invalid','A tag cannot be added and removed in one change.');

@@ -34,7 +34,6 @@ export class VersionTracking {
   }
   /** Correlates GZFs of the source and destination working copies (both saved first). */
   async create(s:Scope,source:Scope){
-    if(source.session===s.session&&source.target===s.target)fail('invalid','Source and destination contexts must differ.');
     const tracking='vt_'+randomBytes(8).toString('hex'),root=join(this.parent(s),tracking),scratch=await this.core.scratch('version-tracking');
     try{
       const from=join(scratch,'source.gzf'),to=join(scratch,'destination.gzf');
@@ -52,7 +51,6 @@ export class VersionTracking {
    * and apply markup (names, signatures, comments, data). The working copy is saved; `ghidra merge` publishes it.
    */
   async apply(s:Scope,source:Scope){
-    if(source.session===s.session&&source.target===s.target)fail('invalid','Source and destination contexts must differ.');
     const scratch=await this.core.scratch('version-tracking');
     try{
       const from=join(scratch,'source.gzf');await this.core.exportProgram(source,from);
@@ -71,7 +69,11 @@ export class VersionTracking {
 }
 
 const sourceOptions=[{flags:'--source-target <id>',description:'Source context target (open it with ghidra open first)',required:true},{flags:'--source-session <id>',description:'Source session (default: the destination session)'}];
-const sourceScope=(s:Scope,o:Record<string,unknown>):Scope=>({session:o.sourceSession===undefined?s.session:id(o.sourceSession,'--source-session'),target:id(o.sourceTarget,'--source-target')});
+const sourceScope=(s:Scope,o:Record<string,unknown>):Scope=>{
+  const source={session:o.sourceSession===undefined?s.session:id(o.sourceSession,'--source-session'),target:id(o.sourceTarget,'--source-target')};
+  if(source.session===s.session&&source.target===s.target)fail('invalid','Source and destination contexts must differ.');
+  return source;
+};
 
 export function trackingCommands(service:(c:CommandContext)=>VersionTracking):CommandDefinition[]{
   const tracking={flags:'--tracking <id>',description:'Version Tracking id returned by create',required:true},

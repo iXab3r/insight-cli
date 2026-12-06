@@ -11,7 +11,7 @@ import {hubError} from '../hub/settings.js';
 import {send,type HttpReply} from '../http.js';
 import {type Attachment,fail} from './model.js';
 
-const hubCodes=['hub.unavailable','hub.incompatible','hub.not_found','hub.invalid','hub.runtime_mismatch','hub.runtime_missing','hub.moved'];
+const hubCodes=['hub.unavailable','hub.refused','hub.frozen','hub.incompatible','hub.not_found','hub.invalid','hub.runtime_mismatch','hub.runtime_missing','hub.moved'];
 export const fileSha256=async(path:string)=>{const hash=createHash('sha256');for await(const chunk of createReadStream(path))hash.update(chunk);return hash.digest('hex');};
 
 /** How a cached ledger client gets a hub again: `reconnect` connects anew (starting a local hub), `stale` drops the cache. */

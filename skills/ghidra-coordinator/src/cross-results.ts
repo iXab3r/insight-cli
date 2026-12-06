@@ -1,9 +1,5 @@
 import {object,fail} from './model.js';
 import type {Scope} from './core/coordinator.js';
-/** A comparison result. */
-export function crossResult(_path:string,_parameters:Record<string,unknown>,input:unknown) {
-  return object(input);
-}
 export const transferCategories=['function_names','function_signatures','function_plate_comments','function_calling_conventions','function_no_return_flags',
   'function_tags','function_locals','data_types','data_definitions','data_plate_comments','instruction_comments','data_item_comments','labels','globals','external_locations','bookmarks','equates'] as const;
 export function transferResult(input:unknown,dryRun:boolean) {

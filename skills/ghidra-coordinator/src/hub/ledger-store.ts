@@ -280,31 +280,28 @@ export class LedgerStore {
 
   /**
    * Copies a plan of another hub project on this hub, with its whole history, into this one beside its other plans
-   * (#195). The plan binds to this project's target of the same binary (`targetId` names it, else the one with the
-   * plan's sha256). Rows keep their ids, revisions, fences and attachments; event numbers continue this project's
-   * stream. The source plan stays as it is: remove its project when it is no longer needed.
+   * (#195), as plan `as` (default: the same id). It binds to this project's target of the plan's binary. Rows keep their
+   * ids, revisions, fences and attachments; event numbers continue this project's stream. The source plan stays.
    */
-  copyPlan(source:string,planId:string,targetId?:string){
-    const plan=new LedgerStore(this.db,source,this.clock,this.client).project(planId);
-    if(this.get('SELECT id FROM ledger_projects WHERE scope=? AND id=?',planId))
-      fail('conflict',`Plan ${planId} already exists in this hub project; rename one of them with work set --name, or remove it.`);
-    const target=targetId===undefined?this.get('SELECT id,sha256 FROM targets WHERE project_id=? AND sha256=?',plan.binarySha256)
-      :this.get('SELECT id,sha256 FROM targets WHERE project_id=? AND id=?',targetId);
-    if(!target)fail('notFound',targetId===undefined?`This hub project has no target of the plan's binary ${plan.binarySha256}; register it with hub targets add.`
-      :'Target '+targetId+' is not registered in this hub project.');
-    if(target.sha256!==plan.binarySha256)fail('conflict',`Target ${targetId} has a different binary from plan ${planId} (${plan.binarySha256}).`);
-    targetId=String(target.id);
-    this.run('INSERT INTO ledger_projects(scope,id,data) VALUES(?,?,?)',planId,stable({...plan,target:targetId}));
-    const counts:Record<string,number>={projects:1};
-    const eventOffset=Number(this.get('SELECT coalesce(max(seq),0) AS seq FROM ledger_events WHERE scope=?')?.seq??0);
+  copyPlan(source:string,planId:string,as=planId){
+    const row=this.db.prepare('SELECT data FROM ledger_projects WHERE scope=? AND id=?').get(source,planId);
+    if(!row)fail('notFound',`The source hub project has no plan ${planId}.`);
+    const plan=JSON.parse(String(row.data)) as Project;
+    if(this.get('SELECT id FROM ledger_projects WHERE scope=? AND id=?',as))
+      fail('conflict',`Plan ${as} already exists in this hub project; copy under another id with --as.`);
+    const target=this.get('SELECT id FROM targets WHERE project_id=? AND sha256=?',plan.binarySha256);
+    if(!target)fail('notFound',`This hub project has no target of the plan's binary ${plan.binarySha256}; register it with hub targets add.`);
+    this.run('INSERT INTO ledger_projects(scope,id,data) VALUES(?,?,?)',as,stable({...plan,id:as,target:String(target.id)}));
+    const eventOffset=Number(this.get('SELECT coalesce(max(seq),0) AS seq FROM ledger_events WHERE scope=?')!.seq),counts:Record<string,number>={projects:1};
     for(const [table,columns] of Object.entries(ledgerTables)){
       if(table==='projects')continue;
-      const projection=columns.map(column=>table==='events'&&column==='seq'?'seq+?':column).join(',');
-      const stmt=this.db.prepare(`INSERT INTO ledger_${table}(scope,${columns.join(',')})
-        SELECT ?,${projection} FROM ledger_${table} WHERE scope=? AND project=?`);
-      counts[table]=Number((table==='events'?stmt.run(this.scope,eventOffset,source,planId):stmt.run(this.scope,source,planId)).changes);
+      // The plan id is the `project` column of every row and Task.project in task data.
+      const projection=columns.map(c=>c==='project'?'?':table==='events'&&c==='seq'?'seq+?':table==='tasks'&&c==='data'?"json_set(data,'$.project',?)":c);
+      const values=columns.flatMap((c):(string|number)[]=>c==='project'||table==='tasks'&&c==='data'?[as]:table==='events'&&c==='seq'?[eventOffset]:[]);
+      counts[table]=Number(this.db.prepare(`INSERT INTO ledger_${table}(scope,${columns.join(',')}) SELECT ?,${projection.join(',')} FROM ledger_${table} WHERE scope=? AND project=?`)
+        .run(this.scope,...values,source,planId).changes);
     }
-    return {plan:planId,source,target:targetId,revision:plan.revision,epoch:plan.epoch,eventOffset,counts};
+    return {plan:as,from:{project:source,plan:planId},target:String(target.id),revision:plan.revision,epoch:plan.epoch,eventOffset,counts};
   }
   /**
    * Renames a plan or adds and removes its tags. A metadata edit: no revision or event, no effect on planning. Tags are

@@ -31,16 +31,18 @@ class InsightVersionTracking {
             session=new VTSessionDB("Auto Version Tracking",source,destination,consumer);
             var task=new AutoVersionTrackingTask(session,new ToolOptions("Version Tracking"));
             task.run(monitor);
-            List<Object> sets=new ArrayList<>();int accepted=0;
-            for(var set:session.getMatchSets()){
-                int setAccepted=0;for(var match:set.getMatches())if(match.getAssociation().getStatus()==VTAssociationStatus.ACCEPTED)setAccepted++;
-                accepted+=setAccepted;
-                sets.add(Map.of("correlator",set.getProgramCorrelatorInfo().getName(),"matches",set.getMatchCount(),"accepted",setAccepted));
+            List<Object> sets=new ArrayList<>(),markupErrors=new ArrayList<>();int accepted=0,applied=0;
+            for(var set:session.getMatchSets())sets.add(Map.of("correlator",set.getProgramCorrelatorInfo().getName(),"matches",set.getMatchCount()));
+            // One association per source/destination pair, however many correlators found it.
+            for(var association:session.getAssociationManager().getAssociations()){
+                if(association.getStatus()!=VTAssociationStatus.ACCEPTED)continue;
+                accepted++;var markup=association.getMarkupStatus();if(markup.hasAppliedMarkup())applied++;
+                if(markup.hasErrors())markupErrors.add(Map.of("source",association.getSourceAddress().toString(),"destination",association.getDestinationAddress().toString()));
             }
             Map<String,Object> result=new LinkedHashMap<>();
             result.put("source",source.getName());result.put("sourceFunctions",source.getFunctionManager().getFunctionCount());
             result.put("destinationFunctions",destination.getFunctionManager().getFunctionCount());
-            result.put("accepted",accepted);result.put("matchSets",sets);result.put("status",Objects.toString(task.getStatusMsg(),""));
+            result.put("accepted",accepted);result.put("withAppliedMarkup",applied);result.put("markupErrors",markupErrors);result.put("matchSets",sets);
             return result;
         }finally{if(session!=null)session.release(consumer);if(source!=null)source.release(consumer);if(project!=null)project.close();}
     }
@@ -50,7 +52,7 @@ class InsightVersionTracking {
         "similarity",value.getSimilarityScore().getScore(),"confidence",value.getConfidenceScore().getScore(),
         "status",association.getStatus().toString(),"type",association.getType().toString(),"markup_status",association.getMarkupStatus().toString());}
     static Object matches(VTSessionDB session,JsonObject p){
-        int limit=p.has("limit")?p.get("limit").getAsInt():100,offset=p.has("offset")?p.get("offset").getAsInt():0,total=0;List<Object> rows=new ArrayList<>(),sets=new ArrayList<>();Set<Address> sourceMatches=new HashSet<>(),destinationMatches=new HashSet<>();
+        long limit=p.has("limit")?p.get("limit").getAsLong():100,offset=p.has("offset")?p.get("offset").getAsLong():0,total=0;List<Object> rows=new ArrayList<>(),sets=new ArrayList<>();Set<Address> sourceMatches=new HashSet<>(),destinationMatches=new HashSet<>();
         for(var set:session.getMatchSets()){
             sets.add(Map.of("id",set.getID(),"correlator",set.getProgramCorrelatorInfo().getName(),"count",set.getMatchCount()));
             for(var value:set.getMatches()){sourceMatches.add(value.getSourceAddress());destinationMatches.add(value.getDestinationAddress());if(total++<offset)continue;if(rows.size()<limit)rows.add(match(value));}}
@@ -58,10 +60,10 @@ class InsightVersionTracking {
             "unmatched_source",unmatched(session.getSourceProgram(),sourceMatches),"unmatched_destination",unmatched(session.getDestinationProgram(),destinationMatches),
             "score_semantics","Native VT scores are correlator-specific, not calibrated probabilities. Unmatched means no association from these configured correlators, not proof of no equivalent function.");
     }
-    /** How many functions of `program` no correlator associated. */
-    static int unmatched(Program program,Set<Address> matched){int total=0;var iterator=program.getFunctionManager().getFunctions(true);
-        while(iterator.hasNext())if(!matched.contains(iterator.next().getEntryPoint()))total++;
-        return total;}
+    /** Every function of `program` no correlator associated. */
+    static Object unmatched(Program program,Set<Address> matched){List<Object> rows=new ArrayList<>();var iterator=program.getFunctionManager().getFunctions(true);
+        while(iterator.hasNext()){Function function=iterator.next();if(!matched.contains(function.getEntryPoint()))rows.add(Map.of("name",function.getName(),"address",function.getEntryPoint().toString()));}
+        return Map.of("items",rows,"total",rows.size());}
     static VTAssociation association(VTSessionDB session,JsonObject p){
         Address from=session.getSourceProgram().getAddressFactory().getAddress(text(p,"source_address")),to=session.getDestinationProgram().getAddressFactory().getAddress(text(p,"destination_address"));
         if(from==null||to==null)throw new IllegalArgumentException("Invalid VT association addresses");

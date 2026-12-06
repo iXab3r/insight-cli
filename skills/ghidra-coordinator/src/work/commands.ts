@@ -199,10 +199,10 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
       {permission:Permission.ReadOnly,options:[project,hubProject]}),
     command('copy','Copy a plan with its whole history from another hub project into --project, beside its plans; the source stays',async({options:o},c)=>{
       const source=await hubs.read(c,string(o.fromProject,128)),destination=await hubs.read(c,named(o));
-      return destination.call('copy',{source:source.project.id,project:identifier(o.plan),...(o.target===undefined?{}:{target:string(o.target,128)})});
+      return destination.call('copy',{source:source.project.id,project:identifier(o.plan),...(o.as===undefined?{}:{as:identifier(o.as)})});
     },{permission:Permission.Update,options:[project,hubProject,
       {flags:'--from-project <name>',required:true,description:'Hub project that holds the plan'},
-      {flags:'--target <id>',description:'Target of the same binary in --project (default: the one with the plan\'s sha256)'}]}),
+      {flags:'--as <plan>',description:'Plan id in --project (default: the same id); binds to its target of the plan\'s binary'}]}),
     command('set','Rename a plan, rebind it to a target with the same binary, or add and remove its tags (no revision, no effect on planning)',async({options:o},c)=>
       (await hubs.read(c,o.project===undefined?undefined:String(o.project))).call('set',{project:identifier(o.plan),
         ...(o.name===undefined?{}:{name:o.name}),...(o.target===undefined?{}:{target:String(o.target)}),...(o.addTags===undefined?{}:{addTags:tagList(o.addTags)}),...(o.removeTags===undefined?{}:{removeTags:tagList(o.removeTags)})}),

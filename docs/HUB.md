@@ -248,14 +248,15 @@ project (default: the profile's), `--target` a target, `--plan` a plan.
 | show | `hub projects show [--project]` | (in the list) | `work show --plan` (with inventory sources) |
 | edit | `hub projects set` description, tags | `hub targets set` version label, tags | `work set --plan` name, tags, `--target` |
 | create | first `ghidra open [--project]` | `ghidra open <file> [--project]`, or `hub targets add <file>` without Ghidra import | `work create --plan --target --name [--tags]` |
-| copy | | `ghidra version-tracking apply` carries analysis between builds | `work copy --project DEST --from-project SOURCE --plan P [--target T]` |
+| copy | | `ghidra version-tracking apply` carries analysis between builds | `work copy --project DEST --from-project SOURCE --plan P [--as ID]` |
 | remove | `hub projects remove --project [--force]` | `hub targets remove` | with its project |
 
 **Consolidating** (#195). Work from several projects or builds is gathered into one project:
 - `work copy --project DEST --from-project SOURCE --plan P` copies a plan with its whole history (functions,
   versions, tasks, reviews, events, attachments) beside DEST's plans. It binds to DEST's target of the same
-  sha256 (`--target` names one; `hub targets add` registers it). The source plan stays: remove its project
-  when it is no longer needed. Event numbers continue DEST's stream, so restart event paging there.
+  sha256 (`hub targets add` registers it). When DEST already has a plan with that id, `--as ID` copies it under
+  another one. The source plan stays: remove its project when it is no longer needed. Event numbers continue
+  DEST's stream, so restart event paging there.
 - `ghidra version-tracking apply --session S --target DEST --source-target SRC` runs Ghidra's Auto
   Version Tracking from the source context into the DEST working copy: its correlators match functions and
   data between the builds, accept the matches and apply names, signatures, comments and data types. Open

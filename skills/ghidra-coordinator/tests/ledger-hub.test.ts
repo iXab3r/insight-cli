@@ -90,12 +90,12 @@ test('work copy adds one plan with its history beside the destination plans; the
   const db=h.hub.store.db,client=h.client('coordinator');
   const destinationProject=await client.project('destination');
   const destination=new LedgerClient(client,h.url,'coordinator',destinationProject);
+  const args={source:h.project.id,project:'demo'};
+  // Without a target of the plan's binary the copy is refused and names hub targets add.
+  await assert.rejects(destination.call('copy',args),(e:Error)=>/hub targets add/.test(e.message));
   const same=h.hub.store.registerTarget(destinationProject.id,{sha256:target.sha256,name:'same.bin',size:target.size,createdBy:'coordinator'}).target;
-  const different=h.hub.store.registerTarget(destinationProject.id,{sha256:'f'.repeat(64),name:'other.bin',size:1,createdBy:'coordinator'}).target;
   await destination.call('create',{project:'existing',target:same.id,name:'Existing destination plan'});
   const revision=(await source.call('context',{project:'demo'})).revision;
-  const args={source:h.project.id,project:'demo'};
-  assert.equal(await code(destination.call('copy',{...args,target:different.id})),'work.conflict');
   const before=readRows(db,destinationProject.id),original=readRows(db,h.project.id);
   const copied=await destination.call('copy',args);
   const after=readRows(db,destinationProject.id);
@@ -112,6 +112,19 @@ test('work copy adds one plan with its history beside the destination plans; the
   }
   assert.equal(await code(destination.call('copy',args)),'work.conflict');
   assert.deepEqual(readRows(db,destinationProject.id),after);
+
+  // A project with its own plan "demo" takes the copy under another id with --as: every row and Task.project carry it.
+  const thirdProject=await client.project('third'),third=new LedgerClient(client,h.url,'coordinator',thirdProject);
+  const thirdTarget=h.hub.store.registerTarget(thirdProject.id,{sha256:target.sha256,name:'same.bin',size:target.size,createdBy:'coordinator'}).target;
+  await third.call('create',{project:'demo',target:thirdTarget.id,name:'Its own demo'});
+  assert.equal(await code(third.call('copy',args)),'work.conflict');
+  const renamed=await third.call('copy',{...args,as:'demo2'});
+  assert.equal(renamed.plan,'demo2');
+  const rows=readRows(db,thirdProject.id);
+  for(const name of Object.keys(rows) as (keyof typeof rows)[])if(name!=='projects')
+    assert.equal(rows[name].filter(row=>row.project==='demo2').length,original[name].length,name);
+  assert.ok(rows.tasks.filter(row=>row.project==='demo2').every(row=>JSON.parse(String(row.data)).project==='demo2'));
+  assert.equal((await third.call('context',{project:'demo2'})).id,'demo2');
 });
 
 test('the hub being unavailable fails work with hub.unavailable; nothing is queued',async t=>{
