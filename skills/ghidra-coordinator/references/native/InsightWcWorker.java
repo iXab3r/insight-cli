@@ -68,7 +68,7 @@ public final class InsightWcWorker {
         try{return operate(project,path,JsonParser.parseString(line).getAsJsonObject());}
         catch(InsightWcOps.Refusal refusal){return Map.of("error",refusal.code,"message",refusal.getMessage());}
         catch(Throwable failure){failure.printStackTrace(System.err);
-            return Map.of("error","failed","message",failure.getClass().getSimpleName()+": "+Objects.toString(failure.getMessage(),""));}
+            return Map.of("error","failed","message",InsightWcOps.describe(failure));}
     }
     public static void main(String[] args){
         PrintStream out=new PrintStream(new FileOutputStream(FileDescriptor.out),true,StandardCharsets.UTF_8);System.setOut(System.err);
@@ -135,7 +135,7 @@ public final class InsightWcWorker {
         }catch(Throwable failure){
             failure.printStackTrace(System.err);
             String code=failure instanceof InsightWcOps.Refusal refusal?refusal.code:"failed";
-            out.println("INSIGHT_WC "+InsightWcOps.GSON.toJson(Map.of("error",code,"message",failure.getClass().getSimpleName()+": "+Objects.toString(failure.getMessage(),""))));out.flush();
+            out.println("INSIGHT_WC "+InsightWcOps.GSON.toJson(Map.of("error",code,"message",failure instanceof InsightWcOps.Refusal?failure.getMessage():InsightWcOps.describe(failure))));out.flush();
             System.exit(1);
         }
     }

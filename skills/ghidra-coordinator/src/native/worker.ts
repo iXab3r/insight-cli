@@ -6,7 +6,8 @@ import {createServer} from 'node:net';
 import {join} from 'node:path';
 import type {NativeConflict,NativeWorker,RepositoryRef,WorkingCopy} from './contract.js';
 import {javaClasspathArguments} from '../tool-runtime/java-arguments.js';
-import {JVM_START_MS,OPERATION_MINUTES,type NativeHost} from './host.js';
+import {JVM_START_MS,type NativeHost} from './host.js';
+import {send,type HttpReply} from '../http.js';
 import {jvmArguments,jvmEnvironment,nativeError,parseReply,repositoryRequest,Tail,versionResult,type NativeRuntime} from './jvm.js';
 
 export const freePort=()=>new Promise<number>((resolve,reject)=>{
@@ -32,7 +33,7 @@ export function bridgeRequest(endpoint:string,method:'GET'|'POST',path:string,pa
     const source=descriptor?.params.find(p=>p.name===name)?.source??(method==='GET'?'query':'body');
     if(source==='body')body[name]=value;else url.searchParams.set(name,typeof value==='string'?value:JSON.stringify(value));
   }
-  return {url,init:{method,redirect:'error' as const,...(method==='POST'?{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})}};
+  return {url,init:{method,...(method==='POST'?{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})}};
 }
 
 export class JvmWorker implements NativeWorker {
@@ -42,7 +43,7 @@ export class JvmWorker implements NativeWorker {
   private lines='';
   readonly exited:Promise<void>;
   constructor(private readonly child:ChildProcess,readonly pid:number,readonly endpoint:string,readonly program:string,
-    private readonly temp:string,private readonly requestMs=OPERATION_MINUTES*60_000){
+    private readonly temp:string){
     this.exited=new Promise(resolve=>{if(child.exitCode!==null||child.signalCode!==null)resolve();else child.once('close',()=>resolve());});
     void this.exited.then(()=>{
       for(const p of this.pending.splice(0))p.reject(nativeError('failed','The worker exited before answering.'));
@@ -74,13 +75,14 @@ export class JvmWorker implements NativeWorker {
     }
     return this.schema.get(path);
   }
-  private async fetch(url:URL,init:RequestInit,timeoutMs=this.requestMs):Promise<unknown>{
+  /** One request to the worker with no time limit (#191): a Ghidra operation takes as long as it takes. */
+  private async fetch(url:URL,init:{method:string;headers?:Record<string,string>;body?:string}):Promise<unknown>{
     if(!this.running)throw nativeError('failed','The worker has stopped.');
-    let response:Response;
-    try{response=await fetch(url,{...init,signal:AbortSignal.timeout(timeoutMs)});}
+    let response:HttpReply;
+    try{response=await send(url,init);}
     catch(error){throw nativeError('remote',`Worker request ${url.pathname} failed: ${(error as Error).message}`);}
     const text=await response.text();let value:unknown;try{value=JSON.parse(text);}catch{value=text;}
-    if(!response.ok)throw nativeError('remote',`Worker request ${url.pathname} answered ${response.status}: ${text.slice(0,500)}`);
+    if(!response.ok)throw nativeError('remote',`Worker request ${url.pathname} answered ${response.status}: ${text}`);
     return value;
   }
   async request(method:'GET'|'POST',path:string,parameters:Record<string,unknown>){
@@ -112,7 +114,7 @@ export async function debuggerEnvironment(r:NativeRuntime,temp:string,host?:Nati
   if(r.debuggerWheels?.length!==3||!host)return {};
   const python=join(temp,'python');await mkdir(python,{recursive:true});
   let prepared:unknown;
-  try{prepared=await host.call({kind:'wheels',args:[python,...r.debuggerWheels]},host.operationMs);}
+  try{prepared=await host.call({kind:'wheels',args:[python,...r.debuggerWheels]});}
   catch(error){throw nativeError('failed','Ghidra debugger Python agents could not be prepared: '+(error as Error).message);}
   if((prepared as {state?:unknown}|null)?.state!=='prepared')throw nativeError('failed','Ghidra debugger Python agents could not be prepared.');
   return {INSIGHT_DEBUGGER_PYTHON:python,PYTHONPATH:python,PYTHONNOUSERSITE:'1',PYTHONDONTWRITEBYTECODE:'1',PYTHONPYCACHEPREFIX:join(python,'isolated-cache')};
@@ -142,7 +144,7 @@ export async function startWorker(r:NativeRuntime,copy:WorkingCopy,mode:'headles
       proc.once('error',error=>{clearTimeout(timer);reject(error);});
       proc.once('close',()=>{clearTimeout(timer);try{parseReply(stdout.text,stderr.text);reject(nativeError('failed','The worker exited during startup.'));}catch(error){reject(error);}});
     });
-    const worker=new JvmWorker(proc,proc.pid!,`http://127.0.0.1:${port}/`,copy.programPath,temp,(r.operationMinutes??OPERATION_MINUTES)*60_000);
+    const worker=new JvmWorker(proc,proc.pid!,`http://127.0.0.1:${port}/`,copy.programPath,temp);
     if(mode==='gui'){
       for(const deadline=Date.now()+120_000;;){
         try{await worker.request('GET','/mcp/instance_info',{});break;}

@@ -41,6 +41,23 @@ public final class InsightWcOps {
     static final Gson GSON=new GsonBuilder().serializeNulls().create();
     /** A refusal with a stable code; the working copy is left as it was. */
     static final class Refusal extends RuntimeException {final String code;Refusal(String code,String message){super(message);this.code=code;}}
+    /**
+     * A failure as an agent needs it to decide what to do: every exception of the cause chain with its message, and the
+     * top frames of the innermost one when that has no message (e.g. a NullPointerException deep in Ghidra).
+     */
+    static String describe(Throwable failure){
+        var text=new StringBuilder();Throwable last=failure;
+        for(Throwable t=failure;t!=null;t=t.getCause()==t?null:t.getCause()){
+            if(text.length()>0)text.append(" <- caused by ");
+            text.append(t.getClass().getName());if(t.getMessage()!=null&&!t.getMessage().isBlank())text.append(": ").append(t.getMessage());
+            last=t;
+        }
+        if(last.getMessage()==null||last.getMessage().isBlank()){
+            var frames=last.getStackTrace();
+            for(int i=0;i<Math.min(5,frames.length);i++)text.append(i==0?" at ":" <- ").append(frames[i]);
+        }
+        return text.toString();
+    }
     static final class Manager extends DefaultProjectManager {Manager(){super();}}
     static final class Factory extends ghidra.program.database.GhidraProgramMultiUserMergeManagerFactory {
         @Override protected DomainObjectMergeManager doGetMergeManager(DomainObject result,DomainObject mine,DomainObject original,DomainObject latest){

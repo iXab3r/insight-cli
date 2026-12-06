@@ -46,7 +46,7 @@ public final class InsightNativeHost {
             reply.put("recycle",true);
             Throwable cause=failure;while(cause.getCause()!=null&&cause.getCause()!=cause&&!(cause instanceof IllegalArgumentException))cause=cause.getCause();
             reply.put("error",cause instanceof IllegalArgumentException?"invalid":"failed");
-            reply.put("message",cause.getClass().getName()+": "+Objects.toString(cause.getMessage(),""));
+            reply.put("message",InsightWcOps.describe(failure));
         }
         return reply;
     }
@@ -98,7 +98,7 @@ public final class InsightNativeHost {
                     }catch(Throwable failure){
                         failure.printStackTrace(System.err);
                         text="INSIGHT_HOST "+GSON.toJson(Map.of("id",q.get("id").getAsLong(),"error","failed","recycle",true,
-                            "message",failure.getClass().getName()+": "+Objects.toString(failure.getMessage(),"")));
+                            "message",InsightWcOps.describe(failure)));
                     }
                     synchronized(out){out.println(text);out.flush();}
                 });

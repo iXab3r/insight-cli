@@ -16,7 +16,7 @@ export async function nativeRuntime(inputs:NativeInputs,directory:string,temp:st
   const classes=await nativeHelpers(directory,inputs,c),v=c?.profile.values??{};
   return {java:inputs.java,ghidraHome:inputs.ghidraHome,classpath:classes+delimiter+inputs.classpath,jvm:nativeExtensionArguments(inputs),user,temp,extensionRoots:inputs.extensionRoots??[],debuggerWheels:inputs.debuggerWheels,
     ...(typeof v.workerHeap==='string'?{heap:v.workerHeap}:{}),...(typeof v.hostHeap==='string'?{hostHeap:v.hostHeap}:{}),
-    ...(v.nativeHosts===undefined?{}:{hosts:Number(v.nativeHosts)}),...(v.operationMinutes===undefined?{}:{operationMinutes:Number(v.operationMinutes)})};
+    ...(v.nativeHosts===undefined?{}:{hosts:Number(v.nativeHosts)})};
 }
 
 /** Resolves the profile's Ghidra runtime and returns the native layer bound to it. */

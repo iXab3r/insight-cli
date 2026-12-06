@@ -17,6 +17,7 @@ import type {GhidraEndpoint,HubClient,HubErrorCode,HubObject,HubObjectPage,HubPr
 import {autostartName,hubCommandLine,platformAutostart,type Autostart} from './autostart.js';
 import type {HubRuntime} from './ghidra.js';
 import {hubError,hubUrl,objectKey,readHubSettings} from './settings.js';
+import {send,type HttpReply} from '../http.js';
 
 const codes=['hub.unavailable','hub.incompatible','hub.not_found','hub.invalid','hub.runtime_mismatch','hub.runtime_missing','hub.frozen','hub.moved'];
 
@@ -28,7 +29,8 @@ const resolveLazy=<T>(value:Lazy<T>):T=>typeof value==='function'?(value as ()=>
  * request may be sent again after reconnecting, whatever it does.
  */
 export function unreachableError(url:string,error:unknown){
-  const cause=(error as Error).cause as (Error&{code?:string})|undefined,failure=hubError('hub.unavailable',`Hub at ${url} is unavailable: ${cause instanceof Error?cause.message:(error as Error).message}`);
+  // A socket error carries its code itself; a fetch error (and an abort) carries it as its cause.
+  const cause=((error as Error).cause??error) as Error&{code?:string},failure=hubError('hub.unavailable',`Hub at ${url} is unavailable: ${cause.message}`);
   if(cause?.code==='ECONNREFUSED')Object.defineProperty(failure,'notReached',{value:true});
   return failure;
 }
@@ -39,25 +41,30 @@ export class HttpHubClient implements HubClient {
   connectedStatus?:HubStatus;
   private runtimeValue?:{value:HubRuntime|undefined};
   /** `runtime` is offered to a hub without one; a function is called only when it is needed. */
-  constructor(readonly url:string,private readonly runtimeSource?:Lazy<HubRuntime|undefined>,readonly client=clientUserName(),private readonly timeoutMs=300_000){}
+  constructor(readonly url:string,private readonly runtimeSource?:Lazy<HubRuntime|undefined>,readonly client=clientUserName()){}
   get runtime():HubRuntime|undefined{return (this.runtimeValue??={value:resolveLazy(this.runtimeSource)}).value;}
-  private async request(method:string,path:string,init:{body?:unknown;raw?:BodyInit;timeoutMs?:number;missing?:boolean}={}):Promise<Response>{
-    let response:Response;
+  /**
+   * One request with no time limit (#191): a hub operation (an import, a transfer, a gc) takes as long as it takes. Only
+   * the status probe is bounded, because it tells whether a hub answers at all.
+   */
+  private async request(method:string,path:string,init:{body?:unknown;raw?:Readable;missing?:boolean;probe?:boolean}={}):Promise<HttpReply>{
+    let response:HttpReply;
     try{
-      response=await fetch(this.url+path,{method,headers:{'x-insight-client':this.client,...(init.body!==undefined?{'content-type':'application/json'}:{}),...(init.raw?{'content-type':'application/octet-stream'}:{})},
-        body:init.raw??(init.body===undefined?undefined:JSON.stringify(init.body)),signal:AbortSignal.timeout(init.timeoutMs??this.timeoutMs),...(init.raw?{duplex:'half'}:{})} as RequestInit);
+      const sending=send(this.url+path,{method,headers:{'x-insight-client':this.client,...(init.body!==undefined?{'content-type':'application/json'}:{}),...(init.raw?{'content-type':'application/octet-stream'}:{})},
+        body:init.raw??(init.body===undefined?undefined:JSON.stringify(init.body))});
+      response=init.probe?await Promise.race([sending,new Promise<never>((_,reject)=>setTimeout(()=>reject(new Error('no answer within 30 seconds')),30_000).unref())]):await sending;
     }catch(error){throw unreachableError(this.url,error);}
     if(response.ok||init.missing&&response.status===404)return response;
     let code:string='hub.unavailable',message=`Hub ${method} ${path} failed with HTTP ${response.status}.`;
     try{const e=(await response.json() as {error?:{code?:string;message?:string}}).error;if(e?.code&&codes.includes(e.code))code=e.code;if(e?.message)message=e.message;}catch{}
     throw hubError(code as HubErrorCode,message);
   }
-  private async json<T>(method:string,path:string,body?:unknown,timeoutMs?:number):Promise<T>{return await (await this.request(method,path,{body,timeoutMs})).json() as T;}
-  status(){return this.json<HubStatus>('GET','/status',undefined,30_000);}
+  private async json<T>(method:string,path:string,body?:unknown):Promise<T>{return await (await this.request(method,path,{body})).json() as T;}
+  async status(){return await (await this.request('GET','/status',{probe:true})).json() as HubStatus;}
   ensureGhidra(runtimeFingerprint:string,offer?:{java:string;ghidraHome:string}){
     // A local hub without this runtime may adopt it; the paths are offered only when they belong to that fingerprint.
     const own=offer??(this.runtime?.fingerprint===runtimeFingerprint?this.runtime:undefined);
-    return this.json<GhidraEndpoint>('POST','/ghidra/ensure',{runtimeFingerprint,...(own?{java:own.java,ghidraHome:own.ghidraHome}:{})},300_000);
+    return this.json<GhidraEndpoint>('POST','/ghidra/ensure',{runtimeFingerprint,...(own?{java:own.java,ghidraHome:own.ghidraHome}:{})});
   }
   projects(){return this.json<HubProject[]>('GET','/projects');}
   /**
@@ -65,7 +72,7 @@ export class HttpHubClient implements HubClient {
    * runtime adopts this client's one first; without a runtime on either side the error says to install one.
    */
   async project(name:string){
-    try{return await this.json<HubProject>('POST','/projects',{name},300_000);}
+    try{return await this.json<HubProject>('POST','/projects',{name});}
     catch(error){
       const code=(error as {code?:string}).code;
       // Creating a project fails on the runtime only when the hub has none (an older hub of this API calls that a mismatch).
@@ -74,7 +81,7 @@ export class HttpHubClient implements HubClient {
       if(!runtime){
         throw hubError('hub.runtime_missing',`Hub project ${name} does not exist yet, and creating it needs Ghidra Server. The hub has no Ghidra runtime and this profile has none installed: run \`insight-cli ghidra install\`, then retry.`);
       }
-      await this.ensureGhidra(runtime.fingerprint);return this.json<HubProject>('POST','/projects',{name},300_000);
+      await this.ensureGhidra(runtime.fingerprint);return this.json<HubProject>('POST','/projects',{name});
     }
   }
   /** The project when it exists; never creates it, so it needs no Ghidra Server. */
@@ -88,13 +95,13 @@ export class HttpHubClient implements HubClient {
   updateTarget(projectId:string,targetId:string,change:HubTargetChange){
     return this.json<HubTarget>('PATCH',`/projects/${encodeURIComponent(projectId)}/targets/${encodeURIComponent(targetId)}`,change);
   }
-  async hasBlob(sha256:string){return (await this.request('HEAD','/blobs/'+sha256,{missing:true})).status===200;}
+  async hasBlob(sha256:string){const response=await this.request('HEAD','/blobs/'+sha256,{missing:true});response.body.resume();return response.status===200;}
   async shutdown(){await this.json('POST','/shutdown');}
   /** Hub administration (admin.ts): export, import, state, purge, remove-target, checkouts, release, gc. */
-  admin<T=Record<string,unknown>>(operation:string,body:Record<string,unknown>){return this.json<T>('POST','/admin/'+operation,body,6*3_600_000);}
+  admin<T=Record<string,unknown>>(operation:string,body:Record<string,unknown>){return this.json<T>('POST','/admin/'+operation,body);}
   async putBlob(sha256:string,file:string){
     if(await this.hasBlob(sha256))return false;
-    await (await this.request('PUT','/blobs/'+sha256,{raw:Readable.toWeb(createReadStream(file)) as ReadableStream,timeoutMs:3_600_000})).arrayBuffer();
+    await (await this.request('PUT','/blobs/'+sha256,{raw:createReadStream(file)})).text();
     return true;
   }
   async getBlob(sha256:string,destination:string){await this.download('/blobs/'+sha256,destination);}
@@ -104,17 +111,18 @@ export class HttpHubClient implements HubClient {
   /** The object's content sha256 (its ETag) and size, or undefined when the key is absent. */
   async headObject(projectId:string,key:string):Promise<{sha256:string;size:number}|undefined>{
     const response=await this.request('HEAD',this.s3Path(projectId,key),{missing:true});
-    return response.status===404?undefined:{sha256:String(response.headers.get('etag')).replace(/"/g,''),size:Number(response.headers.get('content-length'))};
+    response.body.resume();
+    return response.status===404?undefined:{sha256:String(response.header('etag')).replace(/"/g,''),size:Number(response.header('content-length'))};
   }
   /** Streams a file to the key; when the key already holds the same content nothing is sent (`unchanged`). */
   async putObject(projectId:string,key:string,file:string,sha256:string):Promise<HubObject&{state:'uploaded'|'unchanged'}>{
     const present=await this.headObject(projectId,key);
     if(present?.sha256===sha256)return {key,sha256,size:present.size,lastModified:'',modifiedBy:'',state:'unchanged'};
-    const response=await this.request('PUT',this.s3Path(projectId,key),{raw:Readable.toWeb(createReadStream(file)) as ReadableStream,timeoutMs:3_600_000});
+    const response=await this.request('PUT',this.s3Path(projectId,key),{raw:createReadStream(file)});
     return {...await response.json() as HubObject,state:'uploaded'};
   }
   async getObject(projectId:string,key:string,destination:string){await this.download(this.s3Path(projectId,key),destination);}
-  async deleteObject(projectId:string,key:string){await (await this.request('DELETE',this.s3Path(projectId,key))).arrayBuffer();}
+  async deleteObject(projectId:string,key:string){await (await this.request('DELETE',this.s3Path(projectId,key))).text();}
   listObjects(projectId:string,prefix:string,token?:string){
     const query=new URLSearchParams({'list-type':'2',prefix,...(token?{'continuation-token':token}:{})});
     return this.json<HubObjectPage>('GET',this.s3Path(projectId)+'?'+query);
@@ -126,11 +134,11 @@ export class HttpHubClient implements HubClient {
     return all;
   }
   private async download(path:string,destination:string){
-    const response=await this.request('GET',path,{timeoutMs:3_600_000});
+    const response=await this.request('GET',path);
     await mkdir(dirname(destination),{recursive:true});
     const temporary=destination+'.download-'+randomUUID();
     try{
-      await pipeline(Readable.fromWeb(response.body as import('node:stream/web').ReadableStream),createWriteStream(temporary,{flags:'wx'}));
+      await pipeline(response.body,createWriteStream(temporary,{flags:'wx'}));
       await rename(temporary,destination);
     }finally{await rm(temporary,{force:true});}
   }

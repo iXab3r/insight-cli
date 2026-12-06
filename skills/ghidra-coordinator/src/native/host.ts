@@ -10,22 +10,18 @@ import {jvmArguments,jvmEnvironment,nativeError,Tail,type NativeCode,type Native
 export const NATIVE_HOST_IDLE_MS=10*60_000;
 /** Hosts per native layer unless the profile says otherwise (`nativeHosts`). */
 export const NATIVE_HOSTS=2;
-/** Time limit of one operation or helper unless the profile says otherwise (`operationMinutes`). */
-export const OPERATION_MINUTES=30;
 /** A JVM that has not reported ready by then is stopped. */
 export const JVM_START_MS=15*60_000;
 
 export type HostRequest={kind:'op';request:Record<string,unknown>}|{kind:'helper';main:string;request:Record<string,unknown>}|{kind:'wheels';args:string[]};
-interface Pending {resolve:(value:unknown)=>void;reject:(error:Error)=>void;timer:NodeJS.Timeout}
-interface Running {child:ChildProcess;temp:string;stderr:Tail;pending:Map<number,Pending>;exited:Promise<void>;idle?:NodeJS.Timeout;
-  /** A request of this host exceeded its time limit: it takes no new requests and is stopped once the others are done. */
-  doomed?:boolean}
+interface Pending {resolve:(value:unknown)=>void;reject:(error:Error)=>void}
+interface Running {child:ChildProcess;temp:string;stderr:Tail;pending:Map<number,Pending>;exited:Promise<void>;idle?:NodeJS.Timeout}
 
 const codes:readonly NativeCode[]=['busy','not_found','modified','invalid','unavailable','failed'];
 /** An `{error,message}` answer as a native error; `prefix` names a helper. */
 export function hostError(reply:{error?:unknown;message?:unknown},prefix=''){
   const code=codes.find(c=>c===reply.error)??'failed',message=String(reply.message??reply.error);
-  return nativeError(code,prefix?prefix+' failed: '+message.slice(0,1000):message);
+  return nativeError(code,prefix?prefix+' failed: '+message:message);
 }
 
 export class NativeHost {
@@ -40,25 +36,15 @@ export class NativeHost {
 
   /** PID of a running host, if any (diagnostics and tests). */
   get pid(){return [...this.live][0]?.child.pid;}
-  /** The profile's time limit of one operation or helper. */
-  get operationMs(){return (this.runtime.operationMinutes??OPERATION_MINUTES)*60_000;}
-
   /**
-   * Sends one request to the least busy host and returns its value. A request over `timeoutMs` fails alone: a Java thread
-   * cannot be stopped safely, so its host takes no new requests and is stopped once its other requests are done.
+   * Sends one request to the least busy host and returns its value. There is no time limit (#191): a Ghidra operation
+   * takes as long as it takes, and the host's exit fails what it still holds.
    */
-  async call(request:HostRequest,timeoutMs:number):Promise<unknown>{
+  async call(request:HostRequest):Promise<unknown>{
     const host=this.pick()??await this.launched();
     if(host.idle){clearTimeout(host.idle);host.idle=undefined;}
     const id=this.next++;
-    const answer=new Promise<unknown>((resolve,reject)=>{
-      const timer=setTimeout(()=>{
-        const late=host.pending.get(id);if(!late)return;
-        host.pending.delete(id);late.reject(nativeError('timeout',`The Ghidra operation exceeded ${Math.round(timeoutMs/1000)} seconds; its native host is replaced once its other requests finish.`));
-        this.doom(host);
-      },timeoutMs);
-      host.pending.set(id,{resolve,reject,timer});
-    });
+    const answer=new Promise<unknown>((resolve,reject)=>{host.pending.set(id,{resolve,reject});});
     this.reference(host);
     host.child.stdin!.write(JSON.stringify({id,...request})+'\n');
     return answer;
@@ -110,7 +96,7 @@ export class NativeHost {
           let reply:{id?:unknown;value?:unknown;error?:unknown;message?:unknown;recycle?:unknown};
           try{reply=JSON.parse(line.slice(13));}catch{continue;}
           const waiting=pending.get(Number(reply.id));if(!waiting)continue;
-          pending.delete(Number(reply.id));clearTimeout(waiting.timer);
+          pending.delete(Number(reply.id));
           if(reply.error!==undefined){const error=hostError(reply);if(process.env.INSIGHT_NATIVE_DEBUG)error.message+='\n'+host.stderr.text.slice(-4000);waiting.reject(error);}
           else waiting.resolve(reply.value);
           if(reply.recycle===true)this.retire(host);
@@ -120,7 +106,7 @@ export class NativeHost {
       void exited.then(()=>{
         this.live.delete(host);if(host.idle)clearTimeout(host.idle);
         const failure=this.died(host,'The Ghidra native host exited');
-        for(const [id,waiting] of pending){pending.delete(id);clearTimeout(waiting.timer);waiting.reject(failure);}
+        for(const [id,waiting] of pending){pending.delete(id);waiting.reject(failure);}
         return rm(temp,{recursive:true,force:true}).catch(()=>{});
       });
       proc.once('error',()=>{});
@@ -145,11 +131,6 @@ export class NativeHost {
     if(!host.pending.size)this.retiring=host.exited;
     host.child.stdin?.end();
   }
-  /** A host with a request over its time limit: no new requests; stopped once its other requests are answered. */
-  private doom(host:Running){
-    this.live.delete(host);host.doomed=true;
-    if(!host.pending.size&&host.child.exitCode===null&&host.child.signalCode===null)host.child.kill('SIGKILL');
-  }
   /** While requests are pending the host keeps the owner process alive; an idle host does not. */
   private reference(host:Running){
     host.child.ref();
@@ -157,7 +138,6 @@ export class NativeHost {
   }
   private settled(host:Running){
     if(host.pending.size)return;
-    if(host.doomed){this.doom(host);return;}
     host.child.unref();
     for(const stream of [host.child.stdin,host.child.stdout,host.child.stderr])(stream as {unref?:()=>void}|null)?.unref?.();
     if(!this.live.has(host))return;
@@ -169,15 +149,15 @@ export class NativeHost {
 /** Operations that stage files (a temporary Ghidra project, the input copy) in a private scratch directory. */
 const scratchOperations=new Set(['import','export']);
 /** Runs one InsightWcOps request in the host; import and export get a private scratch directory. */
-export async function runOperation(host:NativeHost,r:NativeRuntime,request:Record<string,unknown>,timeoutMs=host.operationMs):Promise<Record<string,unknown>>{
+export async function runOperation(host:NativeHost,r:NativeRuntime,request:Record<string,unknown>):Promise<Record<string,unknown>>{
   let temp:string|undefined;
   if(scratchOperations.has(String(request.operation))){await mkdir(r.temp,{recursive:true});temp=await mkdtemp(join(r.temp,'op-'));}
   try{
-    return await host.call({kind:'op',request:temp?{...request,temp}:request},timeoutMs) as Record<string,unknown>;
+    return await host.call({kind:'op',request:temp?{...request,temp}:request}) as Record<string,unknown>;
   }finally{if(temp)await rm(temp,{recursive:true,force:true}).catch(()=>{});}
 }
 /** Runs one file-level helper (`<main>.run(request)`) in the host; returns its value. */
-export async function runHelper(host:NativeHost,main:string,request:Record<string,unknown>,timeoutMs=host.operationMs):Promise<unknown>{
-  try{return await host.call({kind:'helper',main,request},timeoutMs);}
+export async function runHelper(host:NativeHost,main:string,request:Record<string,unknown>):Promise<unknown>{
+  try{return await host.call({kind:'helper',main,request});}
   catch(error){(error as Error).message=main+' failed: '+(error as Error).message;throw error;}
 }

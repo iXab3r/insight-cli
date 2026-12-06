@@ -11,6 +11,7 @@ import {copyTree,exists,listFiles,repositoryDirectory,scanRepository} from './re
 import {installationHash} from '../runtime-identity.js';
 import type {Hub} from './server.js';
 import {hubError,invalid,remoteAddress} from './settings.js';
+import {send} from '../http.js';
 import type {ProjectState} from './store.js';
 
 /** A blob younger than this may belong to an upload whose target is not registered yet. */
@@ -134,7 +135,7 @@ export async function setState(hub:Hub,body:Record<string,unknown>){
 /** The hub at `to` must list the project id before the source names it as the new home. */
 async function verifyDestination(p:HubProject,to:string){
   let projects:unknown;
-  try{const response=await fetch('http://'+to+'/projects',{signal:AbortSignal.timeout(15_000)});if(!response.ok)throw new Error('HTTP '+response.status);projects=await response.json();}
+  try{const response=await send('http://'+to+'/projects',{method:'GET'});if(!response.ok)throw new Error('HTTP '+response.status);projects=await response.json();}
   catch(error){invalid(`The destination hub ${to} cannot be reached: ${(error as Error).message}`);}
   if(!Array.isArray(projects)||!projects.some(x=>(x as {id?:unknown})?.id===p.id))invalid(`The hub at ${to} has no project ${p.id}; import the bundle there first.`);
 }
