@@ -21,6 +21,8 @@ export interface CoordinatorOptions {
   project:string;
   /** Idle minutes after the last call before a context worker stops (default 15). */
   idleMinutes?:number;
+  /** `open` starts a background gc at most this often per profile, across owners (default 60; 0 never). */
+  gcIntervalMinutes?:number;
 }
 /** Minimal local context list: what was opened, nothing about operations. */
 interface ContextRecord {session:string;target:string;name:string;sha256:string;mode:ToolMode;openedAt:string;closedAt?:string}
@@ -45,11 +47,10 @@ const newSession=()=>'s_'+randomBytes(6).toString('hex');
 export const BLOB_CACHE_GRACE_MS=24*3_600_000;
 /**
  * An open context without a running worker and not used for this long is collected like a closed one (#177). Its record's
- * modification time is its last use: opening it, a server step on it, or its worker stopping.
+ * modification time is its last use: every command on the context sets it. Copies are created by opens, so `open` is
+ * where gc starts by itself.
  */
 export const CONTEXT_IDLE_MS=24*3_600_000;
-/** `open` starts a background gc at most this often per profile: copies are created by opens, so they are collected there. */
-const AUTO_GC_INTERVAL_MS=3_600_000;
 const isUnavailable=(error:unknown)=>error instanceof CliError&&error.code==='hub.unavailable';
 const hubCode=(error:unknown)=>{const code=(error as {code?:unknown})?.code;return typeof code==='string'?code.replace(/_([a-z])/g,(_,c:string)=>c.toUpperCase()):undefined;};
 
@@ -61,9 +62,8 @@ export class Coordinator {
   private hubClient?:Promise<HubClient>;
   /** The hub project, looked up once; dropped with the client, or when the hub no longer knows it here. */
   private hubProject?:HubProject;
-  /** The background gc started by `open`, and when it started. */
+  /** The background gc started by `open`, while it runs. */
   private collecting?:Promise<unknown>;
-  private collectedAt=0;
   constructor(private readonly o:CoordinatorOptions){this.paths=localPaths(o.analysis,o.cacheBase);}
 
   private key(s:Scope){return s.session+'/'+s.target;}
@@ -122,6 +122,7 @@ export class Coordinator {
     const record=await this.record(s);
     if(!record)failure('coordinator.notFound','No context for this session and target; run `ghidra open --session <id> --target <id>`.',{...s});
     if(record.closedAt)failure('coordinator.closed','This context is closed; reopen it with `ghidra open --session '+s.session+' --target '+s.target+'`.',{...s});
+    await this.used(s);
     return record;
   }
 
@@ -169,10 +170,17 @@ export class Coordinator {
       return opened;
     }catch(error){throw this.surface(error);}
   }
-  /** Starts gc without waiting for it, at most once per AUTO_GC_INTERVAL_MS; a failed run is left to the next one. */
+  /**
+   * Starts gc without waiting for it, when none runs here and the profile's last start (the stamp's modification time,
+   * so a new owner keeps the interval) is older than the interval. A failed run is left to the next one.
+   */
   private collectInBackground(){
-    const now=Date.now();if(now-this.collectedAt<AUTO_GC_INTERVAL_MS)return;
-    this.collectedAt=now;this.collecting=this.gc().catch(()=>{});
+    const minutes=this.o.gcIntervalMinutes??60;if(!minutes||this.collecting)return;
+    const stamp=join(this.o.analysis,'contexts.gc');
+    this.collecting=(async()=>{
+      const last=await stat(stamp).then(st=>st.mtimeMs,()=>0);if(Date.now()-last<minutes*60_000)return;
+      await mkdir(this.o.analysis,{recursive:true});await writeFile(stamp,'');await this.gc();
+    })().catch(()=>{}).finally(()=>{this.collecting=undefined;});
   }
   /** Records a use of the context: its record's modification time is what idle collection reads. */
   private async used(s:Scope){const now=new Date();await utimes(this.recordPath(s),now,now);}
@@ -216,7 +224,8 @@ export class Coordinator {
   /** Writes the version the working copy is based on (or `version`) from the repository as a GZF at `output`. Needs the hub. */
   async exportBase(s:Scope,output:string,version?:number):Promise<{version:number;output:string}> {
     try{
-      await this.context(s);const {native,ref}=await this.repository();
+      // In the context's order: a gc releasing this copy finishes first, and after this use it keeps the copy.
+      await this.ordered(s,()=>this.context(s));const {native,ref}=await this.repository();
       if(!native.exportVersion)failure('coordinator.unsupported','This native layer cannot export repository versions.');
       const base=version??(await native.status(ref,this.copy(s))).version;
       if(!base)failure('coordinator.notFound','The working copy has no checkout to compare with.',{...s});
@@ -281,7 +290,6 @@ export class Coordinator {
     if(current.timer)clearTimeout(current.timer);
     // A headless worker saves changed programs on stop; a GUI tool is saved through the bridge first.
     try{if(current.mode==='gui')await current.worker.save();}finally{this.running.delete(this.key(s));await current.worker.stop();}
-    await this.used(s);
   }
   /**
    * Stops the worker and runs one native step that needs the server. With `inWorker`, a running worker that can do the
@@ -292,7 +300,6 @@ export class Coordinator {
     return this.ordered(s,async()=>{
       if(closedOk){if(!await this.record(s))failure('coordinator.notFound','No context for this session and target.',{...s});}
       else await this.context(s);
-      await this.used(s);
       const {native,ref}=await this.repository();
       const current=this.running.get(this.key(s));
       if(inWorker&&current){
@@ -372,6 +379,7 @@ export class Coordinator {
   async status(s:Scope) {
     return this.ordered(s,async()=>{
       const record=await this.record(s);if(!record)failure('coordinator.notFound','No context for this session and target.',{...s});
+      await this.used(s);
       const base={...s,name:record.name,sha256:record.sha256,mode:record.mode,state:record.closedAt?'closed':'open',worker:this.running.has(this.key(s))?'running':'stopped'};
       // Read-only: the checkout is compared with a Ghidra Server that already runs; nothing is created or started.
       let server:{running:HubStatus['ghidra'];project?:HubProject|undefined};
@@ -385,14 +393,20 @@ export class Coordinator {
   }
   /** Contexts on this machine, from the working copy records. */
   async contexts(session?:string):Promise<(ContextRecord&{worker:'running'|'stopped'})[]> {
-    const sessions=session?[session]:await readdir(this.paths.contexts).catch(error=>{if(error.code==='ENOENT')return [] as string[];throw error;});
     const result=[];
+    for(const s of await this.scopes(session)){
+      const record=await this.record(s);
+      if(record)result.push({...record,worker:this.running.has(this.key(record))?'running' as const:'stopped' as const});
+    }
+    return result;
+  }
+  /** Session and target of each context record on this machine, from file names alone. */
+  private async scopes(session?:string):Promise<Scope[]> {
+    const sessions=session?[session]:await readdir(this.paths.contexts).catch(error=>{if(error.code==='ENOENT')return [] as string[];throw error;});
+    const result:Scope[]=[];
     for(const name of sessions.sort()){
       const files=await readdir(join(this.paths.contexts,name)).catch(error=>{if(error.code==='ENOENT'||error.code==='ENOTDIR')return [] as string[];throw error;});
-      for(const file of files.filter(f=>f.endsWith('.json')).sort()){
-        const record=await this.record({session:name,target:file.slice(0,-5)});
-        if(record)result.push({...record,worker:this.running.has(this.key(record))?'running' as const:'stopped' as const});
-      }
+      for(const file of files.filter(f=>f.endsWith('.json')).sort())result.push({session:name,target:file.slice(0,-5)});
     }
     return result;
   }
@@ -409,18 +423,24 @@ export class Coordinator {
   }
   /**
    * Releases unmodified copies of closed contexts and of open contexts without a running worker that were not used for
-   * CONTEXT_IDLE_MS, and cached binaries that no remaining open context of this profile uses and that were not used for
-   * BLOB_CACHE_GRACE_MS (the cache is shared by every profile of the installation; a removed binary is downloaded again
-   * when needed). Files in use are skipped and reported. The server is contacted only when a copy is to be released.
+   * CONTEXT_IDLE_MS (an idle copy holding context scripts is kept: only `close` drops those), and cached binaries that
+   * no open context of this profile uses and that were not used for BLOB_CACHE_GRACE_MS (the cache is shared by every
+   * profile of the installation; a removed binary is downloaded again when needed). Files in use are skipped and
+   * reported; a copy that cannot be released is reported and the others are still collected. The server is contacted
+   * only when a copy is to be released.
    */
   async gc(options:{dryRun?:boolean;now?:number}={}) {
-    const records=await this.contexts(),released:Scope[]=[],retained:(Scope&{reason:string})[]=[],removedBlobs:string[]=[],skippedBlobs:{sha256:string;reason:string}[]=[];
+    const released:Scope[]=[],retained:(Scope&{reason:string})[]=[],removedBlobs:string[]=[],skippedBlobs:{sha256:string;reason:string}[]=[];
     const now=options.now??Date.now();let server:Promise<{native:NativeGhidra;ref:RepositoryRef}>|undefined;
-    for(const r of records){const s={session:r.session,target:r.target};
+    for(const s of await this.scopes()){
       await this.ordered(s,async()=>{
         // Decided in the context's order: an open or a call queued before this step keeps the context.
         const record=await this.record(s);if(!record||this.running.has(this.key(s)))return;
-        if(!record.closedAt&&now-(await stat(this.recordPath(s))).mtimeMs<CONTEXT_IDLE_MS)return;
+        if(!record.closedAt){
+          if(now-(await stat(this.recordPath(s))).mtimeMs<CONTEXT_IDLE_MS)return;
+          const scripts=await readdir(join(this.copy(s).root,'ghidra_scripts')).catch(()=>[] as string[]);
+          if(scripts.length){retained.push({...s,reason:'scripts'});return;}
+        }
         const {native,ref}=await (server??=this.repository());
         if(options.dryRun){
           if((await native.status(ref,this.copy(s))).modified)retained.push({...s,reason:'modified'});else released.push(s);
@@ -428,12 +448,11 @@ export class Coordinator {
         }
         // Ghidra refuses to release a modified copy: that copy is kept.
         try{await native.release(ref,this.copy(s),false);}
-        catch(error){if((error as {code?:unknown}).code==='native.modified'){retained.push({...s,reason:'modified'});return;}throw error;}
+        catch(error){retained.push({...s,reason:(error as {code?:unknown}).code==='native.modified'?'modified':error instanceof Error?error.message:String(error)});return;}
         await rm(this.recordPath(s),{force:true});released.push(s);
-      });
+      }).catch(error=>{retained.push({...s,reason:error instanceof Error?error.message:String(error)});});
     }
-    const gone=new Set(released.map(s=>this.key(s)));
-    const used=new Set(records.filter(r=>!r.closedAt&&!gone.has(this.key(r))).map(r=>r.sha256)),cache=dirname(dirname(this.paths.blobCache('00')));
+    const used=new Set((await this.contexts()).filter(r=>!r.closedAt).map(r=>r.sha256)),cache=dirname(dirname(this.paths.blobCache('00')));
     for(const prefix of (await readdir(cache).catch(()=>[] as string[])).filter(p=>/^[a-f0-9]{2}$/.test(p)))
       // Only finished entries: `.download-*` temporaries belong to a download in progress.
       for(const blob of (await readdir(join(cache,prefix)).catch(()=>[] as string[])).filter(b=>/^[a-f0-9]{64}$/.test(b)&&b.startsWith(prefix))){

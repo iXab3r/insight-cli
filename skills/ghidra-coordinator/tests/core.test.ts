@@ -19,8 +19,9 @@ async function world(t:{after:(action:()=>Promise<void>)=>void}) {
   hub.putBlob=async(...a)=>{const uploaded=await put(...a);if(uploaded)calls.putBlob++;return uploaded;};hub.getBlob=async(...a)=>{calls.getBlob++;return get(...a);};
   native.importPublish=async(...a)=>{const result=await imp(...a);if(result.state==='published')calls.importPublish++;return result;};
   t.after(async()=>{for(const m of machines)await m.dispose();await rm(root,{recursive:true,force:true});});
-  const machine=(name:string)=>{const m=new Coordinator({hub:async()=>hub,native:async()=>({native,runtimeFingerprint:'fp-1'}),
-    analysis:join(root,name,'analysis'),cacheBase:join(root,name,'roaming'),project:'demo'});machines.push(m);return m;};
+  // Background gc after open is off unless a test turns it on.
+  const machine=(name:string,gcIntervalMinutes=0)=>{const m=new Coordinator({hub:async()=>hub,native:async()=>({native,runtimeFingerprint:'fp-1'}),
+    analysis:join(root,name,'analysis'),cacheBase:join(root,name,'roaming'),project:'demo',gcIntervalMinutes});machines.push(m);return m;};
   const file=await fakeFile(join(root,'inputs'),'client.exe','synthetic executable');
   return {root,hub,native,calls,machine,file};
 }
@@ -172,25 +173,35 @@ test('close keeps the copy, release refuses unpublished work unless forced, and 
 });
 
 test('gc releases unmodified copies of open contexts idle for a day; open runs it in the background (#177)',async t=>{
-  const w=await world(t),a=w.machine('a'),records=localPaths(join(w.root,'a','analysis'),join(w.root,'a','roaming')).contexts;
+  const w=await world(t),a=w.machine('a'),paths=localPaths(join(w.root,'a','analysis'),join(w.root,'a','roaming'));
   const scope=(o:{session:string;target:string})=>({session:o.session,target:o.target});
   const first=await a.open({file:w.file.path,session:'new'}),idle=scope(first);
   const edited=scope(await a.open({target:first.target,session:'new'}));await set(a,edited,'x','unpublished');
+  const scripted=scope(await a.open({target:first.target,session:'new'}));
+  await (await import('node:fs/promises')).mkdir(join(paths.context(scripted.session,scripted.target),'ghidra_scripts'));
+  await writeFile(join(paths.context(scripted.session,scripted.target),'ghidra_scripts','Mine.java'),'// context script\n');
   const recent=scope(await a.open({target:first.target,session:'new'}));
-  const age=async(s:Scope)=>{const old=new Date(Date.now()-CONTEXT_IDLE_MS-60_000);await utimes(join(records,s.session,s.target+'.json'),old,old);};
-  // A running worker keeps its context however old the record is.
-  await age(idle);await age(edited);
+  const age=async(s:Scope)=>{const old=new Date(Date.now()-CONTEXT_IDLE_MS-60_000);await utimes(join(paths.contexts,s.session,s.target+'.json'),old,old);};
+  const sessions=async(m:Coordinator)=>(await m.contexts()).map(r=>r.session).sort();
+  // A running worker keeps its context however old the record is; stopping workers (the idle cool-down) leaves them aged.
+  for(const s of [idle,edited,scripted,recent])await age(s);
   assert.deepEqual((await a.gc()).released,[]);
-  // Stopped workers (as after the idle cool-down) record that use; the copies are aged again past a day.
-  await a.dispose();await age(idle);await age(edited);
+  await a.dispose();
+  // Any command on a context is a use: status keeps `recent`.
+  await a.status(recent);
   const collected=await a.gc();
-  assert.deepEqual([collected.released,collected.retained],[[idle],[{...edited,reason:'modified'}]]);
-  const left=(await a.contexts()).map(r=>r.session).sort();
-  assert.deepEqual(left,[edited.session,recent.session].sort(),'the modified copy and the recently used one stay');
-  // The next owner's first open collects in the background; nothing is waited on by open.
-  await age(recent);const b=w.machine('a');
+  assert.deepEqual(collected.released,[idle]);
+  assert.deepEqual(collected.retained.sort((x,y)=>x.session.localeCompare(y.session)),
+    [{...edited,reason:'modified'},{...scripted,reason:'scripts'}].sort((x,y)=>x.session.localeCompare(y.session)),'unpublished work and context scripts stay');
+  assert.deepEqual(await sessions(a),[edited.session,scripted.session,recent.session].sort());
+  // The next owner's first open collects in the background; open does not wait for it.
+  await age(recent);const b=w.machine('a',60);
   const fresh=scope(await b.open({target:first.target,session:'new'}));await b.dispose();
-  assert.deepEqual((await b.contexts()).map(r=>r.session).sort(),[edited.session,fresh.session].sort());
+  assert.deepEqual(await sessions(b),[edited.session,scripted.session,fresh.session].sort());
+  // The interval holds across owners: another owner's open within the hour does not collect.
+  await age(fresh);const c=w.machine('a',60);
+  const last=scope(await c.open({target:first.target,session:'new'}));await c.dispose();
+  assert.deepEqual(await sessions(c),[edited.session,scripted.session,fresh.session,last.session].sort());
 });
 
 test('targets list and status are read-only: no project is created and Ghidra Server is not started',async t=>{
