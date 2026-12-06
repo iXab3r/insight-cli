@@ -247,7 +247,7 @@ project (default: the profile's), `--target` a target, `--plan` a plan.
 | list | `hub projects list [--tags]` | `hub targets list [--project] [--tags] [--version-label]` | `work list [--project] [--target] [--tags]` |
 | show | `hub projects show [--project]` | (in the list) | `work show --plan` (with inventory sources) |
 | edit | `hub projects set` description, tags | `hub targets set` version label, tags | `work set --plan` name, tags, `--target` |
-| create | first `ghidra open [--project]` | `ghidra open <file> [--project]` | `work create --plan --target --name [--tags]` |
+| create | first `ghidra open [--project]` | `ghidra open <file> [--project]`, or `hub targets add <file>` without Ghidra import | `work create --plan --target --name [--tags]` |
 | remove | `hub projects remove --project [--force]` | `hub targets remove` | with its project |
 
 - `ghidra open --project P` opens in another hub project than the profile's; the context remembers it, so

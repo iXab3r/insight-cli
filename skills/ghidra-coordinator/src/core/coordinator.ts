@@ -148,6 +148,19 @@ export class Coordinator {
   async targets(project?:string):Promise<HubTarget[]>{
     return this.withHub(async hub=>{const p=await this.namedProject(hub,project);return p?await hub.targets(p.id):[];});
   }
+  /**
+   * Uploads a binary and registers it as a target of a hub project without importing it into Ghidra (#193); a later
+   * `open --target` imports it when first needed. Repeating it changes nothing; a version label and tags may be set at once.
+   */
+  async addTarget(file:string,o:{project?:string;change?:HubTargetChange}={}){
+    return this.withHub(async hub=>{
+      const p=await this.project(hub,o.project??this.o.project),sha256=await fileSha256(file),uploaded=await hub.putBlob(sha256,file);
+      const registered=await hub.registerTarget(p.id,{sha256,name:basename(file)});
+      const change=o.change??{},changed='versionLabel' in change||change.addTags?.length;
+      const target=changed?await hub.updateTarget(p.id,registered.target.id,change):registered.target;
+      return {project:p.name,target,uploaded,registered:registered.created,alsoIn:registered.alsoIn??[]};
+    });
+  }
   /** Sets or clears a target's version label and adds or removes its tags on the hub (#182). */
   async updateTarget(targetId:string,change:HubTargetChange,project?:string):Promise<HubTarget>{
     return this.withHub(async hub=>{

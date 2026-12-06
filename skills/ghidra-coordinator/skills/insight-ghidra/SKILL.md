@@ -13,6 +13,7 @@ each session and target has its own working copy on this machine.
 - Research commands take `--session` and `--target`. `ghidra merge` publishes the working copy; repeating it
   is safe (`unchanged`). `ghidra refresh` receives others' versions; conflicts are reported, never guessed.
 - `ghidra changes discard`, `ghidra close [--release]` and `ghidra gc` manage working copies.
+- Register a build without importing it: `hub targets add <file> [--project] [--version-label] [--tags]`.
 - Keep files for a project on the hub (binaries for reference, dumps): `hub s3 put <file|dir> [--key prefix/]`,
   `hub s3 list [--prefix]`, `hub s3 get --key|--prefix [--output]`, `hub s3 remove`. They live as long as the project.
 - Work in another hub project without another profile: `ghidra open --project P ...` (the session remembers it)
