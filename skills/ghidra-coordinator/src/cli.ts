@@ -217,7 +217,7 @@ function coreCommands(owner:Owner,options:Options):CommandDefinition[] {
     ]),
     command('close','Stop the context worker; --release also ends the checkout and deletes the copy',({options:o},c)=>core(c).close(scope(o),{release:Boolean(o.release),force:Boolean(o.force)}),
       {permission:Permission.Update,options:[...scoped,{flags:'--release',description:'End the checkout and delete the working copy'},{flags:'--force',description:'With --release, discard unpublished changes'}]}),
-    command('gc','Release unmodified copies of closed contexts and cached binaries no open context uses',({options:o},c)=>core(c).gc({dryRun:Boolean(o.dryRun)}),
+    command('gc','Release unmodified copies of closed contexts and of contexts idle for a day, and cached binaries no open context uses (open runs it hourly)',({options:o},c)=>core(c).gc({dryRun:Boolean(o.dryRun)}),
       {permission:Permission.Update,options:[{flags:'--dry-run',description:'Report what would be removed'}]}),
     command('budgets','Inspect or configure native execution budgets',[
       command('show','Read effective per-request native budgets',(_invocation,c)=>budgetsView(c.profile.name,c.profile.values),{permission:Permission.ReadOnly}),

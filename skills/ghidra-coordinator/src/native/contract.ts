@@ -91,10 +91,11 @@ export interface NativeGhidra {
   /** Drops local changes: undo checkout and check out the latest version again. Caller stops the worker first. */
   discard(repository:RepositoryRef,copy:WorkingCopy):Promise<CheckoutStatus>;
   /**
-   * Undoes the checkout and deletes the working copy. Refuses a modified copy with `native.modified` unless force;
-   * `modified` says whether forced release dropped unpublished changes.
+   * Undoes the checkout and deletes the working copy. Refuses, with `native.modified` unless force, a copy with
+   * unpublished changes or files only it holds (context scripts, other local project files); `modified` says whether a
+   * forced release dropped unpublished changes. `preview` refuses or answers the same and changes nothing.
    */
-  release(repository:RepositoryRef,copy:WorkingCopy,force:boolean):Promise<{modified:boolean}>;
+  release(repository:RepositoryRef,copy:WorkingCopy,force:boolean,preview?:boolean):Promise<{modified:boolean}>;
   /** Stops the layer's long-lived Ghidra JVM after its running operations (owner shutdown, runtime change). Optional for fakes. */
   close?():Promise<void>;
 }

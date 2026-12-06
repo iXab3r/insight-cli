@@ -23,6 +23,7 @@ import ghidra.framework.store.LockException;
 import ghidra.program.database.ProgramDB;
 import ghidra.program.model.listing.Program;
 import ghidra.util.task.*;
+import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
@@ -374,13 +375,43 @@ public final class InsightWcOps {
         }
         return Map.of("state","updated","version",file.getCheckoutStatus().getCheckoutVersion());
     }
+    /**
+     * What only this copy holds besides its checkout, which release would delete: context scripts, and the project's
+     * private files (server files are not in it) other than the checked-out program and the keep files Ghidra makes of
+     * it on Update (`<name>.keep`, `<name>.keep.<n>`). A program saved with Save As, or the program left as a private file
+     * after its server checkout was ended, is such a file. A read error refuses the release.
+     */
+    static List<String> localFiles(Project project,Path root,String path,boolean checkedOut)throws IOException {
+        var found=scripts(root);
+        var keep=java.util.regex.Pattern.compile(java.util.regex.Pattern.quote(path+".keep")+"(\\.[1-9][0-9]*)?");
+        localFiles(((DefaultProjectData)project.getProjectData()).getPrivateFileSystem(),"/",found,item->checkedOut&&item.equals(path)||keep.matcher(item).matches());
+        return found;
+    }
+    static void localFiles(ghidra.framework.store.FileSystem fs,String folder,List<String> found,java.util.function.Predicate<String> checkout)throws IOException {
+        String prefix=folder.equals("/")?"/":folder+"/";
+        for(String name:fs.getItemNames(folder))if(!checkout.test(prefix+name))found.add(prefix+name);
+        for(String name:fs.getFolderNames(folder))localFiles(fs,prefix+name,found,checkout);
+    }
+    /** The copy's context scripts (`<root>/ghidra_scripts`). */
+    static List<String> scripts(Path root)throws IOException {
+        var found=new ArrayList<String>();
+        try(var scripts=Files.list(root.resolve("ghidra_scripts"))){scripts.forEach(p->found.add("ghidra_scripts/"+p.getFileName()));}
+        catch(NoSuchFileException absent){/* no context scripts */}
+        return found;
+    }
+    static Refusal holdsLocalFiles(List<String> local){
+        return new Refusal("modified","The working copy holds files that are not on the server ("+String.join(", ",local)+"); move them, or release with force");
+    }
     static Map<String,Object> copy(JsonObject q,String operation)throws Exception {
         String path=text(q,"programPath");ProjectLocator locator=locator(q);boolean present=locator.getMarkerFile().exists();
         if(operation.equals("status")&&!present){
             RepositoryAdapter repository=repository(q);try{return status(repository,null,path);}finally{repository.disconnect();}
         }
         if(operation.equals("release")&&!present){
-            // Nothing local is left; end what an interrupted checkout or release may have left on the server.
+            // No project is left; end what an interrupted checkout or release may have left on the server. Context scripts
+            // in the directory stop an unforced release like in a full copy; a preview (gc --dry-run) changes nothing.
+            if(!q.get("force").getAsBoolean()){var local=scripts(Path.of(text(q,"root")));if(!local.isEmpty())throw holdsLocalFiles(local);}
+            if(q.has("preview")&&q.get("preview").getAsBoolean())return Map.of("state","releasable","modified",false);
             RepositoryAdapter repository=repository(q);
             try{if(repository.getItem(parent(path),leaf(path))!=null)endStrayCheckouts(repository,locator,path,-1);return Map.of("state","released","modified",false);}
             finally{repository.disconnect();}
@@ -405,14 +436,20 @@ public final class InsightWcOps {
             if(file==null)throw new Refusal("not_found","Program "+path+" does not exist in repository "+repository.getName());
             if(operation.equals("status"))return status(repository,file,path);
             if(operation.equals("release")){
+                // `preview` answers what this release would do (gc --dry-run) and changes nothing.
+                boolean force=q.get("force").getAsBoolean(),preview=q.has("preview")&&q.get("preview").getAsBoolean();
+                if(!force){
+                    var local=localFiles(project,Path.of(text(q,"root")),path,file.isCheckedOut());
+                    if(!local.isEmpty())throw holdsLocalFiles(local);
+                }
                 boolean modified=false;
                 if(file.isCheckedOut()){
                     modified=file.modifiedSinceCheckout()||file.canRecover();
-                    if(modified&&!q.get("force").getAsBoolean())
+                    if(modified&&!force)
                         throw new Refusal("modified","The working copy has unpublished changes; publish or discard them, or release with force");
-                    undoCheckout(project,file,path);
-                }else endStrayCheckouts(repository,locator,path,-1);
-                return Map.of("state","released","modified",modified);
+                    if(!preview)undoCheckout(project,file,path);
+                }else if(!preview)endStrayCheckouts(repository,locator,path,-1);
+                return Map.of("state",preview?"releasable":"released","modified",modified);
             }
             if(operation.equals("discard")&&file.isCheckedOut()){undoCheckout(project,file,path);file=file(project,path);}
             if(!file.isCheckedOut()){

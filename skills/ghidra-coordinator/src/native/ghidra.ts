@@ -66,8 +66,9 @@ export class JvmNativeGhidra implements NativeGhidra {
   }
   async update(repository:RepositoryRef,copy:WorkingCopy){return versionResult(await this.copy('update',repository,copy),['updated','current'] as const);}
   async discard(repository:RepositoryRef,copy:WorkingCopy){return checkoutStatus(await this.copy('discard',repository,copy));}
-  async release(repository:RepositoryRef,copy:WorkingCopy,force:boolean){
-    const result=await this.copy('release',repository,copy,{force});
+  async release(repository:RepositoryRef,copy:WorkingCopy,force:boolean,preview=false){
+    const result=await this.copy('release',repository,copy,{force,preview});
+    if(preview)return {modified:result.modified===true};
     await rm(resolve(copy.root),{recursive:true,force:true,maxRetries:10,retryDelay:200});
     return {modified:result.modified===true};
   }
