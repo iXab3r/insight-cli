@@ -3,7 +3,7 @@ name: insight-binary
 description: Query structured PE, ELF and thin Mach-O headers, sections, imports and exports, or make an explicitly guarded new PE subsystem copy through insight-cli binary. Use for scoped binary structure, linkage and copy-only header edits without target execution.
 ---
 
-# Insight Binary 0.9.2
+# Insight Binary 0.9.3
 
 Commands: `insight-cli binary --help`. `insight-cli tools show binary --json`
 lists tasks, inputs, platforms and readiness.
