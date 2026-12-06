@@ -157,4 +157,34 @@ test('working copies publish, merge, refuse conflicts, re-bind and release with 
   assert.deepEqual(brief(await alice.status(repo,c)),{version:8,latestVersion:8,modified:true});
   assert.deepEqual(brief(await bob.status(repo,d)),{version:7,latestVersion:8,modified:true});
   assert.deepEqual(await alice.checkin(repo,c,'after worker'),{state:'published',version:9});
+
+  // A worker's cached item can still name its base right after another client's check-in (#172). Bob's worker stops
+  // taking repository events, so the cache stays behind deterministically: its check-in must still merge onto the
+  // newer version instead of writing its buffers over it.
+  const e:WorkingCopy={root:join(directory,'copies','e'),programPath:PROGRAM},f:WorkingCopy={root:join(directory,'copies','f'),programPath:PROGRAM};
+  await alice.checkout(repo,e);await bob.checkout(repo,f);
+  const plate=async(w:NativeWorker,address:string)=>(await call(w,'GET','/get_comment',{address})).plate??null;
+  const setPlate=async(w:NativeWorker,address:string,comment:string)=>assert.equal((await call(w,'POST','/set_comment',{address,comment,type:'plate'})).status,'success');
+  const deaf=`import ghidra.app.script.GhidraScript;
+public class Deaf extends GhidraScript { public void run() throws Exception {
+  var repository=((ghidra.framework.data.DefaultProjectData)currentProgram.getDomainFile().getParent().getProjectData()).getRepository();
+  var field=repository.getClass().getDeclaredField("changeDispatcher");field.setAccessible(true);
+  var dispatcher=field.get(repository);var stop=dispatcher.getClass().getDeclaredMethod("stop");stop.setAccessible(true);stop.invoke(dispatcher);
+} }`;
+  const wf=await bob.startWorker(f,'headless');
+  try{
+    // A save refreshes the cached item, so Bob saves before Alice publishes, as when two check-ins meet.
+    await setPlate(wf,'0x401020','plate from bob');await wf.save();
+    await call(wf,'POST','/run_script_inline',{code:deaf});
+    await edit(alice,e,w=>setPlate(w,'0x401010','plate from alice'));
+    assert.deepEqual(await alice.checkin(repo,e,'alice plate'),{state:'published',version:10});
+    assert.deepEqual(await wf.checkin!(repo,'bob plate'),{state:'published',version:11});
+  }finally{await wf.stop();}
+  assert.deepEqual(await alice.update(repo,e),{state:'updated',version:11});
+  const latest=await alice.startWorker(e,'headless');
+  try{
+    assert.equal(await plate(latest,'0x401010'),'plate from alice');
+    assert.equal(await plate(latest,'0x401020'),'plate from bob');
+    assert.equal(Object.keys(await names(latest)).length,3);
+  }finally{await latest.stop();}
 });

@@ -41,6 +41,12 @@ export async function nativeMergeSources(home:string){
    for(const method of ['setListingViewsToEntireProgram','emptyListingViewForPrograms'])source=replace(source,'private void '+method+'() {','private void '+method+'() {\n\t\tif (mergePanel == null) return;');
   }else if(name.endsWith('/GhidraFileData.java')){
    source=replace(source,'if (SystemUtilities.isInHeadlessMode()) {','if (false /* Insight native headless merge adapter installed */) {',2);
+   // The quick check-in sends the copy's changed buffers onto the server's latest version, so it is only right while the
+   // copy's base is that version. The cached item can lag a check-in another client just completed (#172): its buffers
+   // then land on a newer version, dropping that version's edits and corrupting its tables. Read the version under the
+   // check-in lock instead; a newer one takes Ghidra's merge path.
+   source=replace(source,'if (versionedFolderItem.getCurrentVersion() != folderItem.getCheckoutVersion()) {',
+    'FolderItem lockedLatest = versionedFileSystem.getItem(parent.getPathname(), name);\n\t\t\t\tif (lockedLatest == null || lockedLatest.getCurrentVersion() != folderItem.getCheckoutVersion()) {');
    source=replace(source,'DomainObject latestObj = null; // TODO: Is there some way to leverage the buffer file we already copied into tmpItem? Missing required change set',
     'boolean mergeChanged = true;\n\t\t\t\tDomainObject latestObj = null; // TODO: Is there some way to leverage the buffer file we already copied into tmpItem? Missing required change set');
    source=replace(source,'mergeObj.save("Merge with version " + mergeVer, monitor);',

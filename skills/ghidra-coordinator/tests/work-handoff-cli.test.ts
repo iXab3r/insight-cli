@@ -19,6 +19,8 @@ test('materialized handoff gives a reviewer a 4-command path; errors name fields
   const authored=await f.json(app,['work','handoff','--lease',next.result.lease,'--materialize',work]) as any;
   const submission=JSON.parse(await readFile(authored.materialized.manifest,'utf8'));
   assert.equal(submission.functions.length,2);assert.match(authored.materialized.next,/work submit --lease/);
+  // Each passport arrives with every required field, so its shape is known before the first submit.
+  assert.deepEqual(Object.keys(JSON.parse(await readFile(join(work,submission.functions[0].contract),'utf8'))).sort(),Object.keys(passport).sort());
   for(const row of submission.functions){
     await writeFile(join(work,row.source),'// reconstruction\n');
     await writeFile(join(work,row.contract),JSON.stringify({...passport,inputs:['array is not text']}));
