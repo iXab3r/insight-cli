@@ -85,8 +85,9 @@ export class FakeNative implements NativeGhidra {
     for(const [k,v] of Object.entries(c.fields)){if(v===base[k])continue;if(latest[k]!==base[k]&&latest[k]!==v)conflicts++;else fields[k]=v;}
     return conflicts?{state:'conflict',conflicts,summary:conflicts+' conflicting field(s)'}:{fields};}
   async discard(r:RepositoryRef,copy:WorkingCopy){this.idle(copy);this.copies.delete(copy.root);return this.checkout(r,copy);}
-  async release(_r:RepositoryRef,copy:WorkingCopy,force:boolean){this.idle(copy);const c=this.copies.get(copy.root);
+  async release(_r:RepositoryRef,copy:WorkingCopy,force:boolean,preview=false){this.idle(copy);const c=this.copies.get(copy.root);
     if(c?.modified&&!force)throw Object.assign(new Error('working copy has unpublished changes'),{code:'native.modified'});
+    if(preview)return {modified:c?.modified===true};
     this.copies.delete(copy.root);await rm(copy.root,{recursive:true,force:true});return {modified:c?.modified===true};}
 }
 

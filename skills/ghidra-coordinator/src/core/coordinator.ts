@@ -443,19 +443,15 @@ export class Coordinator {
         const record=await this.record(s);if(!record||this.running.has(this.key(s)))return;
         if(!record.closedAt&&now-(await stat(this.recordPath(s))).mtimeMs<CONTEXT_IDLE_MS)return;
         const {native,ref}=await (server??=this.repository());
-        // The preview reads Ghidra's modified flag; files only the copy holds are found by the release itself.
-        if(options.dryRun){
-          if((await native.status(ref,this.copy(s))).modified)retained.push({...s,reason:'modified'});else released.push(s);
-          return;
-        }
-        // A copy with unpublished changes, context scripts or other local project files is refused and kept.
-        try{await native.release(ref,this.copy(s),false);}
+        // A copy with unpublished changes, context scripts or other local project files is refused and kept; a preview
+        // asks the same release without changing anything.
+        try{await native.release(ref,this.copy(s),false,options.dryRun);}
         catch(error){retained.push({...s,reason:(error as {code?:unknown}).code==='native.modified'?'modified':error instanceof Error?error.message:String(error)});return;}
-        await rm(this.recordPath(s),{force:true});released.push(s);
+        if(!options.dryRun)await rm(this.recordPath(s),{force:true});released.push(s);
       }).catch(error=>{retained.push({...s,reason:error instanceof Error?error.message:String(error)});});
     }
-    // Contexts as they are now, without those released (or, in a preview, to be released).
-    const gone=new Set(released.map(s=>this.key(s)));
+    // Contexts as they are now (a context opened again after its release counts); a preview leaves out those it would release.
+    const gone=new Set(options.dryRun?released.map(s=>this.key(s)):[]);
     const used=new Set((await this.contexts()).filter(r=>!r.closedAt&&!gone.has(this.key(r))).map(r=>r.sha256)),cache=dirname(dirname(this.paths.blobCache('00')));
     for(const prefix of (await readdir(cache).catch(()=>[] as string[])).filter(p=>/^[a-f0-9]{2}$/.test(p)))
       // Only finished entries: `.download-*` temporaries belong to a download in progress.

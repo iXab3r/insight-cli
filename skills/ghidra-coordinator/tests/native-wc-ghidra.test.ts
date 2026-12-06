@@ -123,6 +123,10 @@ test('working copies publish, merge, refuse conflicts, re-bind and release with 
   await mkdir(join(b.root,'ghidra_scripts'));await writeFile(join(b.root,'ghidra_scripts','Mine.java'),'// context script\n');
   await assert.rejects(bob.release(repo,b,false),(e:{code?:string;message?:string})=>{assert.equal(e.code,'native.modified');assert.match(String(e.message),/ghidra_scripts\/Mine\.java/);return true;});
   await rm(join(b.root,'ghidra_scripts'),{recursive:true});
+  // Another program published to the repository is a server file, not the copy's own; a preview changes nothing.
+  assert.deepEqual(await bob.importPublish({repository:repo,file:pe,programPath:'/t_second.bin',name:'second.exe',analysis:false}),{state:'published',version:1});
+  assert.deepEqual(await bob.release(repo,b,false,true),{modified:false});
+  assert.equal((await bob.status(repo,b)).checkedOut,true);(await stat(b.root)).isDirectory();
   const saveAs=`import ghidra.app.script.GhidraScript;
 public class SaveAs extends GhidraScript { public void run() throws Exception {
   var other=new ghidra.program.database.ProgramDB("other",currentProgram.getLanguage(),currentProgram.getLanguage().getDefaultCompilerSpec(),this);
