@@ -2,7 +2,7 @@
 // files are uploaded as hub blobs first. There is no local ledger: an unreachable hub fails with hub.unavailable.
 import {command,Permission,type CommandContext,type OptionDefinition} from '@eyeauras/cli-factory';
 import {dirname,join,resolve} from 'node:path';
-import {mkdir,mkdtemp,readFile,rm,stat,writeFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,readdir,readFile,rm,stat,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {type Workspace} from '../workspace.js';
@@ -70,7 +70,8 @@ async function readJson(path:string){
  * skeleton whose paths are relative to it. Review manifests leave approved=null; it must be decided.
  */
 async function materialize(ledger:LedgerClient,handoff:any,directory:string) {
-  await mkdir(directory,{recursive:false});
+  await mkdir(directory,{recursive:true});
+  if((await readdir(directory)).length)fail('invalid',`${directory} is not empty; pass a new or empty directory.`);
   const task=handoff.task,files:string[]=[],rows:Record<string,unknown>[]=[];
   if(task.kind==='discover'){
     // A report skeleton: roots already at depth 0 with their xrefs still to be observed.
@@ -250,9 +251,9 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
       {flags:'--after-rva <hex>',description:'Continue beyond a bounded frontier'},...traversal],async(l,o)=>
         ({project:identifier(o.plan),body:{project:o.plan,expectRevision:o.expectRevision,count:o.count,kind:o.kind,functions:list(o.functions),
           afterRva:o.afterRva===undefined?undefined:rva(o.afterRva),epoch:o.epoch,discover:traversalOf(o)}})),
-    changing('claim','Claim queued or expired work and obtain a fresh fence; claiming your own current lease returns it',[task,worker,ttl],async(l,o)=>
+    changing('claim','Claim queued or expired work; prints {result:{task, target, revision, lease}, dashboard}: pass result.lease as --lease to handoff, heartbeat, submit, review and release. Claiming your own current lease returns it',[task,worker,ttl],async(l,o)=>
       ({body:{task:o.task,worker:o.worker,ttl:o.ttl}})),
-    changing('next','Plan and claim the next slice atomically; returns a lease token',[project,epoch,worker,ttl,
+    changing('next','Plan and claim the next slice atomically; prints {result:{task, target, revision, lease}, dashboard}: pass result.lease as --lease to handoff, heartbeat, submit, review and release',[project,epoch,worker,ttl,
       {flags:'--count <n>',description:'Maximum functions',defaultValue:10},kindOption,
       {flags:'--functions <ids>',description:'Optional exact function IDs, e.g. the retry list of work.taskCancelled; for discover, the roots'},...traversal],
       async(l,o)=>({project:identifier(o.plan),body:{project:o.plan,worker:o.worker,count:o.count,kind:o.kind,ttl:o.ttl,epoch:o.epoch,functions:list(o.functions),discover:traversalOf(o)}})),
@@ -265,7 +266,7 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
       if(o.materialize===undefined)return result;
       return {...result,materialized:await materialize(ledger,result,resolve(c.cwd,string(o.materialize,4096)))};
     },{permission:Permission.ReadOnly,options:[{...task,required:false},leaseOption,hubProject,
-      {flags:'--materialize <dir>',description:'New directory: retained source/contract per function plus a ready submission or review manifest'}]}),
+      {flags:'--materialize <dir>',description:'New or empty directory: retained source/contract per function plus a ready submission or review manifest'}]}),
     changing('submit','Retain exact reconstruction source and passport for the whole leased slice, or the discovery report of a discover task',[...held,file],async(l,o,c)=>{
       const lease=leaseOf(o),path=resolve(c.cwd,string(o.file)),manifest=object(await readJson(path));
       if(manifest.kind==='discovery-report')return {body:{...lease,report:await l.upload(path)}};

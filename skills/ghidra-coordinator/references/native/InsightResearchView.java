@@ -35,7 +35,7 @@ public final class InsightResearchView {
   public Response entries(@Param(value="program",source=ParamSource.QUERY,allowEmpty=false) String path,
       @Param(value="addresses",source=ParamSource.QUERY,allowEmpty=false) String addresses,
       @Param(value="max_entry_distance",source=ParamSource.QUERY,allowEmpty=false) int maximum)throws Exception {
-    // The facade sends 1–20 distinct canonical hexadecimal addresses and a distance of 1–65536 bytes.
+    // The facade sends 1–20 distinct canonical hexadecimal addresses and the largest distance back to a preceding entry.
     String[] words=addresses.split(",",-1);
     return threading.executeRead(()->{
       Program program=openProgram(path);long modification=program.getModificationNumber();var functions=program.getFunctionManager();

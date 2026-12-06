@@ -251,8 +251,10 @@ function researchCommands(owner:Owner):CommandDefinition[] {
   const research=(c:CommandContext)=>owner.research(c);
   return [
     command('strings','Read defined strings',[
-      command('search','Find literal text in defined string data; undefined literals: analysis search-byte-patterns',({options:o},c)=>research(c).strings(scope(o),text(o.contains,4096),number(o.limit,100,1),number(o.offset,2147483647)),
-        {permission:Permission.ReadOnly,options:[...scoped,{flags:'--contains <text>',description:'Literal case-insensitive substring',required:true},...paged]}),
+      command('search','Find literal text in defined string data; undefined literals: analysis search-byte-patterns',({options:o},c)=>{
+        const needle=o.contains??o.query;if(needle===undefined)fail('invalid','Pass the text to find with --contains <text>.');
+        return research(c).strings(scope(o),text(needle,4096),number(o.limit,100,1),number(o.offset,2147483647));
+      },{permission:Permission.ReadOnly,options:[...scoped,{flags:'--contains <text>',description:'Literal case-insensitive substring'},{flags:'--query <text>',description:'Same as --contains'},...paged]}),
     ]),
     command('xrefs','Follow cross references',[
       command('to','Find incoming references and their functions',({options:o},c)=>research(c).xrefs(scope(o),address(o.address),number(o.limit,100,1),number(o.offset,2147483647)),
@@ -299,7 +301,10 @@ function researchCommands(owner:Owner):CommandDefinition[] {
         {permission:Permission.Update,options:[...scoped,at,{flags:'--prototype <signature>',description:'Complete C prototype',required:true},
           {flags:'--calling-convention <name>',description:'Explicit convention supported by the selected compiler specification'}]}),
       command('get','Read a function and entry comments',({options:o},c)=>research(c).function(scope(o),address(o.address)),{permission:Permission.ReadOnly,options:[...scoped,at]}),
-      command('decompile','Read a bounded Unicode window of one decompiled function',({options:o},c)=>research(c).function(scope(o),address(o.address),true,{limit:number(o.limitChars??16000,32768,1),offset:number(o.offsetChars??0,4*1024**2)}),{permission:Permission.ReadOnly,options:[...scoped,at,{flags:'--limit-chars <count>',description:'Return 1–32768 Unicode characters',defaultValue:16000},{flags:'--offset-chars <count>',description:'Skip Unicode characters in the returned native text',defaultValue:0}]}),
+      command('decompile','Read one decompiled function; the same result as functions inspect --function <address> --fields entry_point,signature,decompiled_code',({options:o},c)=>{
+        const limit=number(o.limitChars??16000,Number.MAX_SAFE_INTEGER,1);
+        return research(c).inspectFunctions(scope(o),{function:address(o.address),fields:'entry_point,signature,decompiled_code'},{limit,offset:number(o.offsetChars??0,Number.MAX_SAFE_INTEGER),total:limit});
+      },{permission:Permission.ReadOnly,options:[...scoped,at,{flags:'--limit-chars <count>',description:'Unicode characters to return; text.nextOffset continues',defaultValue:16000},{flags:'--offset-chars <count>',description:'Skip Unicode characters in the returned native text',defaultValue:0}]}),
       command('rename','Rename a function in the working copy',({options:o},c)=>{
         const name=text(o.name,512);if(name!==name.trim())fail('invalid','Function name may not have leading or trailing whitespace.');
         return research(c).edit(scope(o),address(o.address),'function.name',name);

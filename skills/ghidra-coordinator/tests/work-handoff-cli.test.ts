@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {writeFile,readFile} from 'node:fs/promises';
+import {mkdir,writeFile,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {cliFixture} from './ledger-fixture.js';
 
@@ -15,7 +15,8 @@ test('materialized handoff gives a reviewer a 4-command path; errors name fields
   await f.json(app,['work','import','--plan','demo','--file',inventory]);
   // Author: next, materialize, write files named by the manifest, submit.
   const next=await f.json(app,['work','next','--plan','demo','--worker','author','--count','2']) as any;
-  const work=join(f.root,'author');
+  // An existing empty directory is accepted (#185).
+  const work=join(f.root,'author');await mkdir(work);
   const authored=await f.json(app,['work','handoff','--lease',next.result.lease,'--materialize',work]) as any;
   const submission=JSON.parse(await readFile(authored.materialized.manifest,'utf8'));
   assert.equal(submission.functions.length,2);assert.match(authored.materialized.next,/work submit --lease/);
