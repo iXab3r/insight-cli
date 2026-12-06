@@ -111,7 +111,7 @@ test('working copies publish, merge, refuse conflicts, re-bind and release with 
   const before=join(directory,'before-checkin');await cp(a.root,before,{recursive:true});
   assert.deepEqual(await alice.checkin(repo,a,'lost reply'),{state:'published',version:6});
   await rm(a.root,{recursive:true,force:true});await cp(before,a.root,{recursive:true});
-  // (The server's checkout record already names version 6 here; after a real lost reply it still names 5. The copy's own base is 5 either way.)
+  // (The server's checkout record names version 6, as after a real lost reply: the server advances it when it creates the version. The copy's own base is 5.)
   assert.deepEqual([(await alice.status(repo,a)).latestVersion,(await alice.status(repo,a)).modified],[6,true]);
   assert.deepEqual(await alice.checkin(repo,a,'lost reply'),{state:'published',version:6});
   assert.deepEqual(brief(await alice.status(repo,a)),{version:6,latestVersion:6,modified:false});

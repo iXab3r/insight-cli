@@ -45,8 +45,15 @@ export async function nativeMergeSources(home:string){
    // copy's base is that version. The cached item can lag a check-in another client just completed (#172): its buffers
    // then land on a newer version, dropping that version's edits and corrupting its tables. Read the version under the
    // check-in lock instead; a newer one takes Ghidra's merge path.
+   source=replace(source,'private boolean quickCheckin(CheckinHandler checkinHandler, TaskMonitor monitor)',
+    '/** The version a quick check-in creates: one past the version read under the check-in lock. */\n\tprivate int quickCheckinVersion;\n\n\tprivate boolean quickCheckin(CheckinHandler checkinHandler, TaskMonitor monitor)');
    source=replace(source,'if (versionedFolderItem.getCurrentVersion() != folderItem.getCheckoutVersion()) {',
-    'FolderItem lockedLatest = versionedFileSystem.getItem(parent.getPathname(), name);\n\t\t\t\tif (lockedLatest == null || lockedLatest.getCurrentVersion() != folderItem.getCheckoutVersion()) {');
+    'FolderItem lockedLatest = versionedFileSystem.getItem(parent.getPathname(), name);\n\t\t\t\tquickCheckinVersion = lockedLatest == null ? -1 : lockedLatest.getCurrentVersion() + 1;\n\t\t\t\tif (lockedLatest == null || lockedLatest.getCurrentVersion() != folderItem.getCheckoutVersion()) {');
+   // After the quick check-in releases the lock, Ghidra names the copy after the server's latest version without
+   // downloading it; another client's version published in between would label this copy's content as that one, and its
+   // next check-in would pass the base check. The copy holds exactly the version it created.
+   source=replace(source,'folderItem.updateCheckout(versionedFolderItem, !quickCheckin, monitor);',
+    'folderItem.updateCheckout(versionedFolderItem, !quickCheckin, monitor);\n\t\t\t\t\t\tif (quickCheckin) folderItem.setCheckout(folderItem.getCheckoutId(), folderItem.isCheckedOutExclusive(), quickCheckinVersion, folderItem.getCurrentVersion());');
    source=replace(source,'DomainObject latestObj = null; // TODO: Is there some way to leverage the buffer file we already copied into tmpItem? Missing required change set',
     'boolean mergeChanged = true;\n\t\t\t\tDomainObject latestObj = null; // TODO: Is there some way to leverage the buffer file we already copied into tmpItem? Missing required change set');
    source=replace(source,'mergeObj.save("Merge with version " + mergeVer, monitor);',
