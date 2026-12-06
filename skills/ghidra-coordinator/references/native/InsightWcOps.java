@@ -47,11 +47,15 @@ public final class InsightWcOps {
         restartFailedPreSave((ProgramDB)program);
         // As GhidraMCP's save did: analysis first, and a transaction in progress (GUI, a script) is waited out.
         AutoAnalysisManager.getAnalysisManager(program).waitForAnalysis(null,MONITOR);
-        for(;;){
+        for(int attempt=1;;attempt++){
             try{program.save(comment,MONITOR);return;}
             catch(IOException failure){
                 String message=String.valueOf(failure.getMessage());
-                if(message.startsWith("Unable to lock due to active transaction")){Thread.sleep(250);continue;}
+                // A transaction that stays open is a failure to report, not work to wait for (a GUI dialog, a stuck script).
+                if(message.startsWith("Unable to lock due to active transaction")){
+                    if(attempt<4){Thread.sleep(250);continue;}
+                    throw new IOException("A transaction is open in Ghidra on "+program.getDomainFile().getPathname()+" (a GUI dialog or a running script); finish it and save again.",failure);
+                }
                 if(message.equals("File is read-only")||message.equals("Save not allowed"))
                     throw new IOException("Ghidra could not prepare saving "+program.getDomainFile().getPathname()+" (is the disk full?). Free space and save again: ghidra merge, or ghidra close without --release.",failure);
                 throw failure;
@@ -67,7 +71,6 @@ public final class InsightWcOps {
             synchronized(source){
                 var failed=db.buffers.LocalManagedBufferFile.class.getDeclaredField("preSaveFailed");failed.setAccessible(true);
                 if(!failed.getBoolean(source)||source.canSave())return;
-                failed.setBoolean(source,false);
                 var start=db.buffers.LocalManagedBufferFile.class.getDeclaredMethod("startPreSave");start.setAccessible(true);start.invoke(source);
             }
         }

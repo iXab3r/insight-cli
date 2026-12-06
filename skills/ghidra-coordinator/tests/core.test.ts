@@ -159,6 +159,9 @@ test('a worker that cannot save is kept: close and release fail with the reason 
   await assert.rejects(a.close(s,{release:true}),/is the disk full/);
   await assert.rejects(a.close(s),/is the disk full/);
   assert.equal(w.native.workers.size,1);assert.equal((await a.contexts())[0]?.worker,'running');
+  // A profile change waits too; discarding drops the edits without saving.
+  await assert.rejects(a.dispose(),(e:Error)=>{code('coordinator.busy')(e);return /Free space or close those contexts/.test(e.message);});
+  assert.equal((await a.discard(s)).state,'discarded');assert.equal(w.native.workers.size,0);
 });
 
 test('close keeps the copy, release refuses unpublished work unless forced, and gc collects closed copies and unused binaries',async t=>{

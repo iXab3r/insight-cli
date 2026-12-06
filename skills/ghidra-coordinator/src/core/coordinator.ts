@@ -259,7 +259,7 @@ export class Coordinator {
   async setMode(s:Scope,mode:ToolMode){
     return this.ordered(s,async()=>{
       const record=await this.context(s);if(record.mode===mode&&this.running.has(this.key(s)))return;
-      await this.save({...record,mode});await this.stopWorker(s);
+      await this.stopWorker(s);await this.save({...record,mode});
       await this.startWorker(s,await this.localNative(),mode);
     });
   }
@@ -335,15 +335,16 @@ export class Coordinator {
   private touch(s:Scope){
     const current=this.running.get(this.key(s));if(!current)return;
     if(current.timer)clearTimeout(current.timer);
-    current.timer=setTimeout(()=>{void this.ordered(s,()=>this.stopWorker(s)).catch(()=>{});},(this.o.idleMinutes??15)*60_000);current.timer.unref();
+    // A cool-down whose save fails keeps the worker and tries again after the next idle period.
+    current.timer=setTimeout(()=>{void this.ordered(s,()=>this.stopWorker(s)).catch(()=>this.touch(s));},(this.o.idleMinutes??15)*60_000);current.timer.unref();
   }
-  private async stopWorker(s:Scope){
+  private async stopWorker(s:Scope,dropEdits=false){
     const current=this.running.get(this.key(s));if(!current)return;
     if(current.timer)clearTimeout(current.timer);
     // Saved first, in both modes: a save that fails keeps the worker and the edits only it holds, and the step that
     // needed the stop (close, release, a closed-copy step) fails with the reason instead of losing them (#198). A worker
-    // that already exited has nothing left to save.
-    try{await current.worker.save();}
+    // that already exited has nothing left to save; discard and a forced release drop the edits anyway.
+    if(!dropEdits)try{await current.worker.save();}
     catch(error){if(current.worker.running!==false)throw error;}
     this.running.delete(this.key(s));await current.worker.stop();
   }
@@ -352,7 +353,7 @@ export class Coordinator {
    * step does it on its open program, which stays open (no JVM start, no program reopen); `undefined` falls back.
    */
   private native<T>(s:Scope,action:(native:NativeGhidra,ref:RepositoryRef,copy:WorkingCopy)=>Promise<T>,closedOk=false,
-    inWorker?:(worker:NativeWorker,ref:RepositoryRef)=>Promise<T|undefined>):Promise<T> {
+    inWorker?:(worker:NativeWorker,ref:RepositoryRef)=>Promise<T|undefined>,dropEdits=false):Promise<T> {
     return this.ordered(s,async()=>{
       const record=closedOk?await this.record(s):await this.context(s);
       if(!record)failure('coordinator.notFound','No context for this session and target.',{...s});
@@ -364,10 +365,10 @@ export class Coordinator {
         // A refused native merge can leave Ghidra objects open in the worker: it stops (its copy keeps the work), and
         // resolving goes through discard or the GUI, which start their own.
         try{result=await inWorker(current.worker,ref);}
-        catch(error){if((error as {code?:string}).code==='coordinator.conflict')await this.stopWorker(s);throw error;}
+        catch(error){if((error as {code?:string}).code==='coordinator.conflict')await this.stopWorker(s).catch(()=>{});throw error;}
         if(result!==undefined){this.touch(s);return result;}
       }
-      await this.stopWorker(s);
+      await this.stopWorker(s,dropEdits);
       return action(native,ref,this.copy(s));
     });
   }
@@ -410,7 +411,7 @@ export class Coordinator {
   }
   /** Drops local changes and checks out the latest version again. */
   async discard(s:Scope) {
-    const status=await this.native(s,(native,ref,copy)=>native.discard(ref,copy));
+    const status=await this.native(s,(native,ref,copy)=>native.discard(ref,copy),false,undefined,true);
     return {...s,state:'discarded',...this.view(status)};
   }
   /** Stops the worker. `release` also ends the checkout and deletes the copy; a modified copy needs `force`. */
@@ -431,7 +432,7 @@ export class Coordinator {
       }
       await rm(this.recordPath(s),{force:true});
       return {...s,state:'closed',released:true,discardedChanges:released.modified};
-    },true);
+    },true,undefined,Boolean(options.force));
   }
   async status(s:Scope) {
     return this.ordered(s,async()=>{
@@ -521,6 +522,10 @@ export class Coordinator {
   /** Stops every worker of this owner (IPC owner shutdown or profile change). Working copies stay. */
   async dispose(){
     await this.collecting;
-    await Promise.allSettled([...this.running.keys()].map(key=>{const [session,target]=key.split('/') as [string,string];return this.ordered({session,target},()=>this.stopWorker({session,target}));}));
+    const keys=[...this.running.keys()];
+    const results=await Promise.allSettled(keys.map(key=>{const [session,target]=key.split('/') as [string,string];return this.ordered({session,target},()=>this.stopWorker({session,target}));}));
+    // A worker whose save fails is kept with its edits; the profile change or storage step that needed the stop waits.
+    const unsaved=keys.filter((_,i)=>results[i]!.status==='rejected');
+    if(unsaved.length)failure('coordinator.busy',`Could not save the working copies of ${unsaved.join(', ')}: ${(results.find(r=>r.status==='rejected') as PromiseRejectedResult).reason?.message}. Free space or close those contexts, then retry.`,{contexts:unsaved});
   }
 }
