@@ -144,6 +144,11 @@ public class SaveAs extends GhidraScript { public void run() throws Exception {
   assert.deepEqual(await alice.release(repo,a,true),{modified:true},'a forced release says it dropped changes');
   await assert.rejects(stat(a.root));
   assert.deepEqual(await alice.release(repo,a,true),{modified:false});
+  // Without a project, context scripts left in the directory still stop an unforced release; a preview changes nothing.
+  await mkdir(join(a.root,'ghidra_scripts'),{recursive:true});await writeFile(join(a.root,'ghidra_scripts','Mine.java'),'// context script\n');
+  await rejectsWith(alice.release(repo,a,false),'native.modified');await rejectsWith(alice.release(repo,a,false,true),'native.modified');
+  await rm(a.root,{recursive:true});
+  assert.deepEqual(await alice.release(repo,a,false,true),{modified:false});
   assert.deepEqual(await alice.status(repo,a),{checkedOut:false,version:0,latestVersion:6,modified:false,checkoutId:null});
 
   // Inside running workers: check-in and Update run on the open program, which stays open and shows the new version.

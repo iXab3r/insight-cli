@@ -382,9 +382,7 @@ public final class InsightWcOps {
      * after its server checkout was ended, is such a file. A read error refuses the release.
      */
     static List<String> localFiles(Project project,Path root,String path,boolean checkedOut)throws IOException {
-        var found=new ArrayList<String>();
-        try(var scripts=Files.list(root.resolve("ghidra_scripts"))){scripts.forEach(p->found.add("ghidra_scripts/"+p.getFileName()));}
-        catch(NoSuchFileException absent){/* no context scripts */}
+        var found=scripts(root);
         var keep=java.util.regex.Pattern.compile(java.util.regex.Pattern.quote(path+".keep")+"(\\.[1-9][0-9]*)?");
         localFiles(((DefaultProjectData)project.getProjectData()).getPrivateFileSystem(),"/",found,item->checkedOut&&item.equals(path)||keep.matcher(item).matches());
         return found;
@@ -394,13 +392,26 @@ public final class InsightWcOps {
         for(String name:fs.getItemNames(folder))if(!checkout.test(prefix+name))found.add(prefix+name);
         for(String name:fs.getFolderNames(folder))localFiles(fs,prefix+name,found,checkout);
     }
+    /** The copy's context scripts (`<root>/ghidra_scripts`). */
+    static List<String> scripts(Path root)throws IOException {
+        var found=new ArrayList<String>();
+        try(var scripts=Files.list(root.resolve("ghidra_scripts"))){scripts.forEach(p->found.add("ghidra_scripts/"+p.getFileName()));}
+        catch(NoSuchFileException absent){/* no context scripts */}
+        return found;
+    }
+    static Refusal holdsLocalFiles(List<String> local){
+        return new Refusal("modified","The working copy holds files that are not on the server ("+String.join(", ",local)+"); move them, or release with force");
+    }
     static Map<String,Object> copy(JsonObject q,String operation)throws Exception {
         String path=text(q,"programPath");ProjectLocator locator=locator(q);boolean present=locator.getMarkerFile().exists();
         if(operation.equals("status")&&!present){
             RepositoryAdapter repository=repository(q);try{return status(repository,null,path);}finally{repository.disconnect();}
         }
         if(operation.equals("release")&&!present){
-            // Nothing local is left; end what an interrupted checkout or release may have left on the server.
+            // No project is left; end what an interrupted checkout or release may have left on the server. Context scripts
+            // in the directory stop an unforced release like in a full copy; a preview (gc --dry-run) changes nothing.
+            if(!q.get("force").getAsBoolean()){var local=scripts(Path.of(text(q,"root")));if(!local.isEmpty())throw holdsLocalFiles(local);}
+            if(q.has("preview")&&q.get("preview").getAsBoolean())return Map.of("state","releasable","modified",false);
             RepositoryAdapter repository=repository(q);
             try{if(repository.getItem(parent(path),leaf(path))!=null)endStrayCheckouts(repository,locator,path,-1);return Map.of("state","released","modified",false);}
             finally{repository.disconnect();}
@@ -429,7 +440,7 @@ public final class InsightWcOps {
                 boolean force=q.get("force").getAsBoolean(),preview=q.has("preview")&&q.get("preview").getAsBoolean();
                 if(!force){
                     var local=localFiles(project,Path.of(text(q,"root")),path,file.isCheckedOut());
-                    if(!local.isEmpty())throw new Refusal("modified","The working copy holds files that are not on the server ("+String.join(", ",local)+"); move them, or release with force");
+                    if(!local.isEmpty())throw holdsLocalFiles(local);
                 }
                 boolean modified=false;
                 if(file.isCheckedOut()){
