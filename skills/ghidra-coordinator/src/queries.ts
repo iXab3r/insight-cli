@@ -40,7 +40,7 @@ export function queryCommands(research:(context:CommandContext)=>Research):Comma
       {flags:'--resolve-address <mode>',description:'containing-or-preceding or containing-or-pe-runtime; address selectors only'},
       {flags:'--max-entry-distance <bytes>',description:'With containing-or-preceding: how far back the preceding entry may be (default: anywhere in the same initialized executable block)'},
       {flags:'--max-unwind-bytes <bytes>',description:'PE runtime mode: actual header/table bytes read, default 4194304'},
-      {flags:'--limit-chars <count>',description:'Per-function Unicode window, 1–32768',defaultValue:16000},
+      {flags:'--limit-chars <count>',description:'Per-function Unicode window; text.nextOffset continues',defaultValue:16000},
       {flags:'--offset-chars <count>',description:'Per-function Unicode offset',defaultValue:0},
       {flags:'--total-chars <count>',description:'Total returned decompiler characters across functions',defaultValue:64000},
       {flags:'--expect-view <identity>',description:'Reject continuation from another observed view'},

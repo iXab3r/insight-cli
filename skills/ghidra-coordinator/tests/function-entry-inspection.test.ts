@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {inspectFunctions} from '../src/function-inspection.js';
 import {entryRequest,locatedEntries} from '../src/function-entries.js';
+import {functionFailure} from '../src/function-results.js';
 import type {ResearchBackend} from '../src/research.js';
 
 const scope={session:'s_fixture',target:'t_fixture'},view={identity:'fixture-view'};
@@ -23,6 +24,11 @@ test('explicit bounded address policy validates literal selectors and options be
     [{function:'1008',functions:'1009'},opts], [{functions:'1008,1008'},opts],
     [{functions:Array.from({length:21},(_,i)=>(0x1000+i).toString(16)).join(',')},opts]
   ] as const)assert.throws(()=>entryRequest(p,o),{code:'coordinator.invalid'});
+});
+
+test('function_not_found names commands an agent can run with its own address (#185)',()=>{
+  assert.throws(()=>functionFailure('1400a1000','function_not_found'),(e:Error)=>
+    e.message.includes('functions inspect --function 1400a1000 --resolve-address containing-or-preceding')&&e.message.includes('functions decode --address 1400a1000'));
 });
 
 test('native entry facts map to entries, policy misses and recorded containment',()=>{

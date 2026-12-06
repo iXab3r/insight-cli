@@ -251,9 +251,9 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
       {flags:'--after-rva <hex>',description:'Continue beyond a bounded frontier'},...traversal],async(l,o)=>
         ({project:identifier(o.plan),body:{project:o.plan,expectRevision:o.expectRevision,count:o.count,kind:o.kind,functions:list(o.functions),
           afterRva:o.afterRva===undefined?undefined:rva(o.afterRva),epoch:o.epoch,discover:traversalOf(o)}})),
-    changing('claim','Claim queued or expired work; returns {task, target, revision, lease}: pass lease as --lease to submit, renew and handoff. Claiming your own current lease returns it',[task,worker,ttl],async(l,o)=>
+    changing('claim','Claim queued or expired work; prints {result:{task, target, revision, lease}, dashboard}: pass result.lease as --lease to handoff, heartbeat, submit, review and release. Claiming your own current lease returns it',[task,worker,ttl],async(l,o)=>
       ({body:{task:o.task,worker:o.worker,ttl:o.ttl}})),
-    changing('next','Plan and claim the next slice atomically; returns {task, target, revision, lease}: pass lease as --lease to submit, renew and handoff',[project,epoch,worker,ttl,
+    changing('next','Plan and claim the next slice atomically; prints {result:{task, target, revision, lease}, dashboard}: pass result.lease as --lease to handoff, heartbeat, submit, review and release',[project,epoch,worker,ttl,
       {flags:'--count <n>',description:'Maximum functions',defaultValue:10},kindOption,
       {flags:'--functions <ids>',description:'Optional exact function IDs, e.g. the retry list of work.taskCancelled; for discover, the roots'},...traversal],
       async(l,o)=>({project:identifier(o.plan),body:{project:o.plan,worker:o.worker,count:o.count,kind:o.kind,ttl:o.ttl,epoch:o.epoch,functions:list(o.functions),discover:traversalOf(o)}})),

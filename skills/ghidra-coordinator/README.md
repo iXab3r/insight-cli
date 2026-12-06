@@ -76,7 +76,7 @@ insight-cli -p RE work next --plan client --worker agent-a --json
 
 `insight-cli work --help` has the commands. Run the agents in the host's full-access mode, and brief them as
 `insight-cli skill insight-re` describes (leads to try, an effort floor, named dead ends): per-command approval and a
-thin brief cost more than any model choice.
+thin brief mattered more than the model choice.
 
 ## Development
 

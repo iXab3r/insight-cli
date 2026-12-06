@@ -198,17 +198,12 @@ export class Research {
     return {...selected,items,offset,limit,total:page.total,truncated:object(value).truncated===true||offset+items.length<page.total,
       ...(object(value).scan?{scan:object(value).scan,totalKnown:object(value).total_known!==false}:{})};
   }
-  async function(selected: Scope, at: string, decompile=false,page?:{limit:number;offset:number}) {
+  async function(selected: Scope, at: string) {
     return this.using(selected,async backend=>{
-      const value=await backend.call(selected,'/get_functions',{functions:at,fields:decompile?'entry_point,signature,decompiled_code':'entry_point,signature',include_call_context:false});
-      const result=functionResult(value,at);
+      const result=functionResult(await backend.call(selected,'/get_functions',{functions:at,fields:'entry_point,signature',include_call_context:false}),at);
       if(typeof result.signature!=='string')functionFailure(at,'missing_signature');
-      if(decompile&&typeof result.decompiled_code!=='string')functionFailure(at,'missing_decompiler_text');
       const listing=object(await backend.call(selected,'/get_comment',{address:result.entry_point}));
-      const base={...selected,entry_point:publicAddress(result.entry_point),name:result.name,signature:result.signature,comments:comments(listing)};
-      if(!decompile)return base;
-      const {content,...paging}=textWindow(String(result.decompiled_code),page?.limit??16000,page?.offset??0,Boolean(object(result.truncation??{}).decompiled_code),false);
-      return {...base,decompiled_code:content,text:{...paging,nextOffset:Math.min(paging.totalCharacters,paging.offset+paging.returnedCharacters)}};
+      return {...selected,address:publicAddress(result.entry_point),name:result.name,signature:result.signature,comments:comments(listing)};
     });
   }
   /** The view identity reported with a result: what --expect-view or a continuation cursor names. Observed once, before the read. */

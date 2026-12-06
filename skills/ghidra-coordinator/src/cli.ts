@@ -301,7 +301,10 @@ function researchCommands(owner:Owner):CommandDefinition[] {
         {permission:Permission.Update,options:[...scoped,at,{flags:'--prototype <signature>',description:'Complete C prototype',required:true},
           {flags:'--calling-convention <name>',description:'Explicit convention supported by the selected compiler specification'}]}),
       command('get','Read a function and entry comments',({options:o},c)=>research(c).function(scope(o),address(o.address)),{permission:Permission.ReadOnly,options:[...scoped,at]}),
-      command('decompile','Read one decompiled function as functions inspect does: entry_point, signature, comments, decompiled_code and its text window',({options:o},c)=>research(c).function(scope(o),address(o.address),true,{limit:number(o.limitChars??16000,Number.MAX_SAFE_INTEGER,1),offset:number(o.offsetChars??0,Number.MAX_SAFE_INTEGER)}),{permission:Permission.ReadOnly,options:[...scoped,at,{flags:'--limit-chars <count>',description:'Unicode characters to return; text.nextOffset continues',defaultValue:16000},{flags:'--offset-chars <count>',description:'Skip Unicode characters in the returned native text',defaultValue:0}]}),
+      command('decompile','Read one decompiled function; the same result as functions inspect --function <address> --fields entry_point,signature,decompiled_code',({options:o},c)=>{
+        const limit=number(o.limitChars??16000,Number.MAX_SAFE_INTEGER,1);
+        return research(c).inspectFunctions(scope(o),{function:address(o.address),fields:'entry_point,signature,decompiled_code'},{limit,offset:number(o.offsetChars??0,Number.MAX_SAFE_INTEGER),total:limit});
+      },{permission:Permission.ReadOnly,options:[...scoped,at,{flags:'--limit-chars <count>',description:'Unicode characters to return; text.nextOffset continues',defaultValue:16000},{flags:'--offset-chars <count>',description:'Skip Unicode characters in the returned native text',defaultValue:0}]}),
       command('rename','Rename a function in the working copy',({options:o},c)=>{
         const name=text(o.name,512);if(name!==name.trim())fail('invalid','Function name may not have leading or trailing whitespace.');
         return research(c).edit(scope(o),address(o.address),'function.name',name);

@@ -14,13 +14,13 @@ For several agents sharing Ghidra analysis, use one session per agent and explic
 the leased functions, `ghidra merge`, then `work submit`, and `ghidra refresh` before the next `work next`. A released
 or expired lease goes back to the pool and the next `work next` hands it out.
 
-**Run research agents in the host's full-access (no-approval) mode** (#181). Research is hundreds of short
+**Run research agents in the host's full-access (no-approval) mode.** Research is hundreds of short
 insight-cli commands; a per-command approval reviewer re-reads the agent's context on each one and cost about a third
-of all tokens in a 10-agent run, for no safety gain: working copies are per session, publishing is an explicit
+of all tokens in a multi-agent run, for no safety gain: working copies are per session, publishing is an explicit
 `ghidra merge`, conflicts are reported and never auto-resolved, and the hub keeps every version. If full access is
 not available, prefer a static allowlist for `insight-cli` over a model-reviewed approval.
 
-**Briefing an RE agent** (#185). The brief sets the yield more than the model does; on the same model a brief
+**Briefing an RE agent.** The brief sets the yield more than the model does; on the same model a brief
 with these points gave about twice the confirmed fields:
 1. Go field by field: for every open item write the question, try each lead, then decide: known, partial (say what
    is missing) or a dead end.
@@ -33,7 +33,7 @@ with these points gave about twice the confirmed fields:
 5. Keep the evidence standard: one readable piece of evidence on the item's own path; a different worker reviews.
 6. Ask for a per-item attempt log (leads tried, dead end) so stalls are visible.
 For many agents: plan tasks centrally and give each agent its task ids to `work claim`; one Ghidra session per
-agent for the whole run, `ghidra refresh` and `ghidra merge` after each item, `ghidra close --release` at the end.
+agent for the whole run, closed with `ghidra close --release` at the end.
 
 Generated `--help` is the syntax authority: `insight-cli --help`, then `--help` on any group or command.
 Detailed agent documentation is being rewritten (#165); until then rely on generated help and JSON results.
