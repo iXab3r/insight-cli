@@ -3,7 +3,7 @@ name: insight-managed-heap
 description: Query structured .NET heap objects, primitive fields and managed stacks from a retained CoreCLR dump through insight-cli dotnet-dump query. Use for bounded offline dump investigation with an explicit matching DAC, preserving uncertainty and immutable input identity.
 ---
 
-# Insight Managed Heap 0.9.2
+# Insight Managed Heap 0.9.3
 
 Commands: `insight-cli dotnet-dump --help`. `insight-cli tools show managed-heap --json`
 lists tasks, inputs, platforms and readiness.

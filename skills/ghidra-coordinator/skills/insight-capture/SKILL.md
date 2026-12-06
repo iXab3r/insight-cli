@@ -3,7 +3,7 @@ name: insight-capture
 description: Capture one explicitly authorized native program run, exact stdout/stderr and declared file snapshots through insight-cli capture, then inspect or compare retained reports without replay. Use for controlled input/output research, preserving original files and interrupted or unknown outcomes.
 ---
 
-# Insight Capture 0.9.2
+# Insight Capture 0.9.3
 
 Commands: `insight-cli capture --help`. `insight-cli tools show capture --json`
 lists tasks, inputs, platforms and readiness.
