@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {cp,mkdtemp,rm,stat,writeFile} from 'node:fs/promises';
+import {cp,mkdir,mkdtemp,rm,stat,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {nativeInputs} from '../src/native-inputs.js';
@@ -118,8 +118,22 @@ test('working copies publish, merge, refuse conflicts, re-bind and release with 
   assert.deepEqual(await alice.checkin(repo,a,'lost reply'),{state:'unchanged',version:6});
   assert.equal((await view(alice,a)).names['00401000'],'entry_lost_reply');
 
+  // Files only the copy holds stop an unforced release too: a context script, and another program in its project
+  // (as saved with Save As in the GUI). Without them the unmodified copy is released.
+  await mkdir(join(b.root,'ghidra_scripts'));await writeFile(join(b.root,'ghidra_scripts','Mine.java'),'// context script\n');
+  await assert.rejects(bob.release(repo,b,false),(e:{code?:string;message?:string})=>{assert.equal(e.code,'native.modified');assert.match(String(e.message),/ghidra_scripts\/Mine\.java/);return true;});
+  await rm(join(b.root,'ghidra_scripts'),{recursive:true});
+  const saveAs=`import ghidra.app.script.GhidraScript;
+public class SaveAs extends GhidraScript { public void run() throws Exception {
+  var other=new ghidra.program.database.ProgramDB("other",currentProgram.getLanguage(),currentProgram.getLanguage().getDefaultCompilerSpec(),this);
+  try{currentProgram.getDomainFile().getParent().createFile("other.bin",other,monitor);}finally{other.release(this);}
+} }`;
+  const wb=await bob.startWorker(b,'headless');
+  try{const saved=await call(wb,'POST','/run_script_inline',{code:saveAs});assert.equal(saved.success,true,JSON.stringify(saved));}finally{await wb.stop();}
+  await assert.rejects(bob.release(repo,b,false),(e:{code?:string;message?:string})=>{assert.equal(e.code,'native.modified');assert.match(String(e.message),/\/other\.bin/);return true;});
+  assert.equal((await bob.status(repo,b)).modified,false,'the program itself has no unpublished changes');
   // Release refuses unpublished work unless forced, ends the checkout and deletes the copy; repeating is a no-op.
-  assert.deepEqual(await bob.release(repo,b,false),{modified:false});
+  assert.deepEqual(await bob.release(repo,b,true),{modified:false});
   await assert.rejects(stat(b.root));
   await rename(alice,a,'entry_lost_reply','entry_unpublished');
   await rejectsWith(alice.release(repo,a,false),'native.modified');

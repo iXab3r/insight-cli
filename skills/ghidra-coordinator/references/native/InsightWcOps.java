@@ -23,6 +23,7 @@ import ghidra.framework.store.LockException;
 import ghidra.program.database.ProgramDB;
 import ghidra.program.model.listing.Program;
 import ghidra.util.task.*;
+import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
@@ -374,6 +375,21 @@ public final class InsightWcOps {
         }
         return Map.of("state","updated","version",file.getCheckoutStatus().getCheckoutVersion());
     }
+    /**
+     * What only this copy holds besides its checkout: context scripts and project files other than the program and the
+     * keep files Ghidra makes of it on Update (e.g. a program saved with Save As in the GUI). Release deletes the copy.
+     */
+    static List<String> localFiles(Project project,Path root,String path)throws IOException {
+        var found=new ArrayList<String>();
+        try(var scripts=Files.list(root.resolve("ghidra_scripts"))){scripts.forEach(p->found.add("ghidra_scripts/"+p.getFileName()));}
+        catch(NoSuchFileException absent){/* no context scripts */}
+        localFiles(project.getProjectData().getRootFolder(),path,found);
+        return found;
+    }
+    static void localFiles(DomainFolder folder,String path,List<String> found){
+        for(var f:folder.getFiles())if(!f.getPathname().equals(path)&&!f.getPathname().startsWith(path+".keep"))found.add(f.getPathname());
+        for(var sub:folder.getFolders())localFiles(sub,path,found);
+    }
     static Map<String,Object> copy(JsonObject q,String operation)throws Exception {
         String path=text(q,"programPath");ProjectLocator locator=locator(q);boolean present=locator.getMarkerFile().exists();
         if(operation.equals("status")&&!present){
@@ -405,6 +421,10 @@ public final class InsightWcOps {
             if(file==null)throw new Refusal("not_found","Program "+path+" does not exist in repository "+repository.getName());
             if(operation.equals("status"))return status(repository,file,path);
             if(operation.equals("release")){
+                if(!q.get("force").getAsBoolean()){
+                    var local=localFiles(project,Path.of(text(q,"root")),path);
+                    if(!local.isEmpty())throw new Refusal("modified","The working copy holds files that are not on the server ("+String.join(", ",local)+"); move them, or release with force");
+                }
                 boolean modified=false;
                 if(file.isCheckedOut()){
                     modified=file.modifiedSinceCheckout()||file.canRecover();

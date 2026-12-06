@@ -198,6 +198,11 @@ export class Coordinator {
   localDirectory(...parts:string[]){return join(this.o.analysis,...parts);}
   /** A new scratch directory inside the working copy: the worker's bridge reads and writes files only below the copy root. */
   async copyScratch(s:Scope):Promise<string>{const parent=join(this.copy(s).root,'tmp');await mkdir(parent,{recursive:true});return mkdtemp(join(parent,'x-'));}
+  /**
+   * Marks a use of an open context in its order, for a command that works on the copy outside a worker: a gc releasing
+   * the copy finishes first (the command then finds no context), and after this use gc keeps the copy for a day.
+   */
+  async use(s:Scope){await this.ordered(s,()=>this.context(s));}
   /** Root of a context's working copy (scripts and other context-local files). */
   copyRoot(s:Scope){return this.copy(s).root;}
   /** Mode of an open context. */
@@ -224,8 +229,7 @@ export class Coordinator {
   /** Writes the version the working copy is based on (or `version`) from the repository as a GZF at `output`. Needs the hub. */
   async exportBase(s:Scope,output:string,version?:number):Promise<{version:number;output:string}> {
     try{
-      // In the context's order: a gc releasing this copy finishes first, and after this use it keeps the copy.
-      await this.ordered(s,()=>this.context(s));const {native,ref}=await this.repository();
+      await this.use(s);const {native,ref}=await this.repository();
       if(!native.exportVersion)failure('coordinator.unsupported','This native layer cannot export repository versions.');
       const base=version??(await native.status(ref,this.copy(s))).version;
       if(!base)failure('coordinator.notFound','The working copy has no checkout to compare with.',{...s});
@@ -369,7 +373,8 @@ export class Coordinator {
       let released:{modified:boolean};
       try{released=await native.release(ref,copy,Boolean(options.force));}
       catch(error){
-        if((error as {code?:unknown}).code==='native.modified')failure('coordinator.modified','The working copy has unpublished changes; merge them, discard them, or close with --force.',{...s,state:'modified'});
+        // Ghidra's unpublished changes, or files only the copy holds (context scripts, other programs); the message names them.
+        if((error as {code?:unknown}).code==='native.modified')failure('coordinator.modified',(error as Error).message+'. Merge or discard changes, move local files, or close with --force.',{...s,state:'modified'});
         throw error;
       }
       await rm(this.recordPath(s),{force:true});
@@ -423,7 +428,7 @@ export class Coordinator {
   }
   /**
    * Releases unmodified copies of closed contexts and of open contexts without a running worker that were not used for
-   * CONTEXT_IDLE_MS (an idle copy holding context scripts is kept: only `close` drops those), and cached binaries that
+   * CONTEXT_IDLE_MS (a copy holding unpublished changes, context scripts or other local project files is kept), and cached binaries that
    * no open context of this profile uses and that were not used for BLOB_CACHE_GRACE_MS (the cache is shared by every
    * profile of the installation; a removed binary is downloaded again when needed). Files in use are skipped and
    * reported; a copy that cannot be released is reported and the others are still collected. The server is contacted
@@ -436,23 +441,22 @@ export class Coordinator {
       await this.ordered(s,async()=>{
         // Decided in the context's order: an open or a call queued before this step keeps the context.
         const record=await this.record(s);if(!record||this.running.has(this.key(s)))return;
-        if(!record.closedAt){
-          if(now-(await stat(this.recordPath(s))).mtimeMs<CONTEXT_IDLE_MS)return;
-          const scripts=await readdir(join(this.copy(s).root,'ghidra_scripts')).catch(()=>[] as string[]);
-          if(scripts.length){retained.push({...s,reason:'scripts'});return;}
-        }
+        if(!record.closedAt&&now-(await stat(this.recordPath(s))).mtimeMs<CONTEXT_IDLE_MS)return;
         const {native,ref}=await (server??=this.repository());
+        // The preview reads Ghidra's modified flag; files only the copy holds are found by the release itself.
         if(options.dryRun){
           if((await native.status(ref,this.copy(s))).modified)retained.push({...s,reason:'modified'});else released.push(s);
           return;
         }
-        // Ghidra refuses to release a modified copy: that copy is kept.
+        // A copy with unpublished changes, context scripts or other local project files is refused and kept.
         try{await native.release(ref,this.copy(s),false);}
         catch(error){retained.push({...s,reason:(error as {code?:unknown}).code==='native.modified'?'modified':error instanceof Error?error.message:String(error)});return;}
         await rm(this.recordPath(s),{force:true});released.push(s);
       }).catch(error=>{retained.push({...s,reason:error instanceof Error?error.message:String(error)});});
     }
-    const used=new Set((await this.contexts()).filter(r=>!r.closedAt).map(r=>r.sha256)),cache=dirname(dirname(this.paths.blobCache('00')));
+    // Contexts as they are now, without those released (or, in a preview, to be released).
+    const gone=new Set(released.map(s=>this.key(s)));
+    const used=new Set((await this.contexts()).filter(r=>!r.closedAt&&!gone.has(this.key(r))).map(r=>r.sha256)),cache=dirname(dirname(this.paths.blobCache('00')));
     for(const prefix of (await readdir(cache).catch(()=>[] as string[])).filter(p=>/^[a-f0-9]{2}$/.test(p)))
       // Only finished entries: `.download-*` temporaries belong to a download in progress.
       for(const blob of (await readdir(join(cache,prefix)).catch(()=>[] as string[])).filter(b=>/^[a-f0-9]{64}$/.test(b)&&b.startsWith(prefix))){

@@ -177,14 +177,14 @@ test('gc releases unmodified copies of open contexts idle for a day; open runs i
   const scope=(o:{session:string;target:string})=>({session:o.session,target:o.target});
   const first=await a.open({file:w.file.path,session:'new'}),idle=scope(first);
   const edited=scope(await a.open({target:first.target,session:'new'}));await set(a,edited,'x','unpublished');
-  const scripted=scope(await a.open({target:first.target,session:'new'}));
-  await (await import('node:fs/promises')).mkdir(join(paths.context(scripted.session,scripted.target),'ghidra_scripts'));
-  await writeFile(join(paths.context(scripted.session,scripted.target),'ghidra_scripts','Mine.java'),'// context script\n');
+  // A copy the native layer cannot release (e.g. bound to another project) is reported; the others are still collected.
+  const stuck=scope(await a.open({target:first.target,session:'new'})),stuckRoot=paths.context(stuck.session,stuck.target),release=w.native.release.bind(w.native);
+  w.native.release=async(r,copy,force)=>{if(copy.root===stuckRoot)throw Object.assign(new Error('bound elsewhere'),{code:'native.invalid'});return release(r,copy,force);};
   const recent=scope(await a.open({target:first.target,session:'new'}));
   const age=async(s:Scope)=>{const old=new Date(Date.now()-CONTEXT_IDLE_MS-60_000);await utimes(join(paths.contexts,s.session,s.target+'.json'),old,old);};
   const sessions=async(m:Coordinator)=>(await m.contexts()).map(r=>r.session).sort();
   // A running worker keeps its context however old the record is; stopping workers (the idle cool-down) leaves them aged.
-  for(const s of [idle,edited,scripted,recent])await age(s);
+  for(const s of [idle,edited,stuck,recent])await age(s);
   assert.deepEqual((await a.gc()).released,[]);
   await a.dispose();
   // Any command on a context is a use: status keeps `recent`.
@@ -192,16 +192,16 @@ test('gc releases unmodified copies of open contexts idle for a day; open runs i
   const collected=await a.gc();
   assert.deepEqual(collected.released,[idle]);
   assert.deepEqual(collected.retained.sort((x,y)=>x.session.localeCompare(y.session)),
-    [{...edited,reason:'modified'},{...scripted,reason:'scripts'}].sort((x,y)=>x.session.localeCompare(y.session)),'unpublished work and context scripts stay');
-  assert.deepEqual(await sessions(a),[edited.session,scripted.session,recent.session].sort());
+    [{...edited,reason:'modified'},{...stuck,reason:'bound elsewhere'}].sort((x,y)=>x.session.localeCompare(y.session)),'unpublished work stays; a failing copy does not stop the pass');
+  assert.deepEqual(await sessions(a),[edited.session,stuck.session,recent.session].sort());
   // The next owner's first open collects in the background; open does not wait for it.
   await age(recent);const b=w.machine('a',60);
   const fresh=scope(await b.open({target:first.target,session:'new'}));await b.dispose();
-  assert.deepEqual(await sessions(b),[edited.session,scripted.session,fresh.session].sort());
+  assert.deepEqual(await sessions(b),[edited.session,stuck.session,fresh.session].sort());
   // The interval holds across owners: another owner's open within the hour does not collect.
   await age(fresh);const c=w.machine('a',60);
   const last=scope(await c.open({target:first.target,session:'new'}));await c.dispose();
-  assert.deepEqual(await sessions(c),[edited.session,scripted.session,fresh.session,last.session].sort());
+  assert.deepEqual(await sessions(c),[edited.session,stuck.session,fresh.session,last.session].sort());
 });
 
 test('targets list and status are read-only: no project is created and Ghidra Server is not started',async t=>{

@@ -149,12 +149,14 @@ export class Research {
   }
   /** Installation, managed extension and context scripts (`ghidra_scripts` in the working copy). */
   async scripts(selected:Scope,filter:string,limit:number,offset:number) {
+    await this.core.use(selected);
     const native=await this.native();if(!native.ghidraHome)fail('configuration','The native layer does not expose its installation.');
     return scriptInventory(native.ghidraHome,this.core.copyRoot(selected),filter,limit,offset,[...native.extensionRoots??[]]);
   }
   /** A GZF of `other` (another context, or this copy's base version) imported next to the selected program for one comparison. */
   private async peer<T>(selected:Scope,other:Scope|'base',action:(worker:NativeWorker,peer:string)=>Promise<T>):Promise<T> {
     if(other!=='base'&&other.session===selected.session&&other.target===selected.target)fail('invalid','Select two different contexts, or omit --other-target to compare with the base version.');
+    await this.core.use(selected);
     const directory=await this.core.copyScratch(selected),gzf=join(directory,'peer.gzf');
     try{
       if(other==='base')await this.core.exportBase(selected,gzf);else await this.core.exportProgram(other,gzf);
