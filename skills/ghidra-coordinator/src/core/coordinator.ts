@@ -25,7 +25,9 @@ export interface CoordinatorOptions {
   gcIntervalMinutes?:number;
 }
 /** Minimal local context list: what was opened, nothing about operations. */
-interface ContextRecord {session:string;target:string;name:string;sha256:string;mode:ToolMode;openedAt:string;closedAt?:string}
+interface ContextRecord {session:string;target:string;name:string;sha256:string;mode:ToolMode;openedAt:string;closedAt?:string;
+  /** Hub project the context was opened in (#191); absent in records of older versions, which used the profile's. */
+  project?:string}
 interface Running {worker:NativeWorker;mode:ToolMode;timer?:NodeJS.Timeout}
 
 function failure(code:string,message:string,result?:unknown):never {throw new CliError(message,{code,...(result===undefined?{}:{result})});}
@@ -60,8 +62,8 @@ export class Coordinator {
   private readonly paths;
   /** The hub client, connected once and again only after the hub was unavailable. */
   private hubClient?:Promise<HubClient>;
-  /** The hub project, looked up once; dropped with the client, or when the hub no longer knows it here. */
-  private hubProject?:HubProject;
+  /** Hub projects by name, each looked up once; dropped with the client, or when the hub no longer knows one here. */
+  private readonly hubProjects=new Map<string,HubProject>();
   /** The background gc started by `open`, while it runs. */
   private collecting?:Promise<unknown>;
   constructor(private readonly o:CoordinatorOptions){this.paths=localPaths(o.analysis,o.cacheBase);}
@@ -78,8 +80,8 @@ export class Coordinator {
   /** A failure as the user sees it; an unavailable hub drops the cached client and project, an unknown or moved project the project. */
   private surface(error:unknown):unknown{
     const code=hubCode(error);
-    if(code==='hub.unavailable'){this.hubClient=undefined;this.hubProject=undefined;}
-    else if(code==='hub.notFound'||code==='hub.moved')this.hubProject=undefined;
+    if(code==='hub.unavailable'){this.hubClient=undefined;this.hubProjects.clear();}
+    else if(code==='hub.notFound'||code==='hub.moved')this.hubProjects.clear();
     return surfaced(error);
   }
   /** The hub client; `fresh` when this call connected it (its connectedStatus is current). */
@@ -100,12 +102,15 @@ export class Coordinator {
       try{return await action(again.hub,again.fresh);}catch(retry){throw this.surface(retry);}
     }
   }
-  /** Hub project, Ghidra endpoint and native layer for one changing step. Ghidra Server idles out, so it is ensured every time. */
-  private repository(){
+  /**
+   * Hub project (`name`, default the profile's), Ghidra endpoint and native layer for one changing step. Ghidra Server
+   * idles out, so it is ensured every time.
+   */
+  private repository(name=this.o.project){
     return this.withHub(async hub=>{
       const {native,runtimeFingerprint}=await this.o.native();
       const offer=native.java&&native.ghidraHome?{java:native.java,ghidraHome:native.ghidraHome}:undefined;
-      const endpoint=await hub.ensureGhidra(runtimeFingerprint,offer),project=this.hubProject??=await hub.project(this.o.project);
+      const endpoint=await hub.ensureGhidra(runtimeFingerprint,offer),project=await this.project(hub,name);
       const ref:RepositoryRef={...endpoint,repository:project.repository};
       return {hub,native,project,ref};
     });
@@ -126,9 +131,14 @@ export class Coordinator {
     return record;
   }
 
+  /** A hub project by name, created when absent (a changing step). */
+  private async project(hub:HubClient,name:string):Promise<HubProject>{
+    let p=this.hubProjects.get(name);if(!p){p=await hub.project(name);this.hubProjects.set(name,p);}return p;
+  }
   /** The project on the hub without creating it (read-only commands never create projects or start Ghidra Server). */
-  private async existingProject(hub:HubClient):Promise<HubProject|undefined>{
-    return this.hubProject??=(await hub.projects()).find(p=>p.name===this.o.project);
+  private async existingProject(hub:HubClient,name=this.o.project):Promise<HubProject|undefined>{
+    const cached=this.hubProjects.get(name);if(cached)return cached;
+    const p=(await hub.projects()).find(x=>x.name===name);if(p)this.hubProjects.set(name,p);return p;
   }
   /** This profile's hub project, or the one named (by name or id), when it exists. */
   private async namedProject(hub:HubClient,name?:string):Promise<HubProject|undefined>{
@@ -150,15 +160,16 @@ export class Coordinator {
    * Opens a file or a registered target in a session. A new file is uploaded once and registered by its sha256;
    * the first machine to find the program absent imports and publishes version 1. Others only check out.
    */
-  async open(input:{file?:string;target?:string;session:string|'new';analysis?:boolean;mode?:ToolMode;timeoutSeconds?:number;loader?:LoaderInputs}) {
+  async open(input:{file?:string;target?:string;session:string|'new';analysis?:boolean;mode?:ToolMode;timeoutSeconds?:number;loader?:LoaderInputs;project?:string}) {
     if(Boolean(input.file)===Boolean(input.target))failure('coordinator.invalid','Supply exactly one input file or --target.');
     try{
-      const {hub,native,project,ref}=await this.repository();
+      const projectName=input.project??this.o.project,{hub,native,project,ref}=await this.repository(projectName);
+      let alsoIn:string[]=[];
       let target:HubTarget,uploaded=false,registered=false,file=input.file;
       if(file){
         const sha256=await fileSha256(file);
         uploaded=await hub.putBlob(sha256,file);
-        const result=await hub.registerTarget(project.id,{sha256,name:basename(file)});target=result.target;registered=result.created;
+        const result=await hub.registerTarget(project.id,{sha256,name:basename(file)});target=result.target;registered=result.created;alsoIn=result.alsoIn??[];
       }else target=await hub.target(project.id,input.target!);
       const path=programPath(target.id);let published=false;
       // A given file is imported unless the program exists (importPublish answers 'exists'); a target by id is checked
@@ -174,9 +185,11 @@ export class Coordinator {
         if(current&&current.mode!==mode)await this.stopWorker(s);
         // A running worker holds the copy, which is checked out already: reopening only reads its status and keeps the worker.
         const reuse=this.running.has(key),status=reuse?await this.modified(s,await native.status(ref,this.copy(s))):await native.checkout(ref,this.copy(s));
-        await this.save({session,target:target.id,name:target.name,sha256:target.sha256,mode,openedAt:previous&&!previous.closedAt?previous.openedAt:new Date().toISOString()});
+        await this.save({session,target:target.id,name:target.name,sha256:target.sha256,mode,openedAt:previous&&!previous.closedAt?previous.openedAt:new Date().toISOString(),project:projectName});
         if(reuse)this.touch(s);else await this.startWorker(s,native,mode);
-        return {session,target:target.id,name:target.name,sha256:target.sha256,uploaded,registered,published,mode,...this.view(status)};
+        return {session,target:target.id,name:target.name,sha256:target.sha256,project:projectName,uploaded,registered,published,mode,...this.view(status),
+          // The same binary is registered in other projects too: its analysis there is separate (#191).
+          ...(alsoIn.length?{alsoIn,note:'This binary is also registered in '+alsoIn.join(', ')+'; Ghidra analysis is kept per project.'}:{})};
       });
       this.collectInBackground();
       return opened;
@@ -214,7 +227,9 @@ export class Coordinator {
    * Marks a use of an open context in its order, for a command that works on the copy outside a worker: a gc releasing
    * the copy finishes first (the command then finds no context), and after this use gc keeps the copy for a day.
    */
-  async use(s:Scope){await this.ordered(s,()=>this.context(s));}
+  async use(s:Scope){return this.ordered(s,()=>this.context(s));}
+  /** The hub project a context was opened in (undefined: the profile's). */
+  async contextProject(s:Scope){return (await this.record(s))?.project;}
   /** Root of a context's working copy (scripts and other context-local files). */
   copyRoot(s:Scope){return this.copy(s).root;}
   /** Mode of an open context. */
@@ -241,7 +256,7 @@ export class Coordinator {
   /** Writes the version the working copy is based on (or `version`) from the repository as a GZF at `output`. Needs the hub. */
   async exportBase(s:Scope,output:string,version?:number):Promise<{version:number;output:string}> {
     try{
-      await this.use(s);const {native,ref}=await this.repository();
+      const record=await this.use(s);const {native,ref}=await this.repository(record.project);
       if(!native.exportVersion)failure('coordinator.unsupported','This native layer cannot export repository versions.');
       const base=version??(await native.status(ref,this.copy(s))).version;
       if(!base)failure('coordinator.notFound','The working copy has no checkout to compare with.',{...s});
@@ -314,9 +329,9 @@ export class Coordinator {
   private native<T>(s:Scope,action:(native:NativeGhidra,ref:RepositoryRef,copy:WorkingCopy)=>Promise<T>,closedOk=false,
     inWorker?:(worker:NativeWorker,ref:RepositoryRef)=>Promise<T|undefined>):Promise<T> {
     return this.ordered(s,async()=>{
-      if(closedOk){if(!await this.record(s))failure('coordinator.notFound','No context for this session and target.',{...s});}
-      else await this.context(s);
-      const {native,ref}=await this.repository();
+      const record=closedOk?await this.record(s):await this.context(s);
+      if(!record)failure('coordinator.notFound','No context for this session and target.',{...s});
+      const {native,ref}=await this.repository(record.project);
       const current=this.running.get(this.key(s));
       if(inWorker&&current){
         await current.worker.save();
@@ -400,7 +415,7 @@ export class Coordinator {
       const base={...s,name:record.name,sha256:record.sha256,mode:record.mode,state:record.closedAt?'closed':'open',worker:this.running.has(this.key(s))?'running':'stopped'};
       // Read-only: the checkout is compared with a Ghidra Server that already runs; nothing is created or started.
       let server:{running:HubStatus['ghidra'];project?:HubProject|undefined};
-      try{server=await this.withHub(async(hub,fresh)=>({running:(fresh&&hub.connectedStatus?hub.connectedStatus:await hub.status()).ghidra,project:await this.existingProject(hub)}));}
+      try{server=await this.withHub(async(hub,fresh)=>({running:(fresh&&hub.connectedStatus?hub.connectedStatus:await hub.status()).ghidra,project:await this.existingProject(hub,record.project)}));}
       catch(error){if(isUnavailable(error))return {...base,hub:'unavailable'};throw error;}
       const {native,runtimeFingerprint}=await this.o.native(),{running,project}=server;
       if(!running.running||running.runtimeFingerprint!==runtimeFingerprint||!project)return {...base,hub:'available',server:'stopped'};
@@ -428,8 +443,8 @@ export class Coordinator {
     return result;
   }
   /** The original input of a target, downloaded from the hub into the installation cache. */
-  async targetFile(targetId:string):Promise<string> {
-    const {hub,target}=await this.withHub(async hub=>({hub,target:await hub.target((this.hubProject??=await hub.project(this.o.project)).id,targetId)}));
+  async targetFile(targetId:string,project?:string):Promise<string> {
+    const {hub,target}=await this.withHub(async hub=>({hub,target:await hub.target((await this.project(hub,project??this.o.project)).id,targetId)}));
     try{return await this.download(hub,target);}catch(error){throw this.surface(error);}
   }
   private async download(hub:HubClient,target:HubTarget):Promise<string> {
@@ -448,13 +463,14 @@ export class Coordinator {
    */
   async gc(options:{dryRun?:boolean;now?:number}={}) {
     const released:Scope[]=[],retained:(Scope&{reason:string})[]=[],removedBlobs:string[]=[],skippedBlobs:{sha256:string;reason:string}[]=[];
-    const now=options.now??Date.now();let server:Promise<{native:NativeGhidra;ref:RepositoryRef}>|undefined;
+    const now=options.now??Date.now(),servers=new Map<string,Promise<{native:NativeGhidra;ref:RepositoryRef}>>();
     for(const s of await this.scopes()){
       await this.ordered(s,async()=>{
         // Decided in the context's order: an open or a call queued before this step keeps the context.
         const record=await this.record(s);if(!record||this.running.has(this.key(s)))return;
         if(!record.closedAt&&now-(await stat(this.recordPath(s))).mtimeMs<CONTEXT_IDLE_MS)return;
-        const {native,ref}=await (server??=this.repository());
+        const name=record.project??this.o.project;if(!servers.has(name))servers.set(name,this.repository(name));
+        const {native,ref}=await servers.get(name)!;
         // A copy with unpublished changes, context scripts or other local project files is refused and kept; a preview
         // asks the same release without changing anything.
         try{await native.release(ref,this.copy(s),false,options.dryRun);}

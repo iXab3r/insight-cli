@@ -44,7 +44,6 @@ import {ActivityAudit} from './audit-commands.js';
 import {Coordinator,type ToolMode} from './core/coordinator.js';
 import {connectHub,hubCommands} from './hub/index.js';
 import {createNativeGhidra} from './native/index.js';
-import {OPERATION_MINUTES} from './native/host.js';
 import type {HubClient} from './hub/contract.js';
 import type {NativeGhidra} from './native/contract.js';
 import {Debugger,debuggerCommands} from './debugger.js';
@@ -135,7 +134,6 @@ const fields=[
   ['ghidraHome','--ghidra-home <path>','Ghidra 12.1.2 installation'],
   ['mcpJar','--mcp-jar <path>','Optional override of the packaged verified GhidraMCP runtime'],
   ['initialImportSeconds','--initial-import-seconds <seconds>','Initial import/analysis budget (default 3600, range 1–86400 seconds)'],
-  ['operationMinutes','--operation-minutes <minutes>','Time limit of one native Ghidra operation or helper (default 30, range 1–10080 minutes)'],
   ['nativeHosts','--native-hosts <count>','Native Ghidra host JVMs per profile; requests go to the least busy (default 2, range 1–64)'],
   ['workerHeap','--worker-heap <size>','Maximum heap of a context worker JVM (default 2g; e.g. 3072m or 8g)'],
   ['hostHeap','--host-heap <size>','Maximum heap of a native host JVM (default 4g)'],
@@ -144,11 +142,10 @@ const fields=[
   ['windbgDir','--windbg-dir <path>','Optional Windows debugger runtime directory'],
 ];
 /** Maximum of each numeric profile setting (minimum 1). */
-const numericFields:Record<string,number>={initialImportSeconds:86400,operationMinutes:10080,nativeHosts:64,contextIdleMinutes:1440};
+const numericFields:Record<string,number>={initialImportSeconds:86400,nativeHosts:64,contextIdleMinutes:1440};
 /** A JVM heap size as `-Xmx` takes it. */
 const heapSize=(value:unknown)=>{const size=text(value,16).toLowerCase();if(!/^\d+[mg]$/.test(size))fail('invalid','A heap size is a number with m or g, e.g. 4g.');return size;};
-const budgetsView=(profile:string,values:Record<string,unknown>)=>({profile,initialImportSeconds:ghidraBudget(values)/1000,
-  operationMinutes:values.operationMinutes===undefined?OPERATION_MINUTES:number(values.operationMinutes,10080,1)});
+const budgetsView=(profile:string,values:Record<string,unknown>)=>({profile,initialImportSeconds:ghidraBudget(values)/1000});
 const mode=(value:unknown):ToolMode|undefined=>{
   if(value===undefined)return;
   if(value!=='headless'&&value!=='gui')fail('invalid','Mode must be headless or gui.');return value;
@@ -206,8 +203,10 @@ function coreCommands(owner:Owner,options:Options):CommandDefinition[] {
       if(Boolean(args.input)===Boolean(o.target))fail('invalid','Supply exactly one input path or --target.');
       const session=text(o.session),loader=loaderInputs(o);
       return core(c).open({...(args.input?{file:resolve(c.cwd,text(args.input,4096))}:{target:id(o.target,'--target')}),session:session==='new'?session:id(session,'--session'),
-        analysis:o.analysis===true,...(mode(o.mode)?{mode:mode(o.mode)!}:{}),timeoutSeconds:ghidraBudget(c.profile.values)/1000,...(loader?{loader}:{})});
+        analysis:o.analysis===true,...(mode(o.mode)?{mode:mode(o.mode)!}:{}),timeoutSeconds:ghidraBudget(c.profile.values)/1000,...(loader?{loader}:{}),
+        ...(typeof o.project==='string'&&o.project?{project:o.project}:{})});
     },{permission:Permission.Update,options:[{flags:'--session <id>',description:'Use new for independent work, or an existing session',required:true},
+      {flags:'--project <name>',description:'Hub project (default: the profile hub project); later commands on this session and target use it'},
       {flags:'--target <id>',description:'Open a registered target instead of supplying a file'},
       {flags:'--mode <mode>',description:'headless (default) or gui'},
       {flags:'--analysis',description:'Run full automatic analysis when this machine imports the target first'},
@@ -244,15 +243,13 @@ function coreCommands(owner:Owner,options:Options):CommandDefinition[] {
     command('budgets','Inspect or configure native execution budgets',[
       command('show','Read effective per-request native budgets',(_invocation,c)=>budgetsView(c.profile.name,c.profile.values),{permission:Permission.ReadOnly}),
       command('set','Configure subsequent native requests',async({options:o},c)=>{
-        if(o.initialImportSeconds===undefined&&o.operationMinutes===undefined)fail('invalid','Supply at least one native budget.');
+        if(o.initialImportSeconds===undefined)fail('invalid','Supply --initial-import-seconds.');
         const store=options.runtime?.profileStore??new ProfileStore({applicationId:c.appArguments.AppName,appArguments:c.appArguments});
         const patch={
-          ...(o.initialImportSeconds===undefined?{}:{initialImportSeconds:number(o.initialImportSeconds,86400,1)}),
-          ...(o.operationMinutes===undefined?{}:{operationMinutes:number(o.operationMinutes,10080,1)})};
+          initialImportSeconds:number(o.initialImportSeconds,86400,1)};
         const {values}=await store.set(c.profile.name,patch);
         return {...budgetsView(c.profile.name,values),state:'configured',appliesTo:'subsequent-requests'};
-      },{permission:Permission.Update,options:[{flags:'--initial-import-seconds <seconds>',description:'Initial import/analysis: 1–86400 seconds'},
-        {flags:'--operation-minutes <minutes>',description:'One native operation or helper: 1–10080 minutes'}]})
+      },{permission:Permission.Update,options:[{flags:'--initial-import-seconds <seconds>',description:'Initial import/analysis: 1–86400 seconds'}]})
     ]),
   ];
 }

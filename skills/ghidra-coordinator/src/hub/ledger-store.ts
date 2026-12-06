@@ -281,12 +281,20 @@ export class LedgerStore {
    * Renames a plan or adds and removes its tags. A metadata edit: no revision or event, no effect on planning. Tags are
    * applied one by one inside the transaction, so edits of different tags by several agents all apply.
    */
-  setPlan(projectId:string,change:{name?:string;addTags?:string[];removeTags?:string[]}){
+  setPlan(projectId:string,change:{name?:string;addTags?:string[];removeTags?:string[];target?:string}){
     const project=this.project(projectId);
     if(change.name!==undefined)project.name=string(change.name);
+    // Rebinding (#191): another target of this hub project with the plan's binary, e.g. when the old registration is gone.
+    if(change.target!==undefined){
+      const target=this.db.prepare('SELECT id,sha256 FROM targets WHERE project_id=? AND id=?').get(this.scope,string(change.target,128));
+      if(!target)fail('notFound','Target '+change.target+' is not registered in this hub project; see hub targets list.');
+      if(String(target.sha256)!==project.binarySha256)
+        fail('conflict',`Target ${change.target} is binary ${String(target.sha256)}; plan ${project.id} is about ${project.binarySha256}. Create a new plan for another build.`);
+      project.target=String(target.id);
+    }
     const tags=new Set(project.tags??[]);for(const t of change.addTags??[])tags.add(t);for(const t of change.removeTags??[])tags.delete(t);
     project.tags=[...tags].sort();this.putProject(project);
-    return {plan:project.id,name:project.name,tags:project.tags};
+    return {plan:project.id,name:project.name,tags:project.tags,target:project.target};
   }
   importInventory(projectId:string,input:unknown,artifact:Attachment,epoch?:string) {
     const project=this.project(projectId),manifest=object(input);

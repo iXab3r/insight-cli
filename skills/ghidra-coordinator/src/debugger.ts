@@ -69,7 +69,7 @@ export class Debugger {
   /** Copies the target's original binary (hub blob cache, hash verified) into the working copy for one launch; earlier launches' copies are removed. */
   private async stage(s:Scope){
     await this.clearRuns(s);
-    const source=await this.core.targetFile(s.target),root=join(this.core.copyRoot(s),'debugger-run','r_'+randomBytes(6).toString('hex'));
+    const source=await this.core.targetFile(s.target,await this.core.contextProject(s)),root=join(this.core.copyRoot(s),'debugger-run','r_'+randomBytes(6).toString('hex'));
     await mkdir(root,{recursive:true});const executable=join(root,process.platform==='win32'?'image.exe':'image');
     await copyFile(source,executable);return {root,executable};
   }

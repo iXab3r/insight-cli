@@ -192,7 +192,10 @@ function projectCommands():CommandDefinition{
     },{permission:Permission.Update,options:[project,{flags:'--description <text>',description:'What the project researches (1-1000 characters)'},
       {flags:'--clear-description',description:'Remove the description'},
       {flags:'--add-tags <tags>',description:'Tags to add, comma separated (lower-cased; a-z 0-9 . _ - + :)'},
-      {flags:'--remove-tags <tags>',description:'Tags to remove, comma separated'}]})]);
+      {flags:'--remove-tags <tags>',description:'Tags to remove, comma separated'}]}),
+    command('remove','Delete a project: its Ghidra repository, targets, files and Work plans (refused while plans or checkouts remain, unless --force)',
+      async({options},c)=>(await adminHub(c)).admin('remove-project',{project:required(options,'project','--project'),force:options.force===true}),
+      {permission:Permission.Update,options:[{...project,description:'Hub project name or id'},{flags:'--force',description:'Also delete its Work plans and drop its Ghidra checkouts'}]})]);
 }
 
 /** Files of a folder, depth first, with their `/`-separated paths relative to it; links are not followed. */

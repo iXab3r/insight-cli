@@ -8,6 +8,7 @@ import {HttpHubClient,notReached,unreachableError} from '../hub/client.js';
 import {clientUserName} from '../core/layout.js';
 import type {HubClient,HubErrorCode,HubProject} from '../hub/contract.js';
 import {hubError} from '../hub/settings.js';
+import {send,type HttpReply} from '../http.js';
 import {type Attachment,fail} from './model.js';
 
 const hubCodes=['hub.unavailable','hub.incompatible','hub.not_found','hub.invalid','hub.runtime_mismatch','hub.runtime_missing','hub.moved'];
@@ -36,9 +37,9 @@ export class LedgerClient {
   async call<T=any>(operation:string,body:Record<string,unknown>={}):Promise<T>{
     const path=`/ledger/${encodeURIComponent(this.project.id)}/${operation}`;
     return this.reached(async()=>{
-      let response:Response;
-      try{response=await fetch(this.url+path,{method:'POST',headers:{'x-insight-client':this.client,'content-type':'application/json'},
-        body:JSON.stringify(body),signal:AbortSignal.timeout(300_000)});}
+      // No time limit (#191): a ledger operation over a large plan takes as long as it takes.
+      let response:HttpReply;
+      try{response=await send(this.url+path,{method:'POST',headers:{'x-insight-client':this.client,'content-type':'application/json'},body:JSON.stringify(body)});}
       catch(error){throw unreachableError(this.url,error);}
       let reply:{value?:T;failure?:{code:string;message:string;result?:unknown};error?:{code?:string;message?:string}}|undefined;
       try{reply=await response.json() as typeof reply;}catch{}
@@ -103,8 +104,8 @@ export class WorkHubs {
   }
   private cached(c:CommandContext,name=hubProjectName(c)){return this.ledgers.get(this.key(c)+'\0'+name);}
   /** The ledger of the profile hub project, creating the hub project when absent (that needs Ghidra Server). For changes only. */
-  async open(c:CommandContext):Promise<LedgerClient>{
-    return this.cached(c)??this.withHub(c,async hub=>this.ledger(c,hub,await hub.project(hubProjectName(c))));
+  async open(c:CommandContext,name=hubProjectName(c)):Promise<LedgerClient>{
+    return this.cached(c,name)??this.withHub(c,async hub=>this.ledger(c,hub,await hub.project(name)));
   }
   /**
    * The hub and, when the hub project exists, its ledger; `name` defaults to the profile hub project. Reads never create

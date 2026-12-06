@@ -29,7 +29,7 @@ async function fixture(t:{after:(f:()=>Promise<void>)=>void},idleMs=60_000){
   const dir=await mkdtemp(join(tmpdir(),'insight-host-')),script=join(dir,'stand-in.cjs');await writeFile(script,STAND_IN);
   const host=new NativeHost(runtime(join(dir,'temp')),idleMs,()=>({command:process.execPath,args:[script]}));
   t.after(async()=>{await host.close();await rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});});
-  const op=(request:Record<string,unknown>,timeoutMs=30_000)=>host.call({kind:'op',request},timeoutMs) as Promise<{echo:unknown;pid:number}>;
+  const op=(request:Record<string,unknown>)=>host.call({kind:'op',request}) as Promise<{echo:unknown;pid:number}>;
   return {host,op,dir};
 }
 
@@ -57,18 +57,6 @@ test('a host in doubt answers, then takes no new requests; the next one starts a
   assert.equal(doubt.echo,'conflict');
   const next=await op({value:'new'});assert.notEqual(next.pid,doubt.pid);
   assert.equal((await slow).echo,'still running','requests already running in the retired host finish');
-});
-
-test('a request over its time limit fails alone; its host finishes the others, takes no new ones and is then stopped',async t=>{
-  const {host,op}=await fixture(t);
-  const first=(await op({value:1})).pid;
-  const other=op({value:'other',delay:600});
-  await assert.rejects(op({mode:'hang'},200),(e:{code?:string})=>e.code==='native.timeout');
-  const next=await op({value:2});assert.notEqual(next.pid,first);
-  const finished=await other;assert.equal(finished.echo,'other');assert.equal(finished.pid,first);
-  await new Promise(r=>setTimeout(r,200));
-  assert.throws(()=>process.kill(first,0),'the host with the hung request is stopped once its other requests are done');
-  assert.equal(host.pid,next.pid);
 });
 
 test('the pool spreads requests over its hosts, least busy first',async t=>{

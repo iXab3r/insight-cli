@@ -246,8 +246,24 @@ project (default: the profile's), `--target` a target, `--plan` a plan.
 |---|---|---|---|
 | list | `hub projects list [--tags]` | `hub targets list [--project] [--tags] [--version-label]` | `work list [--project] [--target] [--tags]` |
 | show | `hub projects show [--project]` | (in the list) | `work show --plan` (with inventory sources) |
-| edit | `hub projects set` description, tags | `hub targets set` version label, tags | `work set --plan` name, tags |
-| create | first `ghidra open` | `ghidra open <file>` | `work create --plan --target --name [--tags]` |
+| edit | `hub projects set` description, tags | `hub targets set` version label, tags | `work set --plan` name, tags, `--target` |
+| create | first `ghidra open [--project]` | `ghidra open <file> [--project]` | `work create --plan --target --name [--tags]` |
+| remove | `hub projects remove --project [--force]` | `hub targets remove` | with its project |
+
+- `ghidra open --project P` opens in another hub project than the profile's; the context remembers it, so
+  `merge`, `refresh`, `status` and the rest on that session and target use it. Every `work` command takes
+  `--project` too (`work next --project ec2-native --plan poe2-packets`), so one profile serves every project.
+- Registering a binary answers with `alsoIn`: other projects that already hold the same sha256. Their
+  Ghidra analysis is separate; `ghidra open` shows them.
+- `work set --plan P --target T` rebinds a plan to another target of its hub project with the same
+  binary (sha256), e.g. when the plan's old registration is gone; another binary needs a new plan.
+- `hub projects remove` deletes the Ghidra repository, targets, `hub s3` files, Work plans and the
+  project; without `--force` it refuses while Work plans or Ghidra checkouts remain and names them.
+
+**No time limits** (#191). Hub, Work ledger and Ghidra worker requests have no time limit, and a
+native Ghidra operation runs until it ends: an operation over a large program takes as long as it
+takes. Only the hub status probe (does a hub answer) is bounded. A failure reports its whole cause
+chain, and the top stack frames when the innermost exception has no message.
 
 List rows are compact: projects carry state, description, tags and their numbers of targets and
 plans; plans carry their target's name and version label and an ISO `createdAt`. `work next`

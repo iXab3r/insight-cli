@@ -11,6 +11,7 @@ import {copyTree,exists,listFiles,repositoryDirectory,scanRepository} from './re
 import {installationHash} from '../runtime-identity.js';
 import type {Hub} from './server.js';
 import {hubError,invalid,remoteAddress} from './settings.js';
+import {send} from '../http.js';
 import type {ProjectState} from './store.js';
 
 /** A blob younger than this may belong to an upload whose target is not registered yet. */
@@ -134,7 +135,7 @@ export async function setState(hub:Hub,body:Record<string,unknown>){
 /** The hub at `to` must list the project id before the source names it as the new home. */
 async function verifyDestination(p:HubProject,to:string){
   let projects:unknown;
-  try{const response=await fetch('http://'+to+'/projects',{signal:AbortSignal.timeout(15_000)});if(!response.ok)throw new Error('HTTP '+response.status);projects=await response.json();}
+  try{const response=await send('http://'+to+'/projects',{method:'GET'});if(!response.ok)throw new Error('HTTP '+response.status);projects=await response.json();}
   catch(error){invalid(`The destination hub ${to} cannot be reached: ${(error as Error).message}`);}
   if(!Array.isArray(projects)||!projects.some(x=>(x as {id?:unknown})?.id===p.id))invalid(`The hub at ${to} has no project ${p.id}; import the bundle there first.`);
 }
@@ -149,6 +150,24 @@ export async function purgeProject(hub:Hub,body:Record<string,unknown>){
   // Extension data (ledger rows) goes too, so hub gc can remove the blobs only it referenced.
   for(const e of hub.extensions)if(e.purgeProject)await e.purgeProject(p.id);
   return {project:p.name,projectId:p.id,repositoryDeleted:present,targetsRemoved:targets,movedTo:p.movedTo};
+}
+
+/**
+ * Deletes a project from this hub (#191): its Ghidra repository, targets, S3 objects, extension data (Work plans) and
+ * the project itself; hub gc then removes the binaries nothing else refers to. Without force it refuses while the
+ * project has Work plans or Ghidra checkouts, and names them: their owners may still need them.
+ */
+export async function removeProject(hub:Hub,body:Record<string,unknown>){
+  const p=projectRef(hub,body.project),force=body.force===true,directory=repositoryOf(hub,p),present=await exists(directory);
+  const plans=hub.store.db.prepare('SELECT id FROM ledger_projects WHERE scope=? ORDER BY id').all(p.id).map(r=>String(r.id));
+  const checkouts=present?(await scanRepository(directory)).flatMap(item=>item.checkouts.map(c=>({path:item.path,checkout:c.id,user:c.user,host:c.host}))):[];
+  if(!force&&(plans.length||checkouts.length))
+    invalid(`Project ${p.name} still has ${plans.length} Work plan(s)${plans.length?' ('+plans.join(', ')+')':''} and ${checkouts.length} Ghidra checkout(s)`+
+      `${checkouts.length?' ('+checkouts.slice(0,20).map(c=>c.user+'@'+c.host+' '+c.path).join(', ')+(checkouts.length>20?', …':'')+')':''}; remove them first, or pass --force to delete everything.`);
+  if(present){await hub.ghidra.call('drop',{repository:p.repository,delete:true});await rm(directory,{recursive:true,force:true});}
+  for(const e of hub.extensions)if(e.purgeProject)await e.purgeProject(p.id);
+  const targets=hub.store.targets(p.id).length;hub.store.removeProject(p.id);
+  return {project:p.name,projectId:p.id,removed:true,repositoryDeleted:present,targetsRemoved:targets,plansRemoved:plans,checkoutsDropped:checkouts.length};
 }
 
 export async function removeTarget(hub:Hub,body:Record<string,unknown>){
@@ -231,6 +250,7 @@ export async function adminRoute(hub:Hub,operation:string,body:Record<string,unk
     case 'state':return setState(hub,body);
     case 'purge':return purgeProject(hub,body);
     case 'remove-target':return removeTarget(hub,body);
+    case 'remove-project':return removeProject(hub,body);
     case 'checkouts':return listCheckouts(hub,body);
     case 'projects':return listProjects(hub,body);
     case 'release':return releaseCheckout(hub,body);

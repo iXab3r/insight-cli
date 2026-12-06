@@ -68,7 +68,7 @@ test('hub HTTP API: status, projects, idempotent targets and blobs',async()=>{
       assert.equal(first.target.id,'t_'+sha(project.id+':'+hash).slice(0,32));
       assert.deepEqual({by:first.target.createdBy,size:first.target.size,name:first.target.name},{by:'tester.HOST',size:content.length,name:'a.exe'});
       const second=await h.client.registerTarget(project.id,{sha256:hash,name:'renamed.exe'});
-      assert.deepEqual(second,{target:first.target,created:false});
+      assert.deepEqual(second,{target:first.target,created:false,alsoIn:[]});
       assert.deepEqual(await h.client.targets(project.id),[first.target]);
       assert.deepEqual(await h.client.target(project.id,first.target.id),first.target);
       assert.equal(await code(h.client.target(project.id,'t_missing')),'hub.not_found');

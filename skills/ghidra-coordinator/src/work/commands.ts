@@ -162,31 +162,33 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
   // One hub client and ledger per installation, client user and hub project, kept across the commands of this owner.
   const hubs=new WorkHubs(connect);
   // Reads use an existing hub project only: creating one needs Ghidra Server, which a read must never require.
-  const call=<T=any>(c:CommandContext,operation:string,body:Record<string,unknown>)=>hubs.read(c).then(l=>l.call<T>(operation,body));
+  // Every work command takes --project (#191): the hub project of the plan, default the profile's, so one profile serves all.
+  const named=(o:Record<string,unknown>)=>typeof o.project==='string'&&o.project?o.project:undefined;
+  const call=<T=any>(c:CommandContext,operation:string,body:Record<string,unknown>,o:Record<string,unknown>={})=>hubs.read(c,named(o)).then(l=>l.call<T>(operation,body));
   const read=(name:string,description:string,options:OptionDefinition[],body:(o:Record<string,unknown>)=>Record<string,unknown>)=>
-    command(name,description,({options:o},c)=>call(c,name,body(o)),{permission:Permission.ReadOnly,options});
+    command(name,description,({options:o},c)=>call(c,name,body(o),o),{permission:Permission.ReadOnly,options:[...options,hubProject]});
   const changing=(name:string,description:string,options:OptionDefinition[],prepare:(l:LedgerClient,o:Record<string,unknown>,c:CommandContext)=>Promise<{project?:string;body:Record<string,unknown>}>,operation=name)=>
     command(name,description,async({options:o},c)=>{
-      const ledger=await hubs.open(c),prepared=await prepare(ledger,o,c),result=await ledger.call(operation,prepared.body);
+      const ledger=await hubs.open(c,named(o)),prepared=await prepare(ledger,o,c),result=await ledger.call(operation,prepared.body);
       const projectId=prepared.project??result?.task?.project??result?.project?.id;
       // Saved workflow state is authoritative even if the derived view cannot be refreshed.
       let dashboard:unknown={state:'deferred',project:projectId??null};
       if(o.refreshDashboard&&projectId)try{dashboard=await access(c,w=>saveDashboard(w,()=>ledger.call<Snapshot>('brief',{project:projectId,limit:200}),projectId));}
         catch(error){dashboard={state:'stale',message:error instanceof Error?error.message:'View unavailable; rerun work dashboard'};}
       return {result,dashboard};
-    },{permission:Permission.Update,options:[...options,{flags:'--refresh-dashboard',description:'Also regenerate the profile HTML view'}]});
+    },{permission:Permission.Update,options:[...options,hubProject,{flags:'--refresh-dashboard',description:'Also regenerate the profile HTML view'}]});
   const upload=(l:LedgerClient,c:CommandContext,path:unknown,max?:number)=>l.upload(resolve(c.cwd,string(path)),max);
   return [command('work','Shared strict-reconstruction ledger on the hub: fenced assignments, packages, review and read-only progress views',[
     command('timing','Measure reconstruction and independent review from recorded hub events',
-      ({options:o},c)=>call(c,'timing',{project:identifier(o.plan),tasks:o.tasks===undefined?undefined:String(o.tasks).split(',')}),
-      {permission:Permission.ReadOnly,options:[project,{flags:'--tasks <ids>',description:'Comma-separated reconstruction IDs; default latest ten'}]}),
+      ({options:o},c)=>call(c,'timing',{project:identifier(o.plan),tasks:o.tasks===undefined?undefined:String(o.tasks).split(',')},o),
+      {permission:Permission.ReadOnly,options:[project,hubProject,{flags:'--tasks <ids>',description:'Comma-separated reconstruction IDs; default latest ten'}]}),
     command('context','Identify the CLI, profile, hub project and selected plan',async({options:o},c)=>{
-      const {hub,ledger}=await hubs.find(c),selected=o.plan===undefined?undefined:identifier(o.plan);
+      const {hub,ledger}=await hubs.find(c,named(o)),selected=o.plan===undefined?undefined:identifier(o.plan);
       if(!ledger&&selected!==undefined)fail('notFound',`Hub project ${hubProjectName(c)} does not exist yet, so plan ${selected} does not either.`);
       // Before the first work create the hub project may not exist: hubProject.id is then null.
       return {cliVersion:packageVersion,profile:c.profile.name,hub:hub.url,client:hub.client,hubProject:{id:ledger?.project.id??null,name:ledger?.project.name??hubProjectName(c)},workSchema:3,
         project:ledger?await ledger.call('context',{project:selected}):null,registrationOrder:['import','plan','claim'],atomicAssignment:'next'};
-    },{permission:Permission.ReadOnly,options:[{...project,required:false}]}),
+    },{permission:Permission.ReadOnly,options:[{...project,required:false},hubProject]}),
     command('list','List the plans of a hub project with their target, version label and tags; --target and --tags select',async({options:o},c)=>{
       const {ledger}=await hubs.find(c,o.project===undefined?undefined:String(o.project));
       const tags=(tagList(o.tags)??[]).map(t=>t.toLowerCase()),rows=ledger?await ledger.call<{target:string;tags:string[]}[]>('list',{}):[];
@@ -195,10 +197,11 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
     command('show','One plan in full: target, version label, tags and the stored plan with its inventory sources',async({options:o},c)=>
       (await hubs.read(c,o.project===undefined?undefined:String(o.project))).call('show',{project:identifier(o.plan)}),
       {permission:Permission.ReadOnly,options:[project,hubProject]}),
-    command('set','Rename a plan or add and remove its tags (metadata only: no revision, no effect on planning)',async({options:o},c)=>
+    command('set','Rename a plan, rebind it to a target with the same binary, or add and remove its tags (no revision, no effect on planning)',async({options:o},c)=>
       (await hubs.read(c,o.project===undefined?undefined:String(o.project))).call('set',{project:identifier(o.plan),
-        ...(o.name===undefined?{}:{name:o.name}),...(o.addTags===undefined?{}:{addTags:tagList(o.addTags)}),...(o.removeTags===undefined?{}:{removeTags:tagList(o.removeTags)})}),
+        ...(o.name===undefined?{}:{name:o.name}),...(o.target===undefined?{}:{target:String(o.target)}),...(o.addTags===undefined?{}:{addTags:tagList(o.addTags)}),...(o.removeTags===undefined?{}:{removeTags:tagList(o.removeTags)})}),
       {permission:Permission.Update,options:[project,hubProject,{flags:'--name <name>',description:'New display name'},
+        {flags:'--target <id>',description:'Rebind to this target of the hub project; it must be the same binary (sha256)'},
         {flags:'--add-tags <tags>',description:'Tags to add, comma separated (lower-cased; a-z 0-9 . _ - + :)'},{flags:'--remove-tags <tags>',description:'Tags to remove, comma separated'}]}),
     changing('create','Create a plan over a hub target',[project,{flags:'--target <id>',required:true,description:'Hub target id (hub targets list)'},
       {flags:'--name <name>',required:true,description:'Display name'},{flags:'--tags <tags>',description:'Tags, comma separated'}],
@@ -220,12 +223,12 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
     read('events','Keyset page of project events',[project,pageLimit,{flags:'--after <seq>',description:'Exclusive project event sequence',defaultValue:0}],
       o=>({project:o.plan,after:o.after,limit:o.limit})),
     command('export','Write a consistent project checkpoint to a new JSONL file',async({options:o},c)=>{
-      const path=resolve(c.cwd,string(o.output)),exported=await call<{project:string;revision:number;records:unknown[]}>(c,'export',{project:identifier(o.plan)});
+      const path=resolve(c.cwd,string(o.output)),exported=await call<{project:string;revision:number;records:unknown[]}>(c,'export',{project:identifier(o.plan)},o);
       const text=exported.records.map(r=>JSON.stringify(r)+'\n').join('');
       await writeFile(path,text,{flag:'wx',mode:0o600});
       return {path,project:exported.project,revision:exported.revision,records:exported.records.length,sha256:createHash('sha256').update(text).digest('hex'),
         artifacts:'Attachments stay on the hub; work evidence downloads one.'};
-    },{permission:Permission.ReadOnly,options:[project,{flags:'--output <path>',description:'New JSONL checkpoint; attachment payloads stay on the hub',required:true}]}),
+    },{permission:Permission.ReadOnly,options:[project,hubProject,{flags:'--output <path>',description:'New JSONL checkpoint; attachment payloads stay on the hub',required:true}]}),
     read('functions','Keyset page of functions; retain revision when paging',[project,pageLimit,{flags:'--after-rva <hex>',description:'Exclusive RVA cursor, 0x-prefixed'}],
       o=>({project:o.plan,afterRva:o.afterRva===undefined?undefined:rva(o.afterRva),limit:o.limit})),
     read('graph','Keyset page of dependency nodes or edges',[project,pageLimit,{flags:'--kind <kind>',description:'nodes or edges',defaultValue:'edges'},{flags:'--after <id>',description:'Exclusive ID cursor'}],
@@ -252,10 +255,10 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
     changing('cancel','Cancel an outstanding task and fence it off before replanning',[task,revision,epoch,{flags:'--reason <text>',description:'Retained cancellation reason',required:true}],
       async(l,o)=>({body:{task:o.task,expectRevision:o.expectRevision,reason:o.reason,epoch:o.epoch}})),
     command('handoff','Exact assigned versions, evidence and lease for a subagent; --materialize writes files and a manifest skeleton',async({options:o},c)=>{
-      const ledger=await hubs.read(c),result=await ledger.call('handoff',{task:o.lease!==undefined?parseLease(o.lease).task:identifier(o.task)});
+      const ledger=await hubs.read(c,named(o)),result=await ledger.call('handoff',{task:o.lease!==undefined?parseLease(o.lease).task:identifier(o.task)});
       if(o.materialize===undefined)return result;
       return {...result,materialized:await materialize(ledger,result,resolve(c.cwd,string(o.materialize,4096)))};
-    },{permission:Permission.ReadOnly,options:[{...task,required:false},leaseOption,
+    },{permission:Permission.ReadOnly,options:[{...task,required:false},leaseOption,hubProject,
       {flags:'--materialize <dir>',description:'New directory: retained source/contract per function plus a ready submission or review manifest'}]}),
     changing('submit','Retain exact reconstruction source and passport for the whole leased slice, or the discovery report of a discover task',[...held,file],async(l,o,c)=>{
       const lease=leaseOf(o),path=resolve(c.cwd,string(o.file)),manifest=object(await readJson(path));
@@ -284,8 +287,8 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
     command('certify','Fail closed: no supported exhaustive/formal verifier is available',(_,c)=>call(c,'certify',{}),{permission:Permission.Update}),
     command('dashboard','Generate a consistent self-contained read-only HTML projection',({options:o},c)=>{
       const id=identifier(o.plan);
-      return access(c,w=>saveDashboard(w,()=>call<Snapshot>(c,'brief',{project:id,limit:200}),id,o.output===undefined?undefined:resolve(c.cwd,string(o.output))));
-    },{permission:Permission.ReadOnly,options:[project,{flags:'--output <path>',description:'Optional new snapshot HTML file; existing files are never overwritten'}]}),
+      return access(c,w=>saveDashboard(w,()=>call<Snapshot>(c,'brief',{project:id,limit:200},o),id,o.output===undefined?undefined:resolve(c.cwd,string(o.output))));
+    },{permission:Permission.ReadOnly,options:[project,hubProject,{flags:'--output <path>',description:'Optional new snapshot HTML file; existing files are never overwritten'}]}),
     command('evidence','Download and locate a retained content-addressed work attachment',async({options:o},c)=>{
       const digest=sha(o.sha256),size=integer(o.size,1,4*1024*1024*1024);
       const path=localPaths(analysisDirectory(c),cacheBase(c)).blobCache(digest);

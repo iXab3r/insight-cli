@@ -26,7 +26,7 @@ test('hub projects, hub targets and work plans: list, show, set and tags through
   assert.match(listed.items[0].createdAt,/^\d{4}-\d\d-\d\dT/);
   assert.equal((await f.json(app,['work','list','--tags','poe2,pilot','--project','default']) as any).items.length,1);
   assert.deepEqual((await f.json(app,['work','list','--target','t_other']) as any).items,[]);
-  assert.deepEqual(await f.json(app,['work','set','--plan','demo','--name','Pilot plan','--add-tags','wave1','--remove-tags','pilot']),{plan:'demo',name:'Pilot plan',tags:['poe2','wave1']});
+  assert.deepEqual(await f.json(app,['work','set','--plan','demo','--name','Pilot plan','--add-tags','wave1','--remove-tags','pilot']),{plan:'demo',name:'Pilot plan',tags:['poe2','wave1'],target:target.target});
   const shown=await f.json(app,['work','show','--plan','demo']) as any;
   assert.deepEqual([shown.plan,shown.name,shown.tags,shown.stored.inventory.sources],['demo','Pilot plan',['poe2','wave1'],[]]);
   assert.equal(shown.stored.revision,1,'a metadata edit is no planning change');

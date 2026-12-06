@@ -31,7 +31,7 @@ export class JvmNativeGhidra implements NativeGhidra {
   get ghidraHome(){return this.runtime.ghidraHome;}
   get java(){return this.runtime.java;}
   get extensionRoots(){return this.runtime.extensionRoots??[];}
-  helper(main:string,request:Record<string,unknown>,timeoutMs?:number){return runHelper(this.host,main,request,timeoutMs);}
+  helper(main:string,request:Record<string,unknown>){return runHelper(this.host,main,request);}
   async exportVersion(repository:RepositoryRef,programPath:string,version:number,output:string){
     const result=await runOperation(this.host,this.runtime,{operation:'export',...repositoryRequest(repository),programPath,version,output:resolve(output)});
     return {version:result.version as number};
@@ -55,7 +55,7 @@ export class JvmNativeGhidra implements NativeGhidra {
   private async importOnce(input:{repository:RepositoryRef;file:string;programPath:string;name:string;analysis:boolean;timeoutSeconds?:number;loader?:LoaderInputs}){
     const timeout=input.timeoutSeconds===undefined?undefined:Math.max(1,Math.floor(input.timeoutSeconds));
     const result=await runOperation(this.host,this.runtime,{operation:'import',...repositoryRequest(input.repository),file:resolve(input.file),programPath:input.programPath,
-      name:input.name,analysis:input.analysis,...(timeout===undefined?{}:{timeoutSeconds:timeout}),...loaderRequest(input.loader)},timeout===undefined?6*3_600_000:timeout*1000+this.host.operationMs);
+      name:input.name,analysis:input.analysis,...(timeout===undefined?{}:{timeoutSeconds:timeout}),...loaderRequest(input.loader)});
     return {state:result.state,version:result.version} as {state:'published'|'exists';version:number};
   }
   async checkout(repository:RepositoryRef,copy:WorkingCopy){return checkoutStatus(await this.copy('checkout',repository,copy));}

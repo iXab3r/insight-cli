@@ -13,8 +13,8 @@ export interface NativeRuntime {
   temp:string;
   /** Maximum heap of a worker JVM (`-Xmx`, default 2g) and of a native host (default 4g). */
   heap?:string;hostHeap?:string;
-  /** Native hosts of the layer (default NATIVE_HOSTS) and the time limit of one operation (default OPERATION_MINUTES). */
-  hosts?:number;operationMinutes?:number;
+  /** Native hosts of the layer (default NATIVE_HOSTS). */
+  hosts?:number;
   /** Managed extension module roots (script inventory). */
   extensionRoots?:string[];
   /** Pure Python wheels of Ghidra's trace RMI agents, extracted for GUI workers (debugger). */
