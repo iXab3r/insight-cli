@@ -7,8 +7,9 @@ import {dirname,join} from 'node:path';
 import type {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 import {hubPaths} from '../core/layout.js';
-import type {HubProject,HubTarget} from './contract.js';
-import {hubError,invalid} from './settings.js';
+import type {HubObject,HubProject,HubTarget} from './contract.js';
+import {hubError,invalid,objectKey} from './settings.js';
+export {objectKey};
 
 export const isSha256=(value:unknown):value is string=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 export const targetId=(projectId:string,sha256:string)=>'t_'+createHash('sha256').update(projectId+':'+sha256).digest('hex').slice(0,32);
@@ -51,6 +52,7 @@ export function targetTag(value:unknown):string{
 export interface TargetChange {versionLabel?:string|null;addTags?:string[];removeTags?:string[]}
 
 export interface ProjectState {state:'active'|'frozen'|'moved';movedTo:string|null}
+const hubObject=(r:Record<string,unknown>):HubObject=>({key:String(r.key),sha256:String(r.sha256),size:Number(r.size),lastModified:String(r.modified_at),modifiedBy:String(r.modified_by)});
 
 export class HubStore {
   readonly db:DatabaseSync;
@@ -64,7 +66,9 @@ export class HubStore {
         size INTEGER NOT NULL,created_at TEXT NOT NULL,created_by TEXT NOT NULL,UNIQUE(project_id,sha256));
       CREATE TABLE IF NOT EXISTS target_tags(target_id TEXT NOT NULL REFERENCES targets(id) ON DELETE CASCADE,tag TEXT NOT NULL,PRIMARY KEY(target_id,tag));
       CREATE TABLE IF NOT EXISTS project_tags(project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,tag TEXT NOT NULL,PRIMARY KEY(project_id,tag));
-      PRAGMA user_version=4;`);
+      CREATE TABLE IF NOT EXISTS s3_objects(project_id TEXT NOT NULL REFERENCES projects(id),key TEXT NOT NULL,sha256 TEXT NOT NULL,size INTEGER NOT NULL,
+        modified_at TEXT NOT NULL,modified_by TEXT NOT NULL,PRIMARY KEY(project_id,key));
+      PRAGMA user_version=5;`);
     // Version 2: a project is active, frozen by an export, or moved to another hub (tombstone).
     if(!this.db.prepare('SELECT name FROM pragma_table_info(?) WHERE name=?').get('projects','state'))
       this.db.exec("ALTER TABLE projects ADD COLUMN state TEXT NOT NULL DEFAULT 'active';ALTER TABLE projects ADD COLUMN moved_to TEXT;");
@@ -146,7 +150,7 @@ export class HubStore {
     if(!state)throw hubError('hub.not_found','Project '+id+' does not exist on this hub.');return state;}
   setProjectState(id:string,state:ProjectState['state'],movedTo:string|null=null){this.db.prepare('UPDATE projects SET state=?,moved_to=? WHERE id=?').run(state,movedTo,id);}
   /** Activates an imported project with its target ids in one transaction. */
-  importProject(p:HubProject,targets:HubTarget[]){
+  importProject(p:HubProject,targets:HubTarget[],objects:HubObject[]=[]){
     this.transaction(()=>{
       this.db.prepare('INSERT INTO projects(id,name,repository,created_at,description) VALUES(?,?,?,?,?)').run(p.id,p.name,p.repository,p.createdAt,p.description??null);
       for(const g of p.tags??[])this.db.prepare('INSERT INTO project_tags(project_id,tag) VALUES(?,?)').run(p.id,g);
@@ -154,11 +158,35 @@ export class HubStore {
       const tag=this.db.prepare('INSERT INTO target_tags(target_id,tag) VALUES(?,?)');
       // A bundle of an older hub has neither field.
       for(const t of targets){insert.run(t.id,p.id,t.sha256,t.name,t.size,t.createdAt,t.createdBy,t.versionLabel??null);for(const g of t.tags??[])tag.run(t.id,g);}
+      this.importObjects(p.id,objects);
     });
   }
   removeTarget(projectId:string,id:string){return Number(this.db.prepare('DELETE FROM targets WHERE project_id=? AND id=?').run(projectId,id).changes)===1;}
   removeTargets(projectId:string){this.db.prepare('DELETE FROM targets WHERE project_id=?').run(projectId);}
-  referencedBlobs(){return new Set(this.db.prepare('SELECT DISTINCT sha256 FROM targets').all().map(r=>String(r.sha256)));}
+  /** Content referenced by targets and by S3 objects; hub gc keeps it. */
+  referencedBlobs(){return new Set(this.db.prepare('SELECT sha256 FROM targets UNION SELECT sha256 FROM s3_objects').all().map(r=>String(r.sha256)));}
+  /** Puts an S3 object (#189): the key names content already in the blob store; a put replaces the key. */
+  putObject(projectId:string,o:{key:string;sha256:string;size:number;modifiedBy:string}):HubObject{
+    const modifiedAt=new Date().toISOString();
+    this.db.prepare('INSERT INTO s3_objects(project_id,key,sha256,size,modified_at,modified_by) VALUES(?,?,?,?,?,?) ON CONFLICT(project_id,key) DO UPDATE SET sha256=excluded.sha256,size=excluded.size,modified_at=excluded.modified_at,modified_by=excluded.modified_by')
+      .run(projectId,o.key,o.sha256,o.size,modifiedAt,o.modifiedBy);
+    return {key:o.key,sha256:o.sha256,size:o.size,lastModified:modifiedAt,modifiedBy:o.modifiedBy};
+  }
+  object(projectId:string,key:string):HubObject|undefined{
+    const r=this.db.prepare('SELECT * FROM s3_objects WHERE project_id=? AND key=?').get(projectId,key);return r?hubObject(r):undefined;
+  }
+  deleteObject(projectId:string,key:string){return Number(this.db.prepare('DELETE FROM s3_objects WHERE project_id=? AND key=?').run(projectId,key).changes)===1;}
+  /** Keys after `after` that start with `prefix`, in key order; one more than `limit` tells there are more. */
+  listObjects(projectId:string,prefix:string,after:string,limit:number):HubObject[]{
+    return this.db.prepare('SELECT * FROM s3_objects WHERE project_id=? AND key>? AND substr(key,1,?)=? ORDER BY key LIMIT ?')
+      .all(projectId,after,prefix.length,prefix,limit+1).map(hubObject);
+  }
+  objects(projectId:string){return this.db.prepare('SELECT * FROM s3_objects WHERE project_id=? ORDER BY key').all(projectId).map(hubObject);}
+  removeObjects(projectId:string){this.db.prepare('DELETE FROM s3_objects WHERE project_id=?').run(projectId);}
+  importObjects(projectId:string,objects:HubObject[]){
+    const insert=this.db.prepare('INSERT INTO s3_objects(project_id,key,sha256,size,modified_at,modified_by) VALUES(?,?,?,?,?,?)');
+    for(const o of objects)insert.run(projectId,o.key,o.sha256,o.size,o.lastModified,o.modifiedBy);
+  }
   transaction<T>(action:()=>T):T{
     this.db.exec('BEGIN IMMEDIATE');
     try{const result=action();this.db.exec('COMMIT');return result;}catch(error){this.db.exec('ROLLBACK');throw error;}
@@ -192,6 +220,22 @@ export class BlobStore {
       await pipeline(body,createWriteStream(temporary,{flags:'wx'}));
       await mkdir(dirname(this.path(sha256)),{recursive:true});
       try{await rename(temporary,this.path(sha256));}catch(error){if(await this.size(sha256)===undefined)throw error;}
+      return {sha256,size};
+    }finally{await rm(temporary,{force:true});}
+  }
+  /** Streams a body of unknown content into the store, naming it by the sha256 of what arrived. */
+  async putStream(body:Readable):Promise<{sha256:string;size:number}>{
+    const temporary=join(hubPaths(this.dataRoot).blobs,'.incoming',randomUUID());
+    await mkdir(dirname(temporary),{recursive:true});
+    const hash=createHash('sha256');let size=0;
+    try{
+      body.on('data',(chunk:Buffer)=>{size+=chunk.length;hash.update(chunk);});
+      await pipeline(body,createWriteStream(temporary,{flags:'wx'}));
+      const sha256=hash.digest('hex');
+      if(await this.size(sha256)===undefined){
+        await mkdir(dirname(this.path(sha256)),{recursive:true});
+        try{await rename(temporary,this.path(sha256));}catch(error){if(await this.size(sha256)===undefined)throw error;}
+      }
       return {sha256,size};
     }finally{await rm(temporary,{force:true});}
   }

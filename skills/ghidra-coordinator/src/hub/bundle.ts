@@ -6,7 +6,7 @@
 // Programs list version numbers and checkout ids as Ghidra holds them.
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import type {HubProject,HubTarget} from './contract.js';
+import type {HubObject,HubProject,HubTarget} from './contract.js';
 import type {GhidraItem} from './ghidra.js';
 import type {DiskItem} from './repository.js';
 import {invalid} from './settings.js';
@@ -20,6 +20,8 @@ export interface Bundle {
   /** Ghidra runtime of the source hub; import requires the same one. Null for a legacy profile. */
   runtimeFingerprint:string|null;
   project:HubProject;targets:HubTarget[];programs:BundleProgram[];
+  /** S3 objects of the project (#189); absent in bundles of older hubs. */
+  objects?:HubObject[];
   blobs:{sha256:string}[];extensions:string[];
 }
 

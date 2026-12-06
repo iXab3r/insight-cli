@@ -8,7 +8,7 @@ import {GHIDRA_IDLE_STOP_MS,HUB_API_VERSION,HUB_IDLE_EXIT_MS,ghidraBasePort,hubP
 import {packageVersion} from '../package-version.js';
 import type {GhidraEndpoint,HubErrorCode,HubProject,HubStatus} from './contract.js';
 import {acquireHubLock,type HubLock} from './lock.js';
-import {BlobStore,HubStore,isSha256,projectDescription,projectName,targetTag,versionLabel,type ProjectChange,type ProjectState,type TargetChange} from './store.js';
+import {BlobStore,HubStore,isSha256,objectKey,projectDescription,projectName,targetTag,versionLabel,type ProjectChange,type ProjectState,type TargetChange} from './store.js';
 import {GhidraChild,type GhidraChildOptions,type HubRuntime} from './ghidra.js';
 import {hubError,invalid,listenAddress,localDialHost} from './settings.js';
 import {hubExtensionFactories,type HubExtension} from './extensions.js';
@@ -246,6 +246,39 @@ export class Hub {
     this.adminQueue=task.catch(()=>{});return task;
   }
 
+  /**
+   * S3 subset (#189): bucket = project id, key = the remaining path. Objects of a frozen project are read-only, of a
+   * moved one gone (gate). A put streams the body into the content store first; only recording the key takes the
+   * blob lock, so a slow upload does not hold hub gc, and new content is younger than gc's grace period.
+   */
+  private async s3(q:IncomingMessage,s:ServerResponse,method:string,parts:string[],params:URLSearchParams,send:(status:number,value:unknown)=>void){
+    const bucket=parts[0]??'';
+    if(!projectIdPattern.test(bucket)||!this.store.findProjectState(bucket))throw hubError('hub.not_found','NoSuchBucket: project '+bucket+' does not exist on this hub.');
+    if(parts.length===1){
+      if(method!=='GET'||params.get('list-type')!=='2')throw hubError('hub.not_found',`No route ${method} /s3/${bucket}.`);
+      gate(this,bucket,false);
+      const prefix=params.get('prefix')??'',limit=Math.min(Math.max(Number(params.get('max-keys')??1000)||1000,1),1000);
+      const token=params.get('continuation-token'),rows=this.store.listObjects(bucket,prefix,token?Buffer.from(token,'base64url').toString('utf8'):'',limit);
+      const contents=rows.slice(0,limit),truncated=rows.length>limit;
+      return send(200,{Name:bucket,Prefix:prefix,KeyCount:contents.length,MaxKeys:limit,IsTruncated:truncated,Contents:contents,
+        ...(truncated?{NextContinuationToken:Buffer.from(contents.at(-1)!.key,'utf8').toString('base64url')}:{})});
+    }
+    const key=objectKey(parts.slice(1).join('/'));
+    if(method==='PUT'){
+      gate(this,bucket,true);
+      const stored=await this.blobs.putStream(q);
+      return send(200,await this.blobReferences(async()=>this.store.putObject(bucket,{key,...stored,modifiedBy:String(q.headers['x-insight-client']??'unknown-client')})));
+    }
+    if(method==='DELETE'){gate(this,bucket,true);this.store.deleteObject(bucket,key);s.writeHead(204);return s.end();}
+    if(method!=='GET'&&method!=='HEAD')throw hubError('hub.not_found',`No route ${method} /s3/${bucket}/${key}.`);
+    gate(this,bucket,false);
+    const o=this.store.object(bucket,key);
+    if(!o){if(method==='HEAD'){s.writeHead(404);return s.end();}throw hubError('hub.not_found','NoSuchKey: '+key+' is not in project '+bucket+'.');}
+    s.writeHead(200,{'content-type':'application/octet-stream','content-length':o.size,etag:'"'+o.sha256+'"','last-modified':new Date(o.lastModified).toUTCString(),'x-amz-meta-modified-by':o.modifiedBy});
+    if(method==='HEAD')return s.end();
+    this.blobs.read(o.sha256).on('error',()=>s.destroy()).pipe(s);
+  }
+
   private async handle(q:IncomingMessage,s:ServerResponse){
     this.lastRequest=Date.now();this.active++;
     s.once('close',()=>{this.active--;this.lastRequest=Date.now();});
@@ -271,6 +304,7 @@ export class Hub {
         // A write may reference blobs, so it does not interleave with the blob removal of hub gc.
         return send(200,await (write?this.blobReferences(handle):handle()));
       }
+      if(parts[0]==='s3')return await this.s3(q,s,method,parts.slice(1),url.searchParams,send);
       switch(route){
         case 'GET /status':return send(200,this.status());
         case 'POST /shutdown':send(200,{stopping:true});setImmediate(()=>void this.shutdown());return;

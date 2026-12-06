@@ -89,3 +89,13 @@ export const localHubUrl=(s:Pick<HubSettings,'listen'|'port'>)=>`http://${urlHos
 export const hubUrl=(s:HubSettings)=>s.hub==='remote'?'http://'+s.remote:localHubUrl(s);
 /** Fields whose change needs a restart of a running hub. */
 export const restartFields=['hub','listen','port','dataRoot','ghidraIdleMinutes'] as const;
+/**
+ * An S3 object key (#189): 1-1024 characters without control characters or backslashes, `/`-separated segments that are
+ * neither empty nor `.` or `..`, so a key is also a relative path when a prefix is downloaded as a folder.
+ */
+export function objectKey(value:unknown):string{
+  const key=typeof value==='string'?value:'';
+  if(!key||key.length>1024||/[\0-\x1f\x7f\\]/.test(key)||key.split('/').some(s=>!s||s==='.'||s==='..'))
+    invalid('Object key must be 1-1024 characters of non-empty /-separated segments, without control characters, backslashes, . or ..');
+  return key;
+}

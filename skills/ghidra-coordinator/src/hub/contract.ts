@@ -21,6 +21,10 @@ export interface HubProject {
   /** Shared tags, lower-case and sorted (target tag rules). */
   tags:string[];
 }
+/** An S3 object of a project (#189): bucket = project, key = `/`-separated name; content lives in the hub's content store. */
+export interface HubObject {key:string;sha256:string;size:number;lastModified:string;modifiedBy:string}
+/** A ListObjectsV2 page (S3 field names, JSON body). */
+export interface HubObjectPage {Name:string;Prefix:string;KeyCount:number;MaxKeys:number;IsTruncated:boolean;Contents:HubObject[];NextContinuationToken?:string}
 /** A metadata edit of a project: description set or cleared (empty or null), tags added or removed one by one. */
 export interface HubProjectChange {description?:string|null;addTags?:string[];removeTags?:string[]}
 
@@ -61,6 +65,12 @@ export interface GhidraEndpoint {host:string;port:number;runtimeFingerprint:stri
  *                                                  (idempotent by sha256 within the project; the size is the stored binary's,
  *                                                   a `size` field is accepted and ignored; 409 if the blob is absent)
  *   PATCH  /projects/:id/targets/:target HubTargetChange -> HubTarget   (metadata only; id, binary and history unchanged)
+ *   S3 subset (#189), bucket = project id, key with `/`; S3 error codes NoSuchBucket / NoSuchKey; bodies JSON:
+ *   PUT    /s3/:project/:key (octet-stream)      -> HubObject                  (PutObject; streamed; replaces the key; ETag = sha256)
+ *   GET    /s3/:project/:key                     -> octet-stream               (GetObject; ETag, Content-Length, Last-Modified)
+ *   HEAD   /s3/:project/:key                     -> 200 | 404                  (HeadObject)
+ *   DELETE /s3/:project/:key                     -> 204                        (DeleteObject; a missing key is no error, as in S3)
+ *   GET    /s3/:project?list-type=2&prefix=&continuation-token=&max-keys= -> HubObjectPage (ListObjectsV2)
  *   HEAD   /blobs/:sha256                        -> 200 | 404
  *   PUT    /blobs/:sha256   (octet-stream body)  -> {sha256,size}               (present blob = no-op)
  *   GET    /blobs/:sha256                        -> octet-stream

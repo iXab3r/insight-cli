@@ -1,8 +1,8 @@
 // `insight-cli hub ...` commands (docs/HUB.md, Lifecycle, Autostart, Configuration).
 import {AppArguments,Permission,command,localCommand,type CommandContext,type CommandDefinition} from '@eyeauras/cli-factory';
 import {appendFileSync,existsSync,renameSync,statSync} from 'node:fs';
-import {mkdir,rm} from 'node:fs/promises';
-import {isAbsolute,resolve} from 'node:path';
+import {mkdir,readdir,rm,stat} from 'node:fs/promises';
+import {basename,isAbsolute,join,relative,resolve,sep} from 'node:path';
 import {hubPaths,hubSettingsPath,type HubSettings} from '../core/layout.js';
 import {analysisDirectory} from '../analysis-storage.js';
 import {importLegacyProfile} from '../core/legacy-import.js';
@@ -14,7 +14,7 @@ import {HttpHubClient,compareVersions,connect,hubDataRoot,hubLogPath,profileRunt
 import type {HubRuntime} from './ghidra.js';
 import {acquireHubLock,lockPid} from './lock.js';
 import {Hub} from './server.js';
-import {hubProjectName} from '../work/client.js';
+import {fileSha256,hubProjectName} from '../work/client.js';
 import {hubUrl,invalid,listenAddress,localHubUrl,minutes,port,readHubSettings,remoteAddress,restartFields,writeHubSettings} from './settings.js';
 
 const delay=(ms:number)=>new Promise(r=>setTimeout(r,ms));
@@ -195,6 +195,63 @@ function projectCommands():CommandDefinition{
       {flags:'--remove-tags <tags>',description:'Tags to remove, comma separated'}]})]);
 }
 
+/** Files of a folder, depth first, with their `/`-separated paths relative to it; links are not followed. */
+async function folderFiles(root:string):Promise<{file:string;path:string}[]>{
+  const found:{file:string;path:string}[]=[];
+  for(const entry of await readdir(root,{recursive:true,withFileTypes:true}))
+    if(entry.isFile()){const file=join(entry.parentPath,entry.name);found.push({file,path:relative(root,file).split(sep).join('/')});}
+  return found.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
+}
+/**
+ * Files of a hub project (#189) over the hub's S3 subset: bucket = hub project, key = a `/`-separated path. Objects live
+ * as long as their project; hub gc removes content only when nothing references it.
+ */
+function s3Commands():CommandDefinition{
+  const project={flags:'--project <name>',description:'Hub project name or id (default: the profile hub project)'};
+  const bucket=async(c:CommandContext,o:Record<string,unknown>)=>{
+    const hub=await adminHub(c),name=typeof o.project==='string'&&o.project?o.project:hubProjectName(c),found=(await hub.projects()).find(p=>p.name===name||p.id===name);
+    if(!found)invalid('Project '+name+' does not exist on this hub.');
+    return {hub,id:found!.id,project:found!.name};
+  };
+  const oneOf=(o:Record<string,unknown>)=>{if((o.key===undefined)===(o.prefix===undefined))invalid('Pass exactly one of --key and --prefix.');};
+  return command('s3','Files of a hub project, S3-style: bucket = project, key = path; kept as long as the project',[
+    command('put <path>','Upload a file, or a folder with everything in it (key = prefix + relative path); unchanged files are not sent again',async({args,options},c)=>{
+      const {hub,id,project}=await bucket(c,options),source=resolve(c.cwd,String(args.path)),info=await stat(source);
+      const key=options.key===undefined?undefined:String(options.key);
+      const files=info.isDirectory()
+        ?(await folderFiles(source)).map(f=>({file:f.file,key:(key===undefined?basename(source)+'/':key.endsWith('/')?key:key+'/')+f.path}))
+        :[{file:source,key:key===undefined?basename(source):key.endsWith('/')?key+basename(source):key}];
+      const items=[];
+      for(const f of files){const o=await hub.putObject(id,f.key,f.file,await fileSha256(f.file));items.push({key:o.key,size:o.size,sha256:o.sha256,state:o.state});}
+      return {project,items,uploaded:items.filter(i=>i.state==='uploaded').length,unchanged:items.filter(i=>i.state==='unchanged').length};
+    },{permission:Permission.Update,options:[project,{flags:'--key <key>',description:'Key of a file, or a prefix ending with / (default: the file or folder name)'}]}),
+    command('list','List objects, all or under a prefix',async({options},c)=>{
+      const {hub,id,project}=await bucket(c,options);
+      return {project,items:await hub.allObjects(id,options.prefix===undefined?'':String(options.prefix))};
+    },{permission:Permission.ReadOnly,options:[project,{flags:'--prefix <prefix>',description:'Only keys starting with this, e.g. dumps/'}]}),
+    command('get','Download one object, or every object under a prefix into a folder (paths after the prefix)',async({options},c)=>{
+      oneOf(options);const {hub,id,project}=await bucket(c,options),output=options.output===undefined?undefined:resolve(c.cwd,String(options.output));
+      if(options.key!==undefined){
+        const key=String(options.key),target=output??resolve(c.cwd,key.split('/').at(-1)!);
+        const into=await stat(target).then(st=>st.isDirectory(),()=>false)?join(target,key.split('/').at(-1)!):target;
+        await hub.getObject(id,key,into);return {project,items:[{key,path:into}]};
+      }
+      const prefix=String(options.prefix),folder=output??c.cwd,items=[];
+      for(const o of await hub.allObjects(id,prefix)){
+        const path=join(folder,...(o.key.slice(prefix.length).replace(/^\/+/,'')||o.key.split('/').at(-1)!).split('/'));
+        await hub.getObject(id,o.key,path);items.push({key:o.key,path});
+      }
+      return {project,items};
+    },{permission:Permission.Update,options:[project,{flags:'--key <key>',description:'One object'},{flags:'--prefix <prefix>',description:'Every object under this prefix'},
+      {flags:'--output <path>',description:'File or folder for one object; folder for a prefix (default: the current folder)'}]}),
+    command('remove','Delete one object, or every object under a prefix',async({options},c)=>{
+      oneOf(options);const {hub,id,project}=await bucket(c,options);
+      const keys=options.key!==undefined?[String(options.key)]:(await hub.allObjects(id,String(options.prefix))).map(o=>o.key);
+      for(const key of keys)await hub.deleteObject(id,key);
+      return {project,removed:keys};
+    },{permission:Permission.Update,options:[project,{flags:'--key <key>',description:'One object'},{flags:'--prefix <prefix>',description:'Every object under this prefix'}]})]);
+}
+
 /** Commands of moving projects, legacy import, storage, GC and checkouts. */
 function transferCommands(targetCommands:CommandDefinition[]):CommandDefinition[]{
   const project={flags:'--project <name>',description:'Project name (or id) on the hub'};
@@ -267,5 +324,6 @@ export function hubCommands(targetCommands:CommandDefinition[]=[]):CommandDefini
       command('uninstall','Remove the OS registration',(_i,c)=>service(c,'uninstall'),{permission:Permission.Update}),
       command('status','Read the registration from the OS',(_i,c)=>service(c,'status'),{permission:Permission.ReadOnly})]),
     projectCommands(),
+    s3Commands(),
     ...transferCommands(targetCommands)]);
 }
