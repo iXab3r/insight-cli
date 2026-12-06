@@ -5,7 +5,7 @@ import {createReadStream} from 'node:fs';
 import {copyFile,mkdir,mkdtemp,readdir,readFile,rename,rm,stat,utimes,writeFile} from 'node:fs/promises';
 import {basename,dirname,join} from 'node:path';
 import {CliError} from '@eyeauras/cli-factory';
-import type {HubClient,HubProject,HubStatus,HubTarget} from '../hub/contract.js';
+import type {HubClient,HubProject,HubStatus,HubTarget,HubTargetChange} from '../hub/contract.js';
 import type {CheckoutStatus,LoaderInputs,NativeConflict,NativeGhidra,NativeWorker,RepositoryRef,WorkingCopy} from '../native/contract.js';
 import {localPaths,programPath} from './layout.js';
 
@@ -132,6 +132,13 @@ export class Coordinator {
   }
   async targets():Promise<HubTarget[]>{
     return this.withHub(async hub=>{const project=await this.existingProject(hub);return project?await hub.targets(project.id):[];});
+  }
+  /** Sets or clears a target's version label and adds or removes its tags on the hub (#182). */
+  async updateTarget(targetId:string,change:HubTargetChange):Promise<HubTarget>{
+    return this.withHub(async hub=>{
+      const project=await this.existingProject(hub);if(!project)failure('hub.notFound','Hub project '+this.o.project+' does not exist yet.');
+      return hub.updateTarget(project.id,targetId,change);
+    });
   }
 
   /**

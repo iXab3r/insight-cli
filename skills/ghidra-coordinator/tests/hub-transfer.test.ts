@@ -46,7 +46,9 @@ test('export freezes a project, import preserves ids, the source keeps a tombsto
     const project=await a.client.project('demo');
     const file=await fakeFile(join(root,'in'),'game.exe','MZ game');
     await a.client.putBlob(file.sha256,file.path);
-    const {target}=await a.client.registerTarget(project.id,{sha256:file.sha256,name:'game.exe',size:file.size});
+    const registered=(await a.client.registerTarget(project.id,{sha256:file.sha256,name:'game.exe',size:file.size})).target;
+    // Target metadata (#182) travels with the project.
+    const target=await a.client.updateTarget(project.id,registered.id,{versionLabel:'1.0 retail',addTags:['steam','win64']});
     const repository=repositoryDirectory(a.dataRoot,project.repository);
     await writeItem(repository,0,'/'+target.id+'.bin','fid-1',[1,2,3],[{id:'5',user:'alice.HOSTA',version:3,project:'HOSTA::C:/w/wc'}]);
 
