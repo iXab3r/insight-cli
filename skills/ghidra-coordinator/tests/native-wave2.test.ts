@@ -81,8 +81,10 @@ test('loader inputs, export, helpers and changes compare work on a native workin
   assert.ok(JSON.stringify(changes).includes('10001010'),JSON.stringify(changes).slice(0,2000));
   const programs=await research.read(s,'/list_open_programs',{}).catch(()=>undefined);
   if(programs)assert.ok(!JSON.stringify(programs).includes('__insight_peer'));
-  // After an IO failure (#198): Ghidra's next-save preparation failed, as when the disk filled up, and a failed merge
-  // left its temporary "<name>.merge" item. The merge still saves and publishes.
+  // After an IO failure (#198): Ghidra's next-save preparation failed, as when the disk filled up. The merge still
+  // saves and publishes. A second copy at version 1 with its own edit is refreshed later.
+  const third=await core.open({target:s.target,session:'new'}),t3={session:third.session,target:third.target};
+  await research.edit(t3,'10001000','comment.eol','edit of another copy');
   const broken=`import ghidra.app.script.GhidraScript;
 public class Broken extends GhidraScript { public void run() throws Exception {
   var handle=db.DBHandle.class.getDeclaredField("bufferMgr");handle.setAccessible(true);
@@ -93,14 +95,25 @@ public class Broken extends GhidraScript { public void run() throws Exception {
   var pre=db.buffers.LocalManagedBufferFile.class.getDeclaredField("preSaveFile");pre.setAccessible(true);
   var failed=db.buffers.LocalManagedBufferFile.class.getDeclaredField("preSaveFailed");failed.setAccessible(true);
   pre.set(file,null);failed.set(file,true);task.set(file,null);
-  var other=new ghidra.program.database.ProgramDB("stale",currentProgram.getLanguage(),currentProgram.getLanguage().getDefaultCompilerSpec(),this);
-  try{currentProgram.getDomainFile().getParent().createFile(currentProgram.getDomainFile().getName()+".merge",other,monitor);}finally{other.release(this);}
   if(file.canSave())throw new IllegalStateException("pre-save still available");
 } }`;
   const ran=await core.request(s,'POST','/run_script_inline',{code:broken}) as {success?:unknown};
   assert.equal(ran.success,true,JSON.stringify(ran));
   await research.edit(s,'10001010','comment.eol','after an IO failure');
   assert.deepEqual(await core.merge(s),{...s,state:'published',version:2});
+
+  // A merge that failed part-way leaves Ghidra's hidden index entry ".ghidra.<name>.merge"; the refresh still merges.
+  const leftover=`import ghidra.app.script.GhidraScript;
+public class Leftover extends GhidraScript { public void run() throws Exception {
+  var df=currentProgram.getDomainFile();
+  var fs=((ghidra.framework.data.DefaultProjectData)df.getParent().getProjectData()).getPrivateFileSystem();
+  var allocate=ghidra.framework.store.local.LocalFileSystem.class.getDeclaredMethod("allocateItemStorage",String.class,String.class);allocate.setAccessible(true);
+  allocate.invoke(fs,df.getParent().getPathname(),ghidra.framework.store.local.LocalFileSystem.HIDDEN_ITEM_PREFIX+df.getName()+".merge");
+} }`;
+  const planted=await core.request(t3,'POST','/run_script_inline',{code:leftover}) as {success?:unknown};
+  assert.equal(planted.success,true,JSON.stringify(planted));
+  assert.equal((await core.refresh(t3) as {state:string}).state,'updated');
+  await core.close(t3,{release:true,force:true});
   const unchanged=await research.crossRead(s,'base','/sdk/changes',{categories:['symbols']});
   assert.ok(!JSON.stringify(unchanged).includes('10001010'),JSON.stringify(unchanged).slice(0,2000));
 

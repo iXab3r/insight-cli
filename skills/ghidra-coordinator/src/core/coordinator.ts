@@ -28,7 +28,9 @@ export interface CoordinatorOptions {
 /** Minimal local context list: what was opened, nothing about operations. */
 interface ContextRecord {session:string;target:string;name:string;sha256:string;mode:ToolMode;openedAt:string;closedAt?:string;
   /** Hub project the context was opened in (#191); absent in records of older versions, which used the profile's. */
-  project?:string}
+  project?:string;
+  /** Its id, so --project may name the project either way (#198). */
+  projectId?:string}
 interface Running {worker:NativeWorker;mode:ToolMode;timer?:NodeJS.Timeout}
 
 function failure(code:string,message:string,result?:unknown):never {throw new CliError(message,{code,...(result===undefined?{}:{result})});}
@@ -121,7 +123,8 @@ export class Coordinator {
     try{record=JSON.parse(await readFile(this.recordPath(s),'utf8')) as ContextRecord;}
     catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}
     const own=record.project??this.o.project;
-    if(s.project!==undefined&&s.project!==own)failure('coordinator.invalid',`Session ${s.session} target ${s.target} is in hub project ${own}, not ${s.project}.`,{session:s.session,target:s.target});
+    if(s.project!==undefined&&s.project!==own&&s.project!==record.projectId)
+      failure('coordinator.invalid',`Session ${s.session} target ${s.target} is in hub project ${own}, not ${s.project}; omit --project or pass --project ${own}.`,{session:s.session,target:s.target,project:own});
     return record;
   }
   private async save(record:ContextRecord){
@@ -203,7 +206,7 @@ export class Coordinator {
         if(current&&current.mode!==mode)await this.stopWorker(s);
         // A running worker holds the copy, which is checked out already: reopening only reads its status and keeps the worker.
         const reuse=this.running.has(key),status=reuse?await this.modified(s,await native.status(ref,this.copy(s))):await native.checkout(ref,this.copy(s));
-        await this.save({session,target:target.id,name:target.name,sha256:target.sha256,mode,openedAt:previous&&!previous.closedAt?previous.openedAt:new Date().toISOString(),project:projectName});
+        await this.save({session,target:target.id,name:target.name,sha256:target.sha256,mode,openedAt:previous&&!previous.closedAt?previous.openedAt:new Date().toISOString(),project:projectName,projectId:project.id});
         if(reuse)this.touch(s);else await this.startWorker(s,native,mode);
         return {session,target:target.id,name:target.name,sha256:target.sha256,project:projectName,uploaded,registered,published,mode,...this.view(status),
           // The same binary is registered in other projects too: its analysis there is separate (#191).
@@ -337,8 +340,12 @@ export class Coordinator {
   private async stopWorker(s:Scope){
     const current=this.running.get(this.key(s));if(!current)return;
     if(current.timer)clearTimeout(current.timer);
-    // A headless worker saves changed programs on stop; a GUI tool is saved through the bridge first.
-    try{if(current.mode==='gui')await current.worker.save();}finally{this.running.delete(this.key(s));await current.worker.stop();}
+    // Saved first, in both modes: a save that fails keeps the worker and the edits only it holds, and the step that
+    // needed the stop (close, release, a closed-copy step) fails with the reason instead of losing them (#198). A worker
+    // that already exited has nothing left to save.
+    try{await current.worker.save();}
+    catch(error){if(current.worker.running!==false)throw error;}
+    this.running.delete(this.key(s));await current.worker.stop();
   }
   /**
    * Stops the worker and runs one native step that needs the server. With `inWorker`, a running worker that can do the

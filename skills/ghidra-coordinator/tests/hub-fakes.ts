@@ -120,6 +120,7 @@ export class FakeWorker implements NativeWorker {
     if(method==='POST'&&path==='/set'){this.copy.fields[String(p.field)]=String(p.value);this.copy.modified=true;return {ok:true};}
     if(path==='/get')return {value:this.copy.fields[String(p.field)]??null};
     return {path,parameters:p};}
+  get running(){return this.alive;}
   async save(){this.check();}
   async stop(){this.alive=false;this.stopped();this.exit();}
 }

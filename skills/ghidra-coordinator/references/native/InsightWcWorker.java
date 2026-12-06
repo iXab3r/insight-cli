@@ -44,7 +44,8 @@ public final class InsightWcWorker {
         if(InsightWcOps.text(q,"operation").equals("changed")){DomainFile open=InsightWcOps.file(project,path);return Map.of("changed",open!=null&&open.isChanged());}
         // Saving the open program into the working copy (#198); needs no server.
         if(InsightWcOps.text(q,"operation").equals("save")){
-            Object consumer=new Object();Program program=(Program)InsightWcOps.file(project,path).getDomainObject(consumer,false,false,InsightWcOps.MONITOR);
+            Object consumer=new Object();Program program=(Program)InsightWcOps.file(project,path).getOpenedDomainObject(consumer);
+            if(program==null)return Map.of("saved",false);
             try{InsightWcOps.save(program,"insight save");return Map.of("saved",true);}finally{program.release(consumer);}
         }
         // Auto Version Tracking into the open program (#195), saved into the working copy; needs no server.
@@ -132,7 +133,7 @@ public final class InsightWcWorker {
                 ready.put("program",program.getDomainFile().getPathname());ready.put("readOnly",!program.getDomainFile().canSave()||!program.isChangeable());
                 stop=()->{
                     for(Program open:provider.getAllOpenPrograms())
-                        if(open.getDomainFile().canSave())try{InsightWcOps.save(open,"insight worker stop");}catch(Exception failure){failure.printStackTrace(System.err);}
+                        if(!open.getDomainFile().isReadOnly()&&open.getDomainFile().isInWritableProject())try{InsightWcOps.save(open,"insight worker stop");}catch(Exception failure){failure.printStackTrace(System.err);}
                     server.stop();
                 };
             }

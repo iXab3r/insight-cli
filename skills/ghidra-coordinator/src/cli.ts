@@ -1,3 +1,4 @@
+import {selectedOptions} from './arguments.js';
 import {workCommands} from './work/commands.js';
 import {captureCommands} from './capture.js';
 import {binaryCommands} from './binary.js';
@@ -111,11 +112,7 @@ class Owner {
     this.profiles.clear();
   }
 }
-const scoped=[
-  {flags:'--session <id>',description:'Select the research session',required:true},
-  {flags:'--target <id>',description:'Select the hub target',required:true},
-  {flags:'--project <name>',description:'Hub project of the context (optional: the context remembers it; another project is refused)'},
-];
+const scoped=selectedOptions;
 const at={flags:'--address <address>',description:'Explicit hexadecimal address or space:address',required:true};
 function structureFields(value:unknown) {
   const source=text(value,65536);let parsed;

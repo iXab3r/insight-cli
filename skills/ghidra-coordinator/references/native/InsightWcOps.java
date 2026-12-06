@@ -44,21 +44,42 @@ public final class InsightWcOps {
      */
     static void save(Program program,String comment)throws Exception {
         if(!program.isChanged())return;
-        if(program instanceof ProgramDB database){
-            var buffersField=db.DBHandle.class.getDeclaredField("bufferMgr");buffersField.setAccessible(true);
-            var sourceField=db.buffers.BufferMgr.class.getDeclaredField("sourceFile");sourceField.setAccessible(true);
-            if(sourceField.get(buffersField.get(database.getDBHandle())) instanceof db.buffers.LocalManagedBufferFile source&&!source.canSave()){
+        restartFailedPreSave((ProgramDB)program);
+        // As GhidraMCP's save did: analysis first, and a transaction in progress (GUI, a script) is waited out.
+        AutoAnalysisManager.getAnalysisManager(program).waitForAnalysis(null,MONITOR);
+        for(;;){
+            try{program.save(comment,MONITOR);return;}
+            catch(IOException failure){
+                String message=String.valueOf(failure.getMessage());
+                if(message.startsWith("Unable to lock due to active transaction")){Thread.sleep(250);continue;}
+                if(message.equals("File is read-only")||message.equals("Save not allowed"))
+                    throw new IOException("Ghidra could not prepare saving "+program.getDomainFile().getPathname()+" (is the disk full?). Free space and save again: ghidra merge, or ghidra close without --release.",failure);
+                throw failure;
+            }
+        }
+    }
+    /** Restarts the pre-save copy only after it failed; under the buffer manager's lock, as its own save holds it. */
+    static void restartFailedPreSave(ProgramDB program)throws Exception {
+        var field=db.DBHandle.class.getDeclaredField("bufferMgr");field.setAccessible(true);
+        var buffers=(db.buffers.BufferMgr)field.get(program.getDBHandle());
+        synchronized(buffers){
+            if(!(buffers.getSourceFile() instanceof db.buffers.LocalManagedBufferFile source))return;
+            synchronized(source){
+                var failed=db.buffers.LocalManagedBufferFile.class.getDeclaredField("preSaveFailed");failed.setAccessible(true);
+                if(!failed.getBoolean(source)||source.canSave())return;
+                failed.setBoolean(source,false);
                 var start=db.buffers.LocalManagedBufferFile.class.getDeclaredMethod("startPreSave");start.setAccessible(true);start.invoke(source);
             }
         }
-        program.save(comment,MONITOR);
     }
     /**
-     * A merge that failed part-way (e.g. the disk was full) can leave Ghidra's temporary `<name>.merge` item next to the
-     * program; the next Update or check-in then fails with DuplicateFileException (#198). It holds nothing to keep.
+     * A merge that failed part-way (e.g. the disk was full) can leave Ghidra's hidden temporary item
+     * `.ghidra.<name>.merge` while the project stays open; the next Update then fails with DuplicateFileException (#198).
+     * It holds nothing to keep (Ghidra itself drops hidden items when the project is opened again).
      */
     static void dropFailedMerge(Project project,DomainFile file)throws IOException {
-        var item=((DefaultProjectData)project.getProjectData()).getPrivateFileSystem().getItem(file.getParent().getPathname(),file.getName()+".merge");
+        var item=((DefaultProjectData)project.getProjectData()).getPrivateFileSystem().getItem(file.getParent().getPathname(),
+            ghidra.framework.store.local.LocalFileSystem.HIDDEN_ITEM_PREFIX+file.getName()+".merge");
         if(item!=null)item.delete(-1,ClientUtil.getUserName());
     }
     static final String PROJECT="wc";
@@ -377,7 +398,6 @@ public final class InsightWcOps {
     static Map<String,Object> checkin(Project project,RepositoryAdapter repository,DomainFile file,String path,String comment,boolean inUse)throws Exception {
         var server=file.getCheckoutStatus();long id=server.getCheckoutId();int latest=file.getLatestVersion();
         if(!file.modifiedSinceCheckout())return Map.of("state","unchanged","version",latest);
-        dropFailedMerge(project,file);
         var local=localItem(project,path);int localBase=local.getCheckoutVersion();
         String marker=checkinMarker(id,local.getCurrentVersion());
         // The server advances this checkout's record when it creates the version, before replying.
