@@ -174,6 +174,13 @@ const commaList=(value:unknown)=>value===undefined?[]:String(value).split(',').m
 function targetCommands(owner:Owner):CommandDefinition[] {
   const core=(c:CommandContext)=>owner.core(c),hubProject={flags:'--project <name>',description:'Hub project name or id (default: the profile hub project)'};
   return [
+    command('add <file>','Upload a binary and register it as a target without importing it into Ghidra (ghidra open --target imports it when needed)',async({args,options:o},c)=>{
+      const r=await core(c).addTarget(resolve(c.cwd,text(args.file,4096)),{...(o.project===undefined?{}:{project:String(o.project)}),
+        change:{...(o.versionLabel!==undefined?{versionLabel:String(o.versionLabel)}:{}),...(o.tags!==undefined?{addTags:commaList(o.tags)}:{})}});
+      return {project:r.project,target:r.target.id,name:r.target.name,sha256:r.target.sha256,size:r.target.size,versionLabel:r.target.versionLabel,tags:r.target.tags,
+        uploaded:r.uploaded,registered:r.registered,...(r.alsoIn.length?{alsoIn:r.alsoIn,note:'This binary is also registered in '+r.alsoIn.join(', ')+'; Ghidra analysis is kept per project.'}:{})};
+    },{permission:Permission.Update,options:[hubProject,{flags:'--version-label <label>',description:'Version label of the binary\'s build'},
+      {flags:'--tags <tags>',description:'Tags, comma separated'}]}),
     command('list','List the project\'s targets with their version label and tags; --tags and --version-label select builds',async({options:o},c)=>{
       // A target matches when it has every listed tag and, with --version, exactly that label (tags compare lower-case, labels as written).
       const tags=commaList(o.tags).map(t=>t.toLowerCase()),label=o.versionLabel===undefined?undefined:String(o.versionLabel).trim();

@@ -54,3 +54,19 @@ test('hub projects remove refuses while plans remain, then deletes the project w
   assert.deepEqual((await f.json(app,['hub','projects','list']) as any).items,[]);
   assert.equal(h.hub.store.referencedBlobs().size,0,'nothing refers to its binary or file any more; hub gc removes them');
 });
+
+test('hub targets add registers a binary without Ghidra; a plan in another project can then be rebound to it (#193)',async t=>{
+  const {f,app}=await cliFixture(t,24499);
+  const exe=join(f.root,'build.exe');await writeFile(exe,'MZ another build');
+  const added=await f.json(app,['hub','targets','add',exe,'--version-label','0.5.5g','--tags','poe2,steam']) as any;
+  assert.deepEqual([added.project,added.name,added.versionLabel,added.tags,added.uploaded,added.registered],['default','build.exe','0.5.5g',['poe2','steam'],true,true]);
+  const again=await f.json(app,['hub','targets','add',exe]) as any;
+  assert.deepEqual([again.target,again.uploaded,again.registered,again.versionLabel],[added.target,false,false,'0.5.5g'],'a repeat changes nothing');
+  // The same binary in another project: registered there too, named as also in default; no Ghidra is involved (the
+  // fixture has no native tools).
+  const elsewhere=await f.json(app,['hub','targets','add',exe,'--project','plans']) as any;
+  assert.deepEqual([elsewhere.project,elsewhere.registered,elsewhere.alsoIn],['plans',true,['default']]);
+  // A plan whose target lives in another project gets one of its own and is rebound to it.
+  await f.json(app,['work','create','--project','plans','--plan','p','--target',elsewhere.target,'--name','P']);
+  assert.deepEqual((await f.json(app,['work','set','--project','plans','--plan','p','--target',elsewhere.target]) as any).target,elsewhere.target);
+});
