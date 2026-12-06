@@ -11,3 +11,6 @@ execution and saved changes: `insight-cli permissions grant Update`.
 
 Generated `--help` is the syntax authority: `insight-cli --help`, then `--help` on any group or command.
 Detailed agent documentation is being rewritten (#165); until then rely on generated help and JSON results.
+
+To gather work into one project: `work copy` copies a plan with its history from another hub project, and
+`ghidra version-tracking apply` carries names, signatures and comments from one build's working copy to another's.

@@ -37,7 +37,6 @@ export async function inspectCodeReferences(backend:ResearchBackend,who:Scope,r:
  if(r.expectedView!==undefined&&r.expectedView!==view)fail('binding','Code-reference continuation view changed.',{reason:'changed_view'});
  const q=r.query,result=await backend.call(who,'/code_references',{targets:q.targets,forms:q.forms,scan_from:r.from,scan_through:q.end,...r.budgets});
  const value=object(result),s=object(value.scan);
- if(Buffer.byteLength(JSON.stringify(value))>1048576)fail('limit','Code-reference response exceeds one MiB.');
  const cursor=s.complete?null:'cr1.'+Buffer.from(stable({version:1,algorithm:referenceAlgorithm,scope:who,query:q,next:hex(s.next_start),view,budgets:r.budgets})).toString('base64url');
  return {...who,value:{...value,view:{identity:view},cursor}};
 }

@@ -8,14 +8,42 @@ import ghidra.program.model.address.*;
 import ghidra.feature.vt.api.db.VTSessionDB;
 import ghidra.feature.vt.api.main.*;
 import ghidra.feature.vt.api.correlator.program.*;
+import ghidra.feature.vt.gui.actions.AutoVersionTrackingTask;
+import ghidra.framework.options.ToolOptions;
 import ghidra.util.task.*;
 import java.util.*;
-import java.util.concurrent.TimeUnit;
 import java.nio.file.*;
 import java.nio.channels.FileChannel;
 
 /** Persistent native VT session with owned source/destination programs, never caller GPR paths. */
 class InsightVersionTracking {
+    /**
+     * Ghidra's Auto Version Tracking from a source program GZF into the open `destination` program (#195): its correlators,
+     * accepted matches and applied markup (names, signatures, comments, data), with Ghidra's default options. The source
+     * is imported into a temporary project under `root`; the caller saves the destination.
+     */
+    static Map<String,Object> apply(Program destination,String sourceSnapshot,String root)throws Exception{
+        Object consumer=new Object();GhidraProject project=null;Program source=null;VTSessionDB session=null;TaskMonitor monitor=TaskMonitor.DUMMY;
+        try{
+            project=GhidraProject.createProject(root,"source",true);
+            DomainFile file=project.getProjectData().getRootFolder().createFile("Source",Path.of(sourceSnapshot).toFile(),monitor);
+            source=(Program)file.getDomainObject(consumer,true,false,monitor);
+            session=new VTSessionDB("Auto Version Tracking",source,destination,consumer);
+            var task=new AutoVersionTrackingTask(session,new ToolOptions("Version Tracking"));
+            task.run(monitor);
+            List<Object> sets=new ArrayList<>();int accepted=0;
+            for(var set:session.getMatchSets()){
+                int setAccepted=0;for(var match:set.getMatches())if(match.getAssociation().getStatus()==VTAssociationStatus.ACCEPTED)setAccepted++;
+                accepted+=setAccepted;
+                sets.add(Map.of("correlator",set.getProgramCorrelatorInfo().getName(),"matches",set.getMatchCount(),"accepted",setAccepted));
+            }
+            Map<String,Object> result=new LinkedHashMap<>();
+            result.put("source",source.getName());result.put("sourceFunctions",source.getFunctionManager().getFunctionCount());
+            result.put("destinationFunctions",destination.getFunctionManager().getFunctionCount());
+            result.put("accepted",accepted);result.put("matchSets",sets);result.put("status",Objects.toString(task.getStatusMsg(),""));
+            return result;
+        }finally{if(session!=null)session.release(consumer);if(source!=null)source.release(consumer);if(project!=null)project.close();}
+    }
     static String text(JsonObject p,String key){return p.has(key)?p.get(key).getAsString():"";}
     static Map<String,Object> match(VTMatch value){var association=value.getAssociation();return Map.of("set_id",value.getMatchSet().getID(),
         "source",value.getSourceAddress().toString(),"destination",value.getDestinationAddress().toString(),
@@ -30,9 +58,10 @@ class InsightVersionTracking {
             "unmatched_source",unmatched(session.getSourceProgram(),sourceMatches),"unmatched_destination",unmatched(session.getDestinationProgram(),destinationMatches),
             "score_semantics","Native VT scores are correlator-specific, not calibrated probabilities. Unmatched means no association from these configured correlators, not proof of no equivalent function.");
     }
-    static Object unmatched(Program program,Set<Address> matched){List<Object> rows=new ArrayList<>();int total=0;var iterator=program.getFunctionManager().getFunctions(true);
-        while(iterator.hasNext()){Function function=iterator.next();if(matched.contains(function.getEntryPoint()))continue;if(total++<1000)rows.add(Map.of("name",function.getName(),"address",function.getEntryPoint().toString()));}
-        return Map.of("items",rows,"total",total,"complete",total<=1000);}
+    /** How many functions of `program` no correlator associated. */
+    static int unmatched(Program program,Set<Address> matched){int total=0;var iterator=program.getFunctionManager().getFunctions(true);
+        while(iterator.hasNext())if(!matched.contains(iterator.next().getEntryPoint()))total++;
+        return total;}
     static VTAssociation association(VTSessionDB session,JsonObject p){
         Address from=session.getSourceProgram().getAddressFactory().getAddress(text(p,"source_address")),to=session.getDestinationProgram().getAddressFactory().getAddress(text(p,"destination_address"));
         if(from==null||to==null)throw new IllegalArgumentException("Invalid VT association addresses");
@@ -41,7 +70,7 @@ class InsightVersionTracking {
     }
     static Object markup(VTAssociation association,TaskMonitor monitor)throws Exception{
         List<Object> rows=new ArrayList<>();for(var item:association.getMarkupItems(monitor)){
-            if(rows.size()>=1000)throw new IllegalArgumentException("Markup inventory exceeds 1000 items");Map<String,Object> row=new LinkedHashMap<>();
+            Map<String,Object> row=new LinkedHashMap<>();
             row.put("type",item.getMarkupType().getDisplayName());row.put("source",item.getSourceAddress().toString());row.put("destination",item.getDestinationAddress()==null?null:item.getDestinationAddress().toString());
             row.put("source_value",Objects.toString(item.getSourceValue(),null));row.put("destination_value",Objects.toString(item.getCurrentDestinationValue(),null));
             row.put("status",item.getStatus().toString());row.put("can_apply",item.canApply());rows.add(row);}
@@ -49,7 +78,7 @@ class InsightVersionTracking {
     }
     static Object run(JsonObject p)throws Exception{
         String operation=text(p,"operation"),root=text(p,"root");Object consumer=new Object();GhidraProject project=null;VTSessionDB session=null;Program source=null,destination=null;
-        TimeoutTaskMonitor monitor=TimeoutTaskMonitor.timeoutIn(60,TimeUnit.SECONDS);
+        TaskMonitor monitor=TaskMonitor.DUMMY;
         try{
             project=operation.equals("create")?GhidraProject.createProject(root,"project",false):GhidraProject.openProject(root,"project",false);
             var data=project.getProjectData();
@@ -57,7 +86,6 @@ class InsightVersionTracking {
                 DomainFile first=data.getRootFolder().createFile("Source",Path.of(text(p,"source_snapshot")).toFile(),monitor);
                 DomainFile second=data.getRootFolder().createFile("Destination",Path.of(text(p,"destination_snapshot")).toFile(),monitor);
                 source=(Program)first.getDomainObject(consumer,true,false,monitor);destination=(Program)second.getDomainObject(consumer,true,false,monitor);
-                if(source.getFunctionManager().getFunctionCount()>10000||destination.getFunctionManager().getFunctionCount()>10000)throw new IllegalArgumentException("VT workflow accepts at most 10000 functions per input");
                 session=new VTSessionDB("OwnedVersionTracking",source,destination,consumer);int transaction=session.startTransaction("Correlate owned versions");boolean committed=false;
                 try{
                     var exact=new ExactMatchBytesProgramCorrelatorFactory();var options=exact.createDefaultOptions();options.setInt(ExactMatchBytesProgramCorrelatorFactory.FUNCTION_MINIMUM_SIZE,1);
@@ -80,6 +108,6 @@ class InsightVersionTracking {
                 session.save("Explicit facade match decision",monitor);result=Map.of("source",value.getSourceAddress().toString(),"destination",value.getDestinationAddress().toString(),"status",value.getStatus().toString());
             }else throw new IllegalArgumentException("Unknown VT operation");
             return result;
-        }finally{monitor.finished();if(session!=null)session.release(consumer);if(source!=null)source.release(consumer);if(destination!=null)destination.release(consumer);if(project!=null)project.close();}
+        }finally{if(session!=null)session.release(consumer);if(source!=null)source.release(consumer);if(destination!=null)destination.release(consumer);if(project!=null)project.close();}
     }
 }

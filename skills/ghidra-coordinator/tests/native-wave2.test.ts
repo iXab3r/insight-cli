@@ -9,6 +9,7 @@ import {Coordinator} from '../src/core/coordinator.js';
 import {Research} from '../src/research.js';
 import {ProgramFiles} from '../src/program-files.js';
 import {Debugger} from '../src/debugger.js';
+import {VersionTracking} from '../src/version-tracking.js';
 import {FakeHub} from './hub-fakes.js';
 import {compileTestServer,startTestServer,tinyPe,type TestServer} from './native-wc-fixture.js';
 
@@ -41,6 +42,15 @@ test('loader inputs, export, helpers and changes compare work on a native workin
   assert.equal(view.language,'x86:LE:32:default');assert.equal(view.compiler,'windows');
   const renamed=await research.edit(s,'10001010','function.name','alpha');
   assert.equal(renamed.value,'alpha');
+
+  // Auto Version Tracking carries the unpublished rename into another working copy of version 1 (#195).
+  const other=await core.open({target:s.target,session:'new'});
+  const t2={session:other.session,target:other.target};
+  assert.notEqual((await research.function(t2,'10001010')).name,'alpha');
+  const applied=await new VersionTracking(core).apply(t2,s);
+  assert.equal(applied.state,'applied');assert.ok(Number(applied.value.accepted)>0,JSON.stringify(applied.value));
+  assert.equal((await research.function(t2,'10001010')).name,'alpha');
+  await core.close(t2,{release:true,force:true});
 
   // Program export: a GZF of the working copy, including the unpublished rename.
   const gzf=join(directory,'out','program.gzf');

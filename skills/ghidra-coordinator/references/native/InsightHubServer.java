@@ -113,11 +113,9 @@ public class InsightHubServer {
           repository.setUserPermission(OWNER,User.ADMIN);grantAll(repository);return Map.of("adopted",name);
         }
         case "drop":{
+          // Unloads the repository; the hub deletes its directory. Ghidra 12 does not implement RepositoryManager.deleteRepository.
           Repository repository=mgr.getRepository(name);
-          if(repository!=null){
-            if(q.get("delete").getAsBoolean())mgr.deleteRepository(OWNER,name);
-            else{repository.dispose();repositories().remove(name);}
-          }
+          if(repository!=null){repository.dispose();repositories().remove(name);}
           return Map.of("dropped",name);
         }
         case "freeze":{

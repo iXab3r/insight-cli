@@ -29,9 +29,9 @@ test('stateless cursor binds scope/view/query, retains budgets, permits only pag
  await assert.rejects(inspectAnchors(backend,who,request(),view),/Native refused/);
  const token=JSON.parse(Buffer.from(cursor.slice(4),'base64url').toString());token.budgets={};assert.throws(()=>anchorRequest({cursor:'sa1.'+Buffer.from(JSON.stringify(token)).toString('base64url')},who));
 });
-test('the facade keeps the response bound of the native anchor result',async()=>{
+test('the facade returns the native anchor result whole, with no size limit',async()=>{
  const big=result();(big as any).matches=Array(4000).fill({text:'x'.repeat(300)});
  const backend={call:async()=>big} as unknown as ResearchBackend;
  assert.equal(((await inspectAnchors({call:async()=>result()} as unknown as ResearchBackend,who,request(),'a'.repeat(64))).value as Record<string,unknown>).algorithm,anchorAlgorithm);
- await assert.rejects(inspectAnchors(backend,who,request(),'a'.repeat(64)),/one MiB/);
+ assert.equal(((await inspectAnchors(backend,who,request(),'a'.repeat(64))).value as any).matches.length,4000);
 });

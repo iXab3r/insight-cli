@@ -100,7 +100,7 @@ export class GhidraChild {
         else if(word==='clients'){this.clients=Number(rest[0])||0;if(this.clients)this.touch();}
         else if(word==='reply'){const id=Number(rest[0]),call=this.calls.get(id);if(!call)return;this.calls.delete(id);
           try{const value=JSON.parse(rest.slice(1).join(' ')) as Record<string,unknown>;
-            if(typeof value.error==='string')call.reject(hubError('hub.unavailable','Ghidra Server refused: '+value.error));else call.resolve(value);}
+            if(typeof value.error==='string')call.reject(hubError('hub.refused','Ghidra Server refused: '+value.error));else call.resolve(value);}
           catch(error){call.reject(error as Error);}}
       });
       lines(child.stdout!);lines(child.stderr!);

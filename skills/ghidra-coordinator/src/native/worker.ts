@@ -67,6 +67,7 @@ export class JvmWorker implements NativeWorker {
   checkin(repository:RepositoryRef,comment:string){return this.versioned({operation:'checkin',...repositoryRequest(repository),comment},['published','unchanged'] as const);}
   update(repository:RepositoryRef){return this.versioned({operation:'update',...repositoryRequest(repository)},['updated','current'] as const);}
   async changed(){return (await this.operate({operation:'changed'})).changed===true;}
+  track(source:string,root:string){return this.operate({operation:'track',source,root});}
   get running(){return this.child.exitCode===null&&this.child.signalCode===null;}
   private async descriptor(path:string):Promise<Descriptor|undefined>{
     if(!this.schema){

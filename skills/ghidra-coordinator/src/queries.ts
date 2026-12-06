@@ -10,7 +10,6 @@ interface Query {path:string;command:string;params:Parameter[]}
 const catalog=JSON.parse(readFileSync(new URL('../../references/queries.json',import.meta.url),'utf8')) as {source:string;tools:Query[]};
 function value(result:unknown) {
   if(result===undefined||result===null)fail('partial','Query did not return its result.');
-  if(JSON.stringify(result).length>1048576)fail('limit','Query result exceeds one MiB; narrow its scope or request a smaller page.');
   if(typeof result==='object'&&!Array.isArray(result)) {
     const o=result as Record<string,unknown>;
     if(o.error||o.success===false||o.status==='error')fail('remote','Query reported a failure.');

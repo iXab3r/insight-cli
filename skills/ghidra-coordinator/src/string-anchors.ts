@@ -43,7 +43,7 @@ export async function inspectAnchors(backend:ResearchBackend,who:Scope,r:AnchorR
  const q=r.query;
  const raw=await backend.call(who,'/insight/string-anchors/v1',{text:q.text,encodings:q.encodings.join(','),scan_from:q.start,scan_through:q.end,resume_address:r.from.address,resume_encoding:r.from.encoding,max_string_bytes:q.cap,...r.budgets});
  const value=object(raw),cursor=object(value.scan).complete?null:'sa1.'+Buffer.from(stable({version:1,algorithm:anchorAlgorithm,scope:who,query:q,next:object(value.scan).next,view,budgets:r.budgets})).toString('base64url');
- const result={...who,value:{...value,view:{identity:view},cursor}};if(Buffer.byteLength(JSON.stringify(result))>1048576)fail('limit','String-anchor response exceeds one MiB.');return result;
+ return {...who,value:{...value,view:{identity:view},cursor}};
 }
 export function stringAnchorCommands(research:(c:CommandContext)=>Research){return [command('strings','String research',[command('anchors','Find raw literal byte hits and separate bounded NUL-delimited candidate context',({options:o},c)=>{const who=scope(o);return research(c).stringAnchors(who,anchorRequest(o,who));},{permission:Permission.ReadOnly,options:[...selectedOptions,
  {flags:'--text <literal>',description:'Case-sensitive literal, 1–256 UTF-16 units, no NUL'},

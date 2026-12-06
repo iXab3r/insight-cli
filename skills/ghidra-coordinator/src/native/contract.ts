@@ -43,6 +43,11 @@ export interface NativeWorker {
   update?(repository:RepositoryRef):Promise<{state:'updated'|'current';version:number}|NativeConflict|undefined>;
   /** True when the open program has edits not yet saved into the working copy. Optional for fakes. */
   changed?():Promise<boolean>;
+  /**
+   * Ghidra's Auto Version Tracking from the program GZF `source` into the open program, saved into the working copy;
+   * `root` is an empty directory for the temporary source project (#195). Optional for fakes.
+   */
+  track?(source:string,root:string):Promise<Record<string,unknown>>;
 }
 
 /** Explicit loader choices for the first import of a program (all optional). */
