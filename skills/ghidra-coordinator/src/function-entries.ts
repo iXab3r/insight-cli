@@ -27,9 +27,7 @@ export function entryRequest(parameters:Record<string,unknown>,options:EntryOpti
   }
   if(options.maxUnwindBytes!==undefined)fail('invalid','--max-unwind-bytes requires containing-or-pe-runtime.');
   if(options.resolveAddress!=='containing-or-preceding')fail('invalid','--resolve-address must be containing-or-preceding.');
-  const maximum=options.maxEntryDistance;
-  if(typeof maximum!=='number'||!Number.isSafeInteger(maximum)||maximum<1||maximum>65536)
-    fail('invalid','Address resolution requires --max-entry-distance between 1 and 65536 bytes.');
+  const maximum=options.maxEntryDistance??2147483647;
   if(parameters.function&&parameters.functions)fail('invalid','Supply --function or --functions, not both, for address resolution.');
   return {addresses:[...new Set(functionSelectors(parameters).map(entryAddress))],maximum};
 }

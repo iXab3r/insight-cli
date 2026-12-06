@@ -15,10 +15,10 @@ const response=(items:Record<string,unknown>)=>({protocol:'insight-function-entr
 test('explicit bounded address policy validates literal selectors and options before native dispatch',()=>{
   assert.equal(entryRequest({functions:'named'},{}),undefined);
   assert.deepEqual(entryRequest({functions:'0x1008,00001008'},opts),{addresses:['1008'],maximum:4096});
+  // Without --max-entry-distance the preceding entry may be anywhere in the same block (#185).
+  assert.deepEqual(entryRequest({functions:'1008'},{resolveAddress:opts.resolveAddress}),{addresses:['1008'],maximum:2147483647});
   for(const [p,o] of [
     [{functions:'1008'},{maxEntryDistance:1}], [{functions:'1008'},{...opts,resolveAddress:'nearest'}],
-    [{functions:'1008'},{resolveAddress:opts.resolveAddress}], [{functions:'1008'},{...opts,maxEntryDistance:0}],
-    [{functions:'1008'},{...opts,maxEntryDistance:65537}], [{functions:'1008'},{...opts,maxEntryDistance:1.5}],
     [{functions:'named'},opts], [{functions:'ram:1008'},opts], [{functions:'10000000000000000'},opts],
     [{function:'1008',functions:'1009'},opts], [{functions:'1008,1008'},opts],
     [{functions:Array.from({length:21},(_,i)=>(0x1000+i).toString(16)).join(',')},opts]

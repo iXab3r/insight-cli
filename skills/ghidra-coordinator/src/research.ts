@@ -205,9 +205,10 @@ export class Research {
       if(typeof result.signature!=='string')functionFailure(at,'missing_signature');
       if(decompile&&typeof result.decompiled_code!=='string')functionFailure(at,'missing_decompiler_text');
       const listing=object(await backend.call(selected,'/get_comment',{address:result.entry_point}));
-      const window=decompile?textWindow(String(result.decompiled_code),page?.limit??16000,page?.offset??0,Boolean(object(result.truncation??{}).decompiled_code),false):undefined;
-      const {content,...paging}=window??{content:undefined};
-      return {...selected,address:publicAddress(result.entry_point),name:result.name,signature:result.signature,comments:comments(listing),...(window?{code:content,...paging}:{})};
+      const base={...selected,entry_point:publicAddress(result.entry_point),name:result.name,signature:result.signature,comments:comments(listing)};
+      if(!decompile)return base;
+      const {content,...paging}=textWindow(String(result.decompiled_code),page?.limit??16000,page?.offset??0,Boolean(object(result.truncation??{}).decompiled_code),false);
+      return {...base,decompiled_code:content,text:{...paging,nextOffset:Math.min(paging.totalCharacters,paging.offset+paging.returnedCharacters)}};
     });
   }
   /** The view identity reported with a result: what --expect-view or a continuation cursor names. Observed once, before the read. */
