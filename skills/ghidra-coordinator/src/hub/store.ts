@@ -16,7 +16,18 @@ export const projectName=(value:unknown)=>{
   if(typeof value!=='string'||!/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,127}$/.test(value))invalid('Project name must be 1-128 letters, digits, spaces, dots, dashes or underscores.');
   return value as string;
 };
-const project=(r:Record<string,unknown>):HubProject=>({id:String(r.id),name:String(r.name),repository:String(r.repository),createdAt:String(r.created_at)});
+const project=(r:Record<string,unknown>,tags:string[]):HubProject=>({id:String(r.id),name:String(r.name),repository:String(r.repository),createdAt:String(r.created_at),
+  description:r.description===null||r.description===undefined?null:String(r.description),tags});
+/** A project description: trimmed, 1-1000 characters without control characters other than newlines; empty clears it (null). */
+export function projectDescription(value:unknown):string|null{
+  if(value===null)return null;
+  if(typeof value!=='string')invalid('description must be a string or null.');
+  const text=(value as string).trim();if(!text)return null;
+  if(text.length>1000||/[\0-\x09\x0b-\x1f\x7f]/.test(text))invalid('description must be at most 1000 characters without control characters.');
+  return text;
+}
+/** Metadata edits of one project, with the tag rules of targets. */
+export interface ProjectChange {description?:string|null;addTags?:string[];removeTags?:string[]}
 const target=(r:Record<string,unknown>,tags:string[]):HubTarget=>({id:String(r.id),projectId:String(r.project_id),sha256:String(r.sha256),name:String(r.name),size:Number(r.size),
   createdAt:String(r.created_at),createdBy:String(r.created_by),versionLabel:r.version_label===null||r.version_label===undefined?null:String(r.version_label),tags});
 /**
@@ -52,13 +63,17 @@ export class HubStore {
       CREATE TABLE IF NOT EXISTS targets(id TEXT PRIMARY KEY,project_id TEXT NOT NULL REFERENCES projects(id),sha256 TEXT NOT NULL,name TEXT NOT NULL,
         size INTEGER NOT NULL,created_at TEXT NOT NULL,created_by TEXT NOT NULL,UNIQUE(project_id,sha256));
       CREATE TABLE IF NOT EXISTS target_tags(target_id TEXT NOT NULL REFERENCES targets(id) ON DELETE CASCADE,tag TEXT NOT NULL,PRIMARY KEY(target_id,tag));
-      PRAGMA user_version=3;`);
+      CREATE TABLE IF NOT EXISTS project_tags(project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,tag TEXT NOT NULL,PRIMARY KEY(project_id,tag));
+      PRAGMA user_version=4;`);
     // Version 2: a project is active, frozen by an export, or moved to another hub (tombstone).
     if(!this.db.prepare('SELECT name FROM pragma_table_info(?) WHERE name=?').get('projects','state'))
       this.db.exec("ALTER TABLE projects ADD COLUMN state TEXT NOT NULL DEFAULT 'active';ALTER TABLE projects ADD COLUMN moved_to TEXT;");
     // Version 3 (#182): a target's optional version label; its tags are rows of target_tags. Existing targets have neither.
     if(!this.db.prepare('SELECT name FROM pragma_table_info(?) WHERE name=?').get('targets','version_label'))
       this.db.exec('ALTER TABLE targets ADD COLUMN version_label TEXT;');
+    // Version 4 (#186): a project's optional description; its tags are rows of project_tags.
+    if(!this.db.prepare('SELECT name FROM pragma_table_info(?) WHERE name=?').get('projects','description'))
+      this.db.exec('ALTER TABLE projects ADD COLUMN description TEXT;');
     this.db.prepare('INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)').run('hubId',randomUUID());
     this.hubId=String(this.db.prepare('SELECT value FROM meta WHERE key=?').get('hubId')!.value);
   }
@@ -74,11 +89,27 @@ export class HubStore {
     this.db.prepare('INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
       .run('runtime',JSON.stringify({java:runtime.java,ghidraHome:runtime.ghidraHome,fingerprint:runtime.fingerprint}));
   }
-  projects(){return this.db.prepare('SELECT * FROM projects ORDER BY created_at,name').all().map(project);}
-  projectByName(name:string){const r=this.db.prepare('SELECT * FROM projects WHERE name=?').get(name);return r?project(r):undefined;}
-  project(id:string){const r=this.db.prepare('SELECT * FROM projects WHERE id=?').get(id);if(!r)throw hubError('hub.not_found','Project '+id+' does not exist on this hub.');return project(r);}
+  projects(){
+    const tags=new Map<string,string[]>();
+    for(const r of this.db.prepare('SELECT project_id,tag FROM project_tags ORDER BY tag').all())tags.set(String(r.project_id),[...tags.get(String(r.project_id))??[],String(r.tag)]);
+    return this.db.prepare('SELECT * FROM projects ORDER BY created_at,name').all().map(r=>project(r,tags.get(String(r.id))??[]));
+  }
+  private projectTags(id:string){return this.db.prepare('SELECT tag FROM project_tags WHERE project_id=? ORDER BY tag').all(id).map(t=>String(t.tag));}
+  projectByName(name:string){const r=this.db.prepare('SELECT * FROM projects WHERE name=?').get(name);return r?project(r,this.projectTags(String(r.id))):undefined;}
+  project(id:string){const r=this.db.prepare('SELECT * FROM projects WHERE id=?').get(id);if(!r)throw hubError('hub.not_found','Project '+id+' does not exist on this hub.');return project(r,this.projectTags(id));}
+  /** Sets or clears the description and adds or removes tags of a project in one transaction. */
+  updateProject(id:string,change:ProjectChange):HubProject{
+    return this.transaction(()=>{
+      this.project(id);
+      if('description' in change)this.db.prepare('UPDATE projects SET description=? WHERE id=?').run(change.description??null,id);
+      const add=this.db.prepare('INSERT OR IGNORE INTO project_tags(project_id,tag) VALUES(?,?)'),remove=this.db.prepare('DELETE FROM project_tags WHERE project_id=? AND tag=?');
+      for(const tag of change.addTags??[])add.run(id,tag);
+      for(const tag of change.removeTags??[])remove.run(id,tag);
+      return this.project(id);
+    });
+  }
   /** A fresh project identity; its repository must exist before insertProject records it. */
-  static newProject(name:string):HubProject{const id=randomBytes(16).toString('hex');return {id,name,repository:'insight_'+id,createdAt:new Date().toISOString()};}
+  static newProject(name:string):HubProject{const id=randomBytes(16).toString('hex');return {id,name,repository:'insight_'+id,createdAt:new Date().toISOString(),description:null,tags:[]};}
   insertProject(p:HubProject){
     const {changes}=this.db.prepare('INSERT INTO projects(id,name,repository,created_at) VALUES(?,?,?,?) ON CONFLICT(name) DO NOTHING').run(p.id,p.name,p.repository,p.createdAt);
     // Nothing inserted: another request created the name first.
@@ -117,7 +148,8 @@ export class HubStore {
   /** Activates an imported project with its target ids in one transaction. */
   importProject(p:HubProject,targets:HubTarget[]){
     this.transaction(()=>{
-      this.db.prepare('INSERT INTO projects(id,name,repository,created_at) VALUES(?,?,?,?)').run(p.id,p.name,p.repository,p.createdAt);
+      this.db.prepare('INSERT INTO projects(id,name,repository,created_at,description) VALUES(?,?,?,?,?)').run(p.id,p.name,p.repository,p.createdAt,p.description??null);
+      for(const g of p.tags??[])this.db.prepare('INSERT INTO project_tags(project_id,tag) VALUES(?,?)').run(p.id,g);
       const insert=this.db.prepare('INSERT INTO targets(id,project_id,sha256,name,size,created_at,created_by,version_label) VALUES(?,?,?,?,?,?,?,?)');
       const tag=this.db.prepare('INSERT INTO target_tags(target_id,tag) VALUES(?,?)');
       // A bundle of an older hub has neither field.

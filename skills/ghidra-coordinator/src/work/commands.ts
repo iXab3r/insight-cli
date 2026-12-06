@@ -20,7 +20,10 @@ import {LedgerClient,WorkHubs,hubProjectName} from './client.js';
 import {legacyRows} from './legacy.js';
 
 type Access=<T>(c:CommandContext,action:(workspace:Workspace)=>Promise<T>)=>Promise<T>;
-const project={flags:'--project <id>',description:'Work project in the profile hub project',required:true};
+/** A plan (work ledger) of the hub project; --project always names the hub project (#186). */
+const project={flags:'--plan <id>',description:'Plan in the hub project',required:true};
+const hubProject={flags:'--project <name>',description:'Hub project (default: the profile hub project)'};
+const tagList=(value:unknown)=>value===undefined?undefined:String(value).split(',').map(t=>t.trim()).filter(Boolean);
 const file={flags:'--file <path>',description:'Bounded JSON input, uploaded to the hub before use',required:true};
 const task={flags:'--task <id>',description:'Assigned work item',required:true};
 const worker={flags:'--worker <id>',description:'Cooperative worker label, not authenticated identity',required:true};
@@ -175,64 +178,75 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
   const upload=(l:LedgerClient,c:CommandContext,path:unknown,max?:number)=>l.upload(resolve(c.cwd,string(path)),max);
   return [command('work','Shared strict-reconstruction ledger on the hub: fenced assignments, packages, review and read-only progress views',[
     command('timing','Measure reconstruction and independent review from recorded hub events',
-      ({options:o},c)=>call(c,'timing',{project:identifier(o.project),tasks:o.tasks===undefined?undefined:String(o.tasks).split(',')}),
+      ({options:o},c)=>call(c,'timing',{project:identifier(o.plan),tasks:o.tasks===undefined?undefined:String(o.tasks).split(',')}),
       {permission:Permission.ReadOnly,options:[project,{flags:'--tasks <ids>',description:'Comma-separated reconstruction IDs; default latest ten'}]}),
-    command('context','Identify the CLI, profile, hub project and selected work project',async({options:o},c)=>{
-      const {hub,ledger}=await hubs.find(c),selected=o.project===undefined?undefined:identifier(o.project);
-      if(!ledger&&selected!==undefined)fail('notFound',`Hub project ${hubProjectName(c)} does not exist yet, so work project ${selected} does not either.`);
+    command('context','Identify the CLI, profile, hub project and selected plan',async({options:o},c)=>{
+      const {hub,ledger}=await hubs.find(c),selected=o.plan===undefined?undefined:identifier(o.plan);
+      if(!ledger&&selected!==undefined)fail('notFound',`Hub project ${hubProjectName(c)} does not exist yet, so plan ${selected} does not either.`);
       // Before the first work create the hub project may not exist: hubProject.id is then null.
       return {cliVersion:packageVersion,profile:c.profile.name,hub:hub.url,client:hub.client,hubProject:{id:ledger?.project.id??null,name:ledger?.project.name??hubProjectName(c)},workSchema:3,
         project:ledger?await ledger.call('context',{project:selected}):null,registrationOrder:['import','plan','claim'],atomicAssignment:'next'};
     },{permission:Permission.ReadOnly,options:[{...project,required:false}]}),
-    command('projects','List work projects in the profile hub project',async(_,c)=>{
-      const {ledger}=await hubs.find(c);return {projects:ledger?await ledger.call('projects',{}):[]};
-    },{permission:Permission.ReadOnly}),
-    changing('create','Bind a work project to a hub target',[project,{flags:'--target <id>',required:true,description:'Hub target id (ghidra targets list)'},
-      {flags:'--name <name>',required:true,description:'Display name'}],async(l,o)=>({project:identifier(o.project),body:{project:o.project,target:o.target,name:o.name}})),
+    command('list','List the plans of a hub project with their target, version label and tags; --target and --tags select',async({options:o},c)=>{
+      const {ledger}=await hubs.find(c,o.project===undefined?undefined:String(o.project));
+      const tags=(tagList(o.tags)??[]).map(t=>t.toLowerCase()),rows=ledger?await ledger.call<{target:string;tags:string[]}[]>('list',{}):[];
+      return {items:rows.filter(r=>(o.target===undefined||r.target===String(o.target))&&tags.every(t=>r.tags.includes(t)))};
+    },{permission:Permission.ReadOnly,options:[hubProject,{flags:'--target <id>',description:'Only plans of this target'},{flags:'--tags <tags>',description:'Only plans with all these tags, comma separated'}]}),
+    command('show','One plan in full: target, version label, tags and the stored plan with its inventory sources',async({options:o},c)=>
+      (await hubs.read(c,o.project===undefined?undefined:String(o.project))).call('show',{project:identifier(o.plan)}),
+      {permission:Permission.ReadOnly,options:[project,hubProject]}),
+    command('set','Rename a plan or add and remove its tags (metadata only: no revision, no effect on planning)',async({options:o},c)=>
+      (await hubs.read(c,o.project===undefined?undefined:String(o.project))).call('set',{project:identifier(o.plan),
+        ...(o.name===undefined?{}:{name:o.name}),...(o.addTags===undefined?{}:{addTags:tagList(o.addTags)}),...(o.removeTags===undefined?{}:{removeTags:tagList(o.removeTags)})}),
+      {permission:Permission.Update,options:[project,hubProject,{flags:'--name <name>',description:'New display name'},
+        {flags:'--add-tags <tags>',description:'Tags to add, comma separated (lower-cased; a-z 0-9 . _ - + :)'},{flags:'--remove-tags <tags>',description:'Tags to remove, comma separated'}]}),
+    changing('create','Create a plan over a hub target',[project,{flags:'--target <id>',required:true,description:'Hub target id (hub targets list)'},
+      {flags:'--name <name>',required:true,description:'Display name'},{flags:'--tags <tags>',description:'Tags, comma separated'}],
+      async(l,o)=>({project:identifier(o.plan),body:{project:o.plan,target:o.target,name:o.name,...(o.tags===undefined?{}:{tags:tagList(o.tags)})}})),
     changing('import','Add bounded function definitions; never promote unwind regions',[project,file,epoch],async(l,o,c)=>
-      ({project:identifier(o.project),body:{project:o.project,epoch:o.epoch,artifact:await upload(l,c,o.file)}})),
+      ({project:identifier(o.plan),body:{project:o.plan,epoch:o.epoch,artifact:await upload(l,c,o.file)}})),
     changing('import-graph','Add dependencies; new evidence conservatively invalidates affected scopes',[project,file,epoch],async(l,o,c)=>
-      ({project:identifier(o.project),body:{project:o.project,epoch:o.epoch,artifact:await upload(l,c,o.file)}})),
+      ({project:identifier(o.plan),body:{project:o.plan,epoch:o.epoch,artifact:await upload(l,c,o.file)}})),
     changing('revise-definition','Retain a definition revision and invalidate affected assignments',
       [project,functionId,file,epoch,{flags:'--expect-version <n>',description:'Current function/package version',required:true}],async(l,o,c)=>
-        ({project:identifier(o.project),body:{project:o.project,function:o.function,expectVersion:o.expectVersion,epoch:o.epoch,artifact:await upload(l,c,o.file)}})),
+        ({project:identifier(o.plan),body:{project:o.plan,function:o.function,expectVersion:o.expectVersion,epoch:o.epoch,artifact:await upload(l,c,o.file)}})),
     read('history','Page retained package and definition versions',[project,functionId,pageLimit,{flags:'--after-version <n>',description:'Exclusive retained version',defaultValue:0}],
-      o=>({project:o.project,function:o.function,afterVersion:o.afterVersion,limit:o.limit})),
+      o=>({project:o.plan,function:o.function,afterVersion:o.afterVersion,limit:o.limit})),
     command('import-legacy','Copy this profile\'s pre-hub ledger into the profile hub project; ids and fences are kept, the source file is untouched',
       async({options:o},c)=>importLegacy(await hubs.open(c),join(analysisDirectory(c),'workspace'),o.dryRun===true,o.allowMissing===true),
       {permission:Permission.Update,options:[{flags:'--dry-run',description:'Report what would be imported without writing to the hub'},
         {flags:'--allow-missing',description:'Import even though some ledger attachments are missing from the profile (they stay missing on the hub)'}]}),
-    read('brief','Current consistent overview with bounded rows and explicit limits',[project,pageLimit],o=>({project:o.project,limit:o.limit})),
+    read('brief','Current consistent overview with bounded rows and explicit limits',[project,pageLimit],o=>({project:o.plan,limit:o.limit})),
     read('events','Keyset page of project events',[project,pageLimit,{flags:'--after <seq>',description:'Exclusive project event sequence',defaultValue:0}],
-      o=>({project:o.project,after:o.after,limit:o.limit})),
+      o=>({project:o.plan,after:o.after,limit:o.limit})),
     command('export','Write a consistent project checkpoint to a new JSONL file',async({options:o},c)=>{
-      const path=resolve(c.cwd,string(o.output)),exported=await call<{project:string;revision:number;records:unknown[]}>(c,'export',{project:identifier(o.project)});
+      const path=resolve(c.cwd,string(o.output)),exported=await call<{project:string;revision:number;records:unknown[]}>(c,'export',{project:identifier(o.plan)});
       const text=exported.records.map(r=>JSON.stringify(r)+'\n').join('');
       await writeFile(path,text,{flag:'wx',mode:0o600});
       return {path,project:exported.project,revision:exported.revision,records:exported.records.length,sha256:createHash('sha256').update(text).digest('hex'),
         artifacts:'Attachments stay on the hub; work evidence downloads one.'};
     },{permission:Permission.ReadOnly,options:[project,{flags:'--output <path>',description:'New JSONL checkpoint; attachment payloads stay on the hub',required:true}]}),
     read('functions','Keyset page of functions; retain revision when paging',[project,pageLimit,{flags:'--after-rva <hex>',description:'Exclusive RVA cursor, 0x-prefixed'}],
-      o=>({project:o.project,afterRva:o.afterRva===undefined?undefined:rva(o.afterRva),limit:o.limit})),
+      o=>({project:o.plan,afterRva:o.afterRva===undefined?undefined:rva(o.afterRva),limit:o.limit})),
     read('graph','Keyset page of dependency nodes or edges',[project,pageLimit,{flags:'--kind <kind>',description:'nodes or edges',defaultValue:'edges'},{flags:'--after <id>',description:'Exclusive ID cursor'}],
-      o=>({project:o.project,kind:o.kind,after:o.after,limit:o.limit})),
+      o=>({project:o.plan,kind:o.kind,after:o.after,limit:o.limit})),
     changing('reopen-review','Withdraw the current approval and require another review; retain its history',[project,functionId,epoch,
       {flags:'--source-sha256 <sha>',description:'Exact current reconstruction hash',required:true},
       {flags:'--expect-version <n>',description:'Observed package version, including its passport',required:true},
       {flags:'--reason <text>',description:'Retained evidence/reason for reopening approval',required:true}],async(l,o)=>
-        ({project:identifier(o.project),body:{project:o.project,function:o.function,sourceSha256:o.sourceSha256,expectVersion:o.expectVersion,reason:o.reason,epoch:o.epoch}})),
+        ({project:identifier(o.plan),body:{project:o.plan,function:o.function,sourceSha256:o.sourceSha256,expectVersion:o.expectVersion,reason:o.reason,epoch:o.epoch}})),
     changing('plan','Reserve a small nonoverlapping reconstruction or independent-review slice',[project,revision,epoch,
       {flags:'--count <n>',description:'Maximum functions, 1..50',defaultValue:10},kindOption,
       {flags:'--functions <ids>',description:'Optional comma-separated exact function IDs; for discover, the roots'},
       {flags:'--after-rva <hex>',description:'Continue beyond a bounded frontier'},...traversal],async(l,o)=>
-        ({project:identifier(o.project),body:{project:o.project,expectRevision:o.expectRevision,count:o.count,kind:o.kind,functions:list(o.functions),
+        ({project:identifier(o.plan),body:{project:o.plan,expectRevision:o.expectRevision,count:o.count,kind:o.kind,functions:list(o.functions),
           afterRva:o.afterRva===undefined?undefined:rva(o.afterRva),epoch:o.epoch,discover:traversalOf(o)}})),
     changing('claim','Claim queued or expired work and obtain a fresh fence; claiming your own current lease returns it',[task,worker,ttl],async(l,o)=>
       ({body:{task:o.task,worker:o.worker,ttl:o.ttl}})),
     changing('next','Plan and claim the next slice atomically; returns a lease token',[project,epoch,worker,ttl,
       {flags:'--count <n>',description:'Maximum functions, 1..50',defaultValue:10},kindOption,
       {flags:'--functions <ids>',description:'Optional exact function IDs, e.g. the retry list of work.taskCancelled; for discover, the roots'},...traversal],
-      async(l,o)=>({project:identifier(o.project),body:{project:o.project,worker:o.worker,count:o.count,kind:o.kind,ttl:o.ttl,epoch:o.epoch,functions:list(o.functions),discover:traversalOf(o)}})),
+      async(l,o)=>({project:identifier(o.plan),body:{project:o.plan,worker:o.worker,count:o.count,kind:o.kind,ttl:o.ttl,epoch:o.epoch,functions:list(o.functions),discover:traversalOf(o)}})),
     changing('heartbeat','Extend a still-current lease on the hub clock',[...held,ttl],async(l,o)=>({body:{...leaseOf(o),ttl:o.ttl}})),
     changing('release','Return a current lease to the queue, keeping its reserved scope',held,async(l,o)=>({body:leaseOf(o)})),
     changing('cancel','Cancel an outstanding task and fence it off before replanning',[task,revision,epoch,{flags:'--reason <text>',description:'Retained cancellation reason',required:true}],
@@ -265,11 +279,11 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
       {flags:'--function <id>',description:'Exact function ID',required:true},{flags:'--source-sha256 <sha>',description:'Current reconstruction hash',required:true},
       {flags:'--original <path>',description:'Original observations JSON',required:true},{flags:'--reconstruction <path>',description:'Reconstruction observations JSON',required:true},
       {flags:'--layout <path>',description:'Retained observation-layout JSON named by every outcome hash',required:true}],async(l,o,c)=>
-        ({project:identifier(o.project),body:{project:o.project,function:o.function,sourceSha256:o.sourceSha256,epoch:optionalEpoch(o),
+        ({project:identifier(o.plan),body:{project:o.plan,function:o.function,sourceSha256:o.sourceSha256,epoch:optionalEpoch(o),
           original:await upload(l,c,o.original),reconstruction:await upload(l,c,o.reconstruction),layout:await upload(l,c,o.layout)}})),
     command('certify','Fail closed: no supported exhaustive/formal verifier is available',(_,c)=>call(c,'certify',{}),{permission:Permission.Update}),
     command('dashboard','Generate a consistent self-contained read-only HTML projection',({options:o},c)=>{
-      const id=identifier(o.project);
+      const id=identifier(o.plan);
       return access(c,w=>saveDashboard(w,()=>call<Snapshot>(c,'brief',{project:id,limit:200}),id,o.output===undefined?undefined:resolve(c.cwd,string(o.output))));
     },{permission:Permission.ReadOnly,options:[project,{flags:'--output <path>',description:'Optional new snapshot HTML file; existing files are never overwritten'}]}),
     command('evidence','Download and locate a retained content-addressed work attachment',async({options:o},c)=>{

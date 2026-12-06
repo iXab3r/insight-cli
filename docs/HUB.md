@@ -203,15 +203,15 @@ atomically and returns its id; the machine imports, optionally analyses, and pub
 If present, there is no upload and no import: the machine takes a checkout. When two machines open
 the same new file at once, the second receives the registered target.
 
-**Work on another machine.** `ghidra targets list` shows the project's targets;
+**Work on another machine.** `hub targets list` shows the project's targets;
 `ghidra open --target <id>` opens one. Ghidra work needs only the checkout. Tools that need the
 file itself (debugger, ILSpy) download it into the local cache once.
 
 **Target version and tags.** A target can carry a human-readable `versionLabel` (the binary's
 product/build version, not a Ghidra version) and a list of `tags`, stored on the hub and shared by
-every client of the project. `ghidra targets set --target <id> [--version-label <label> |
+every client of the project. `hub targets set --target <id> [--version-label <label> |
 --clear-version-label] [--add-tags a,b] [--remove-tags c]` edits them;
-`ghidra targets list [--tags a,b] [--version-label <label>]` shows them and selects targets that
+`hub targets list [--tags a,b] [--version-label <label>]` shows them and selects targets that
 have all the tags and exactly that label. Rules:
 
 - A label is trimmed and keeps its case, 1–128 printable characters; an empty label clears it
@@ -224,6 +224,25 @@ have all the tags and exactly that label. Rules:
   stay. Targets registered before this feature have `versionLabel: null` and `tags: []`.
 - API: `PATCH /projects/:id/targets/:target {versionLabel?, addTags?, removeTags?}` returns the
   target; project export and import carry both fields.
+
+**Navigation: projects, targets, plans** (#186). A *project* is what is researched: one Ghidra
+repository with its targets (builds) and plans (Work ledgers, each over one target). The three are
+listed, shown and tagged the same way, with the tag rules above; `--project` always names a hub
+project (default: the profile's), `--target` a target, `--plan` a plan.
+
+| | Project | Target | Plan |
+|---|---|---|---|
+| list | `hub projects list [--tags]` | `hub targets list [--project] [--tags] [--version-label]` | `work list [--project] [--target] [--tags]` |
+| show | `hub projects show [--project]` | (in the list) | `work show --plan` (with inventory sources) |
+| edit | `hub projects set` description, tags | `hub targets set` version label, tags | `work set --plan` name, tags |
+| create | first `ghidra open` | `ghidra open <file>` | `work create --plan --target --name [--tags]` |
+
+List rows are compact: projects carry state, description, tags and their numbers of targets and
+plans; plans carry their target's name and version label and an ISO `createdAt`. `work next`
+answers with the `target` to open in Ghidra. `work export` writes every function with its stage,
+every graph node and edge, the tasks and the events, from which reports and progress graphs are built.
+API: `PATCH /projects/:id {description?, addTags?, removeTags?}`, `POST /admin/projects`, and the
+ledger operations `list`, `show` and `set`.
 
 **Publish and refresh.** Unchanged: one context and checkout per agent, `merge` checks in,
 refresh updates, Ghidra's multi-user merge resolves conflicts. Machines differ only by user name.

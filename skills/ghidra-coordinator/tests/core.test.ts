@@ -270,15 +270,15 @@ test('CLI wires open, targets, status, research routing and merge to the core',a
   const opened=await f.json(app,['ghidra','open',input.path,'--session','new']) as {session:string;target:string;published:boolean};
   assert.equal(opened.published,true);assert.ok(hub.projectsByName.has('default'),'the profile name is the default hub project');
   const selected=['--session',opened.session,'--target',opened.target];
-  const targets=await f.json(app,['ghidra','targets','list']) as {items:{target:string;sha256:string}[]};
+  const targets=await f.json(app,['hub','targets','list']) as {items:{target:string;sha256:string}[]};
   assert.deepEqual(targets.items.map(t=>[t.target,t.sha256]),[[opened.target,input.sha256]]);
   // Target metadata (#182): set a version label and tags, then select by them.
-  assert.deepEqual(await f.json(app,['ghidra','targets','set','--target',opened.target,'--version-label',' 0.4.1 (build 77) ','--add-tags','Steam, win64']),
+  assert.deepEqual(await f.json(app,['hub','targets','set','--target',opened.target,'--version-label',' 0.4.1 (build 77) ','--add-tags','Steam, win64']),
     {target:opened.target,name:'fixture.exe',versionLabel:'0.4.1 (build 77)',tags:['steam','win64']});
-  const pick=async(...filter:string[])=>((await f.json(app,['ghidra','targets','list',...filter]) as {items:{target:string}[]}).items.map(t=>t.target));
+  const pick=async(...filter:string[])=>((await f.json(app,['hub','targets','list',...filter]) as {items:{target:string}[]}).items.map(t=>t.target));
   assert.deepEqual(await pick('--tags','steam,WIN64'),[opened.target]);assert.deepEqual(await pick('--tags','steam,beta'),[]);
   assert.deepEqual(await pick('--version-label','0.4.1 (build 77)'),[opened.target]);assert.deepEqual(await pick('--version-label','0.4.2'),[]);
-  assert.deepEqual(await f.json(app,['ghidra','targets','set','--target',opened.target,'--clear-version-label','--remove-tags','steam']),
+  assert.deepEqual(await f.json(app,['hub','targets','set','--target',opened.target,'--clear-version-label','--remove-tags','steam']),
     {target:opened.target,name:'fixture.exe',versionLabel:null,tags:['win64']});
   const listed=await f.json(app,['ghidra','memory','list',...selected,'--limit','5']) as {value:{path:string;parameters:Record<string,unknown>}};
   assert.deepEqual(listed.value,{path:'/list_program_items',parameters:{kind:'segments',limit:5,offset:0}});

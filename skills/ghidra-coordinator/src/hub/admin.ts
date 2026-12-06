@@ -74,7 +74,7 @@ export async function exportProject(hub:Hub,body:Record<string,unknown>){
   const extensions:string[]=[];
   for(const e of hub.extensions)if(e.exportProject){const directory=join(stage,'extensions',e.prefix);await mkdir(directory,{recursive:true});await e.exportProject(p.id,directory);extensions.push(e.prefix);}
   const bundle:Bundle={schema:1,format:'insight-hub-project',createdAt:new Date().toISOString(),source:{hubId:hub.store.hubId,address:`${hub.o.listen}:${hub.o.port}`},
-    runtimeFingerprint:hub.ghidra.runtime?.fingerprint??null,project:{id:p.id,name:p.name,repository:p.repository,createdAt:p.createdAt},targets,programs,
+    runtimeFingerprint:hub.ghidra.runtime?.fingerprint??null,project:{id:p.id,name:p.name,repository:p.repository,createdAt:p.createdAt,description:p.description,tags:p.tags},targets,programs,
     blobs:[...blobs].map(sha256=>({sha256})),extensions};
   await writeFile(join(stage,BUNDLE_FILE),JSON.stringify(bundle,null,1));
   await rm(output,{recursive:true,force:true});await rename(stage,output);
@@ -211,6 +211,15 @@ export async function collectGarbage(hub:Hub,body:Record<string,unknown>,now=Dat
   return {dryRun,items,versions,blobs:blobs.map(b=>({sha256:b.sha256,size:b.size})),skipped};
 }
 
+/** Projects with their state, metadata and how many targets and plans they hold (#186); `project` selects one. */
+export function listProjects(hub:Hub,body:Record<string,unknown>){
+  const projects=body.project?[projectRef(hub,body.project)]:hub.store.projects().map(p=>({...p,...hub.store.projectState(p.id)}));
+  const count=(sql:string)=>new Map(hub.store.db.prepare(sql).all().map(r=>[String(r.id),Number(r.n)]));
+  const targets=count('SELECT project_id AS id,count(*) AS n FROM targets GROUP BY project_id'),plans=count('SELECT scope AS id,count(*) AS n FROM ledger_projects GROUP BY scope');
+  return {items:projects.map(p=>({project:p.name,id:p.id,state:p.state,movedTo:p.movedTo,description:p.description,tags:p.tags,
+    targets:targets.get(p.id)??0,plans:plans.get(p.id)??0,repository:p.repository,createdAt:p.createdAt}))};
+}
+
 /** Admin routes: POST /admin/<operation>. Paths in a body are paths on the hub machine, so those need a local caller. */
 export async function adminRoute(hub:Hub,operation:string,body:Record<string,unknown>,local:boolean):Promise<unknown>{
   const needsLocal=(o:string)=>{if(!local)invalid(`hub ${o} reads and writes paths on the hub machine; run it there.`);};
@@ -221,6 +230,7 @@ export async function adminRoute(hub:Hub,operation:string,body:Record<string,unk
     case 'purge':return purgeProject(hub,body);
     case 'remove-target':return removeTarget(hub,body);
     case 'checkouts':return listCheckouts(hub,body);
+    case 'projects':return listProjects(hub,body);
     case 'release':return releaseCheckout(hub,body);
     case 'gc':return collectGarbage(hub,body);
     case 'runtime':needsLocal('config set --runtime');return hub.replaceRuntime(body);

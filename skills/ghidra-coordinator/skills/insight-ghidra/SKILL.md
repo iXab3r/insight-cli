@@ -9,12 +9,14 @@ Ghidra work is shared through a hub (`insight-cli hub --help`). The profile's hu
 each session and target has its own working copy on this machine.
 
 - `ghidra open FILE --session new` uploads and registers a new file once, or checks out an existing one.
-  `ghidra targets list` and `ghidra open --target ID --session new` continue on another machine.
+  `hub targets list` and `ghidra open --target ID --session new` continue on another machine.
 - Research commands take `--session` and `--target`. `ghidra merge` publishes the working copy; repeating it
   is safe (`unchanged`). `ghidra refresh` receives others' versions; conflicts are reported, never guessed.
 - `ghidra changes discard`, `ghidra close [--release]` and `ghidra gc` manage working copies.
-- With the Work ledger: `work next`, edit the leased functions, `ghidra merge`, then `work submit`, and `ghidra refresh`
-  before the next `work next`.
+- Find what to work on: `hub projects list [--tags]`, `hub targets list [--tags] [--version-label]`, then
+  `work list [--target] [--tags]`. `--project` always names a hub project, `--plan` a plan in it.
+- With the Work ledger: `work next --plan P` (its answer names the `target` to open), edit the leased functions,
+  `ghidra merge`, then `work submit`, and `ghidra refresh` before the next `work next`.
 - Debugger, GUI, version tracking and archive commands report `not_available` in this build.
 
 Generated `--help` is the syntax authority: `insight-cli --help`, then `--help` on any group or command.

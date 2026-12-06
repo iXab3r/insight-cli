@@ -52,7 +52,7 @@ insight-cli ghidra merge --session SESSION --target TARGET --json
 The search reads raw literal bytes, so it does not require defined Ghidra strings.
 Results include scan coverage and a continuation cursor when incomplete. New imports
 skip full automatic analysis by default; add `--analysis` to the first `open` to opt in.
-Another machine continues with `ghidra targets list` and `ghidra open --target TARGET --session new`.
+Another machine continues with `hub targets list` and `ghidra open --target TARGET --session new`.
 
 ## Other tools
 
@@ -66,12 +66,12 @@ tool and locates its agent skill (for example `insight-cli skill insight-ilspy`)
 
 `insight-cli work` is an opt-in ledger for agents that reconstruct functions of one binary
 together: nonoverlapping leased slices, retained source and contracts, evidence, and review by
-a different worker. Every change takes a request ID, so a lost reply can be retried safely.
+a different worker.
 
 ```sh
-insight-cli -p RE work create --project client --target TARGET --name Client --request-id create-client --json
-insight-cli -p RE work import --project client --file functions.json --request-id import-1 --json
-insight-cli -p RE work next --project client --worker agent-a --request-id agent-a-next-1 --json
+insight-cli -p RE work create --plan client --target TARGET --name Client --json
+insight-cli -p RE work import --plan client --file functions.json --json
+insight-cli -p RE work next --plan client --worker agent-a --json
 ```
 
 `insight-cli work --help` has the commands.

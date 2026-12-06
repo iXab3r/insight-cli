@@ -2,7 +2,7 @@
 import {createHash} from 'node:crypto';
 import {copyFile,mkdir,readFile,rm,writeFile} from 'node:fs/promises';
 import {dirname,join} from 'node:path';
-import type {GhidraEndpoint,HubClient,HubProject,HubStatus,HubTarget,HubTargetChange} from '../src/hub/contract.js';
+import type {GhidraEndpoint,HubClient,HubProject,HubProjectChange,HubStatus,HubTarget,HubTargetChange} from '../src/hub/contract.js';
 import type {CheckoutStatus,NativeConflict,NativeGhidra,NativeWorker,RepositoryRef,WorkingCopy} from '../src/native/contract.js';
 
 const now=()=>new Date().toISOString();
@@ -19,7 +19,12 @@ export class FakeHub implements HubClient {
   async ensureGhidra(fp:string):Promise<GhidraEndpoint>{this.check();if(fp!==this.fingerprint)throw Object.assign(new Error('runtime mismatch'),{code:'hub.runtime_mismatch'});return {host:'127.0.0.1',port:13101,runtimeFingerprint:fp};}
   async projects(){this.check();return [...this.projectsByName.values()];}
   async project(name:string){this.check();let p=this.projectsByName.get(name);
-    if(!p){const id=sha('project:'+name).slice(0,32);p={id,name,repository:'insight_'+id,createdAt:now()};this.projectsByName.set(name,p);this.targetsByProject.set(id,[]);}return p;}
+    if(!p){const id=sha('project:'+name).slice(0,32);p={id,name,repository:'insight_'+id,createdAt:now(),description:null,tags:[]};this.projectsByName.set(name,p);this.targetsByProject.set(id,[]);}return p;}
+  async updateProject(projectId:string,change:HubProjectChange){
+    const p=[...this.projectsByName.values()].find(x=>x.id===projectId);if(!p)throw Object.assign(new Error('project not found'),{code:'hub.not_found'});
+    if('description' in change)p.description=change.description?.trim()||null;
+    const tags=new Set(p.tags);for(const g of change.addTags??[])tags.add(g.trim().toLowerCase());for(const g of change.removeTags??[])tags.delete(g.trim().toLowerCase());
+    p.tags=[...tags].sort();return {...p,tags:[...p.tags]};}
   async targets(projectId:string){this.check();return [...(this.targetsByProject.get(projectId)??[])];}
   async target(projectId:string,targetId:string){const t=(await this.targets(projectId)).find(x=>x.id===targetId);if(!t)throw Object.assign(new Error('target not found'),{code:'hub.not_found'});return t;}
   async registerTarget(projectId:string,input:{sha256:string;name:string;size?:number}){this.check();

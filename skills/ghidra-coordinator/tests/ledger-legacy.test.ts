@@ -33,7 +33,7 @@ test('work import-legacy copies the profile ledger into the hub project with ids
   const dry=await f.json(app,['work','import-legacy','--dry-run']) as any;
   assert.equal(dry.state,'import');assert.equal(dry.counts.tasks,3);assert.equal(dry.counts.events,legacyLedger.tables.events.length);
   assert.equal(dry.attachments.present,Object.keys(legacyLedger.files).length);assert.deepEqual(dry.attachments.missing,[]);
-  assert.deepEqual((await f.json(app,['work','projects']) as any).projects,[],'a dry run writes nothing');
+  assert.deepEqual((await f.json(app,['work','list']) as any).items,[],'a dry run writes nothing');
   assert.equal(sha(await readFile(workspaceDb)),workspaceBefore,'a dry run leaves workspace.sqlite byte-identical');
   assert.equal((await f.json(app,['work','import-legacy']) as any).state,'imported');
   assert.equal((await f.json(app,['work','import-legacy']) as any).state,'unchanged','a repeat of the same data converges');
@@ -41,17 +41,17 @@ test('work import-legacy copies the profile ledger into the hub project with ids
   assert.equal(sha(await readFile(source)),before,'the profile ledger file is not changed');
   assert.equal(sha(await readFile(workspaceDb)),workspaceBefore,'an import leaves workspace.sqlite byte-identical');
 
-  const brief=await f.json(app,['work','brief','--project','demo']) as any;
+  const brief=await f.json(app,['work','brief','--plan','demo']) as any;
   assert.equal(brief.project.target,targetId(h.project.id,target.sha256));assert.equal(brief.project.target,target.id);
   assert.equal(brief.project.epoch,legacyLedger.tables.work_metadata[0]!.value);
   assert.deepEqual([brief.trackedFunctions,brief.counts.reviewed],[3,1]);
   const leased=brief.tasks.find((task:any)=>task.id===legacyLedger.leases.t2.id);
   assert.deepEqual([leased.status,leased.worker,leased.fence],['leased','second',2]);
-  const events=(await f.json(app,['work','events','--project','demo','--limit','100']) as any).items;
+  const events=(await f.json(app,['work','events','--plan','demo','--limit','100']) as any).items;
   assert.deepEqual(events.map((e:any)=>e.seq),legacyLedger.tables.events.map(e=>e.seq));
   assert.ok(events.every((e:any)=>!('request' in e.data)),'request ids are not carried over');
   // Versions name the task that produced them, so timing still pairs the author with the review.
-  const timing=await f.json(app,['work','timing','--project','demo']) as any;
+  const timing=await f.json(app,['work','timing','--plan','demo']) as any;
   assert.equal(timing.rows.find((r:any)=>r.approved!==null)?.approved,true);
   const reviewed=brief.functions.find((fn:any)=>fn.stage==='reviewed');
   const evidence=await f.json(app,['work','evidence','--sha256',reviewed.source.sha256,'--size',String(reviewed.source.size)]) as any;
@@ -78,7 +78,7 @@ test('work import-legacy refuses missing attachments by name unless --allow-miss
   assert.deepEqual(dry.attachments.missing.map((a:any)=>a.sha256),[sha(content)]);
   const refused=await f.run(app,['work','import-legacy','--json']);
   assert.notEqual(refused.exitCode,0);assert.match(refused.stderr,/work\.notFound/);assert.match(refused.stderr,new RegExp(sha(content)));
-  assert.deepEqual((await f.json(app,['work','projects']) as any).projects,[],'nothing was imported');
+  assert.deepEqual((await f.json(app,['work','list']) as any).items,[],'nothing was imported');
   assert.equal((await f.json(app,['work','import-legacy','--allow-missing']) as any).state,'imported');
   void name;
 });

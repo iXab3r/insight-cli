@@ -8,7 +8,7 @@ import {GHIDRA_IDLE_STOP_MS,HUB_API_VERSION,HUB_IDLE_EXIT_MS,ghidraBasePort,hubP
 import {packageVersion} from '../package-version.js';
 import type {GhidraEndpoint,HubErrorCode,HubProject,HubStatus} from './contract.js';
 import {acquireHubLock,type HubLock} from './lock.js';
-import {BlobStore,HubStore,isSha256,projectName,targetTag,versionLabel,type ProjectState,type TargetChange} from './store.js';
+import {BlobStore,HubStore,isSha256,projectDescription,projectName,targetTag,versionLabel,type ProjectChange,type ProjectState,type TargetChange} from './store.js';
 import {GhidraChild,type GhidraChildOptions,type HubRuntime} from './ghidra.js';
 import {hubError,invalid,listenAddress,localDialHost} from './settings.js';
 import {hubExtensionFactories,type HubExtension} from './extensions.js';
@@ -41,6 +41,16 @@ const statusOf:Record<HubErrorCode|'hub.frozen'|'hub.moved',number>={'hub.invali
 /** Hub project ids (HubStore.newProject, bundles and legacy imports): only such path segments are looked up as projects. */
 const projectIdPattern=/^[a-f0-9]{32}$/;
 const loopback=(address:string|undefined)=>!!address&&/^(?:127\.|::1$|::ffff:127\.)/.test(address);
+/** `addTags` and `removeTags` of a metadata edit, normalized by the tag rules; one change cannot add and remove a tag. */
+function tagChange(b:Record<string,unknown>):{addTags?:string[];removeTags?:string[]}{
+  const change:{addTags?:string[];removeTags?:string[]}={};
+  for(const field of ['addTags','removeTags'] as const){
+    if(b[field]===undefined)continue;if(!Array.isArray(b[field]))invalid(field+' must be an array of tags.');
+    change[field]=[...new Set((b[field] as unknown[]).map(targetTag))];
+  }
+  if(change.addTags?.some(t=>change.removeTags?.includes(t)))invalid('A tag cannot be added and removed in one change.');
+  return change;
+}
 /** Addresses a hub on `listen` binds: the configured one and the loopback of its family, where local clients dial (settings.ts localDialHost). */
 export function hubAddresses(listen:string):string[]{
   const local=localDialHost(listen);
@@ -274,17 +284,18 @@ export class Hub {
         case 'GET /projects/:/targets':gate(this,parts[1]!,false);return send(200,this.store.targets(parts[1]!));
         case 'GET /projects/:/targets/:':gate(this,parts[1]!,false);return send(200,this.store.target(parts[1]!,parts[3]!));
         case 'PATCH /projects/:/targets/:':{
-          const b=await json(),change:TargetChange={};
+          const b=await json(),change:TargetChange=tagChange(b);
           if('versionLabel' in b)change.versionLabel=versionLabel(b.versionLabel);
-          const tags=(field:'addTags'|'removeTags')=>{
-            if(b[field]===undefined)return;if(!Array.isArray(b[field]))invalid(field+' must be an array of tags.');
-            change[field]=[...new Set((b[field] as unknown[]).map(targetTag))];
-          };
-          tags('addTags');tags('removeTags');
-          if(change.addTags?.some(t=>change.removeTags?.includes(t)))invalid('A tag cannot be added and removed in one change.');
           if(!('versionLabel' in change)&&!change.addTags?.length&&!change.removeTags?.length)invalid('Supply versionLabel, addTags or removeTags.');
           gate(this,parts[1]!,true);
           return send(200,this.store.updateTarget(parts[1]!,parts[3]!,change));
+        }
+        case 'PATCH /projects/:':{
+          const b=await json(),change:ProjectChange=tagChange(b);
+          if('description' in b)change.description=projectDescription(b.description);
+          if(!('description' in change)&&!change.addTags?.length&&!change.removeTags?.length)invalid('Supply description, addTags or removeTags.');
+          gate(this,parts[1]!,true);
+          return send(200,this.store.updateProject(parts[1]!,change));
         }
         case 'POST /admin/:':return send(200,await this.admin(parts[1]!,await json(),loopback(q.socket.remoteAddress)));
         case 'POST /projects/:/targets':{

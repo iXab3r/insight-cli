@@ -246,10 +246,10 @@ export class LedgerStore {
       previousReview:fn.review,reason:why,version:fn.version});
     return result();
   }
-  create(projectId:string,targetId:string,name:string) {
+  create(projectId:string,targetId:string,name:string,tags:string[]=[]) {
     const id=identifier(projectId);name=string(name);
     const target=this.db.prepare('SELECT id,sha256 FROM targets WHERE project_id=? AND id=?').get(this.scope,string(targetId,128));
-    if(!target)fail('notFound','Target is not registered in this hub project; see ghidra targets list.');
+    if(!target)fail('notFound','Target is not registered in this hub project; see hub targets list.');
     const strict1to1='No function is accepted without a replayable exhaustive/formal verifier.';
     const prior=this.get('SELECT data FROM ledger_projects WHERE scope=? AND id=?',id);
     if(prior){
@@ -258,10 +258,35 @@ export class LedgerStore {
       fail('conflict','Project ID already exists with another target or name.');
     }
     const project:Project={id,target:String(target.id),binarySha256:String(target.sha256),name,revision:1,planningRevision:1,epoch:randomUUID(),
-      phase:'reverse-engineering',inventory:{complete:false,reportedTotal:null,sources:[]},createdAt:this.clock()};
+      phase:'reverse-engineering',inventory:{complete:false,reportedTotal:null,sources:[]},createdAt:this.clock(),...(tags.length?{tags:[...new Set(tags)].sort()}:{})};
     this.run('INSERT INTO ledger_projects(scope,id,data) VALUES(?,?,?)',id,stable(project));
     this.insertEvent(id,1,'project.created',{target:project.target});
     return {project,strict1to1};
+  }
+  /** Compact rows of every plan (#186): without inventory sources, with the target's name and version label from the hub. */
+  list(){return this.tx(()=>this.planRows());}
+  private planRows(){
+    const targets=new Map(this.db.prepare('SELECT id,name,version_label FROM targets WHERE project_id=?').all(this.scope).map(t=>[String(t.id),t]));
+    return this.all('SELECT data FROM ledger_projects WHERE scope=? ORDER BY id').map(r=>{
+      const p=JSON.parse(String(r.data)) as Project,t=targets.get(p.target);
+      return {plan:p.id,name:p.name,tags:p.tags??[],target:p.target,targetName:t?String(t.name):null,
+        targetVersionLabel:t&&t.version_label!==null?String(t.version_label):null,revision:p.revision,createdAt:new Date(p.createdAt).toISOString()};
+    });
+  }
+  /** One plan in full: its list row and the stored plan, inventory sources included. */
+  show(projectId:string){
+    return this.tx(()=>{const project=this.project(projectId);return {...this.planRows().find(row=>row.plan===project.id)!,stored:project};});
+  }
+  /**
+   * Renames a plan or adds and removes its tags. A metadata edit: no revision or event, no effect on planning. Tags are
+   * applied one by one inside the transaction, so edits of different tags by several agents all apply.
+   */
+  setPlan(projectId:string,change:{name?:string;addTags?:string[];removeTags?:string[]}){
+    const project=this.project(projectId);
+    if(change.name!==undefined)project.name=string(change.name);
+    const tags=new Set(project.tags??[]);for(const t of change.addTags??[])tags.add(t);for(const t of change.removeTags??[])tags.delete(t);
+    project.tags=[...tags].sort();this.putProject(project);
+    return {plan:project.id,name:project.name,tags:project.tags};
   }
   importInventory(projectId:string,input:unknown,artifact:Attachment,epoch?:string) {
     const project=this.project(projectId),manifest=object(input);
@@ -409,7 +434,7 @@ export class LedgerStore {
     if(task.status==='cancelled')this.cancelled(task);
     const now=this.clock();
     // Claiming the lease you already hold returns it unchanged.
-    if(task.status==='leased'&&task.worker===worker&&task.leaseUntil>now)return {task,revision:project.revision,lease:leaseToken(task)};
+    if(task.status==='leased'&&task.worker===worker&&task.leaseUntil>now)return {task,target:project.target,revision:project.revision,lease:leaseToken(task)};
     if(task.status==='submitted')fail('alreadyClaimed','Task is already submitted.',{task:task.id,worker:task.worker??null});
     if(task.status==='leased'&&task.leaseUntil>now)
       fail('alreadyClaimed',`Task has an active lease held by worker ${task.worker}.`,{task:task.id,worker:task.worker,leaseUntil:task.leaseUntil});
@@ -418,7 +443,7 @@ export class LedgerStore {
     // A queued task keeps its reservation: every change of an assigned function cancels the task or is refused.
     task.status='leased';task.worker=worker;task.fence=integer(task.fence+1,1,Number.MAX_SAFE_INTEGER);task.leaseUntil=now+ttl*1000;
     this.putTask(task);this.event(project,'task.claimed',{task:task.id,worker,fence:task.fence,leaseUntil:task.leaseUntil},false);
-    return {task,revision:project.revision,lease:leaseToken(task)};
+    return {task,target:project.target,revision:project.revision,lease:leaseToken(task)};
   }
   /** Plan and claim one slice atomically at the current state; no observed revision is needed. */
   next(projectId:string,worker:string,count:number,kind:TaskKind,ttl:number,epoch?:string,selected?:string[],discover?:DiscoverScope) {
@@ -430,7 +455,7 @@ export class LedgerStore {
       for(const row of this.all("SELECT data FROM ledger_tasks WHERE scope=? AND project=? AND status='leased'",project.id)){
         const held=JSON.parse(String(row.data)) as Task;
         if(held.worker===worker&&held.kind===kind&&held.leaseUntil>this.clock()&&stable([...held.functions].sort())===wanted&&stable(held.discover??null)===stable(discover??null))
-          return {task:held,revision:project.revision,lease:leaseToken(held)};
+          return {task:held,target:project.target,revision:project.revision,lease:leaseToken(held)};
       }
     }
     // Outstanding work goes out first: a released task, or one whose lease expired (its agent stopped or crashed), keeps
@@ -439,7 +464,7 @@ export class LedgerStore {
       const now=this.clock();
       for(const row of this.all("SELECT data FROM ledger_tasks WHERE scope=? AND project=? AND status IN ('queued','leased') ORDER BY json_extract(data,'$.createdAt'),id",project.id)){
         const open=JSON.parse(String(row.data)) as Task;
-        if(kind==='discover'||open.kind!==kind||open.epoch!==project.epoch||open.status==='leased'&&open.leaseUntil>now)continue;
+        if(open.kind!==kind||open.epoch!==project.epoch||open.status==='leased'&&open.leaseUntil>now)continue;
         if(kind==='review'&&open.functions.some(id=>this.function(project.id,id).author===worker))continue;
         return this.claim(open.id,worker,ttl);
       }
@@ -634,7 +659,6 @@ export class LedgerStore {
     const {id,target,binarySha256,epoch,revision}=this.project(projectId);
     return {id,target,binarySha256,epoch,revision};
   }
-  projects(){return this.tx(()=>this.all('SELECT data FROM ledger_projects WHERE scope=? ORDER BY id').map(r=>JSON.parse(String(r.data)) as Project));}
   events(projectId:string,after:number,limit:number) {
     return this.tx(()=>{const project=this.project(projectId),rows=this.all('SELECT seq,revision,kind,data FROM ledger_events WHERE scope=? AND project=? AND seq>? ORDER BY seq LIMIT ?',
       project.id,integer(after,0,Number.MAX_SAFE_INTEGER),integer(limit,1,1000)+1);

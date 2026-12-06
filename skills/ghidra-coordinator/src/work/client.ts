@@ -97,28 +97,31 @@ export class WorkHubs {
     catch(error){if(!cached||!notReached(error))throw error;return action(await this.client(c,true));}
   }
   private ledger(c:CommandContext,hub:HttpHubClient,project:HubProject){
-    const key=this.key(c)+'\0'+hubProjectName(c);
+    const key=this.key(c)+'\0'+project.name;
     const ledger=new LedgerClient(hub,hub.url,hub.client,project,{reconnect:()=>this.client(c,true),stale:()=>{if(this.ledgers.get(key)===ledger)this.ledgers.delete(key);}});
     this.ledgers.set(key,ledger);return ledger;
   }
-  private cached(c:CommandContext){return this.ledgers.get(this.key(c)+'\0'+hubProjectName(c));}
+  private cached(c:CommandContext,name=hubProjectName(c)){return this.ledgers.get(this.key(c)+'\0'+name);}
   /** The ledger of the profile hub project, creating the hub project when absent (that needs Ghidra Server). For changes only. */
   async open(c:CommandContext):Promise<LedgerClient>{
     return this.cached(c)??this.withHub(c,async hub=>this.ledger(c,hub,await hub.project(hubProjectName(c))));
   }
-  /** The hub and, when the profile hub project exists, its ledger. Reads never create a hub project or start Ghidra Server. */
-  async find(c:CommandContext):Promise<{hub:HttpHubClient;ledger?:LedgerClient}>{
-    const known=this.cached(c);if(known)return {hub:known.hub as HttpHubClient,ledger:known};
+  /**
+   * The hub and, when the hub project exists, its ledger; `name` defaults to the profile hub project. Reads never create
+   * a hub project or start Ghidra Server.
+   */
+  async find(c:CommandContext,name=hubProjectName(c)):Promise<{hub:HttpHubClient;ledger?:LedgerClient}>{
+    const known=this.cached(c,name);if(known)return {hub:known.hub as HttpHubClient,ledger:known};
     return this.withHub(c,async hub=>{
-      const project=await hub.existingProject(hubProjectName(c));
+      const project=await hub.existingProject(name);
       return {hub,...(project?{ledger:this.ledger(c,hub,project)}:{})};
     });
   }
   /** Downloads a hub blob; blobs belong to the hub, not to a project, so no hub project is needed (or created). */
   download(c:CommandContext,sha256:string,destination:string){return this.withHub(c,hub=>hub.getBlob(sha256,destination));}
   /** The ledger of an existing profile hub project; work.notFound when there is none yet. */
-  async read(c:CommandContext):Promise<LedgerClient>{
-    const {ledger}=await this.find(c);
-    return ledger??fail('notFound',`Hub project ${hubProjectName(c)} does not exist yet, so it has no work projects; work create starts one.`);
+  async read(c:CommandContext,name=hubProjectName(c)):Promise<LedgerClient>{
+    const {ledger}=await this.find(c,name);
+    return ledger??fail('notFound',`Hub project ${name} does not exist yet, so it has no plans; work create starts one.`);
   }
 }

@@ -53,6 +53,8 @@ export interface Project {
   id:string;target:string;binarySha256:string;name:string;revision:number;phase:'reverse-engineering';
   planningRevision?:number;epoch?:string;epochRequired?:boolean;
   inventory:{complete:false;reportedTotal:number|null;sources:Attachment[]};createdAt:number;
+  /** Shared tags (#186), lower-case and sorted; absent on plans created before. */
+  tags?:string[];
 }
 export interface Task {
   id:string;project:string;kind:TaskKind;status:'queued'|'leased'|'submitted'|'cancelled';
