@@ -16,7 +16,6 @@ import ghidra.util.task.TaskMonitor;
 import java.util.*;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
-import java.util.concurrent.TimeUnit;
 
 /** Typed trace inspection and guarded live-target writes. Trace cache writes never substitute for target writes. */
 public class InsightTraceTools {
@@ -42,7 +41,7 @@ public class InsightTraceTools {
         require(coords.getThread()!=null&&target.getThreadExecutionState(coords.getThread())==TraceExecutionState.STOPPED,"Write requires a selected stopped thread");return target;
     }
     static byte[] memory(Trace trace,Target target,Address at,int size,TaskMonitor monitor)throws Exception{
-        target.readMemoryAsync(new AddressSet(at,at.add(size-1)),monitor).get(30,TimeUnit.SECONDS);long snap=target.getSnap();
+        target.readMemoryAsync(new AddressSet(at,at.add(size-1)),monitor).get();long snap=target.getSnap();
         var memory=trace.getMemoryManager();for(int i=0;i<size;i++)require(memory.getState(snap,at.add(i))==TraceMemoryState.KNOWN,"Fresh target memory is not known");
         ByteBuffer bytes=ByteBuffer.allocate(size);require(memory.getBytes(snap,at,bytes)==size,"Fresh target memory is incomplete");return bytes.array();
     }
@@ -65,17 +64,17 @@ public class InsightTraceTools {
             Target target=live(trace,manager,tool);byte[] expected=hex(text(p,"expect_hex")),wanted=hex(text(p,"bytes_hex"));if(expected.length!=wanted.length)throw new IllegalArgumentException("Expected/replacement lengths differ");
             Address at=trace.getBaseAddressFactory().getAddress(text(p,"address"));if(at==null)throw new IllegalArgumentException("Invalid trace address");
             require(Arrays.equals(memory(trace,target,at,expected.length,monitor),expected),"Live memory byte precondition changed");
-            targetEffect[0]=true;target.writeMemoryAsync(at,wanted).get(30,TimeUnit.SECONDS);
+            targetEffect[0]=true;target.writeMemoryAsync(at,wanted).get();
             return Map.of("status","written","address",at.toString(),"size",wanted.length,"bytes_hex",HexFormat.of().formatHex(wanted),"snap",Long.toString(target.getSnap()));
         }
         if(operation.equals("write_register")){
             Target target=live(trace,manager,tool);var coords=manager.getCurrentFor(trace);var platform=coords.getPlatform();Register register=platform.getLanguage().getRegister(text(p,"register"));
             if(register==null)throw new IllegalArgumentException("Unknown platform register");BigInteger expected=integer(text(p,"expect_value")),wanted=integer(text(p,"value"));
             if(expected.bitLength()>register.getBitLength()||wanted.bitLength()>register.getBitLength())throw new IllegalArgumentException("Register value exceeds its exact width");
-            target.readRegistersAsync(platform,coords.getThread(),coords.getFrame(),Set.of(register)).get(30,TimeUnit.SECONDS);
+            target.readRegistersAsync(platform,coords.getThread(),coords.getFrame(),Set.of(register)).get();
             var space=trace.getMemoryManager().getMemoryRegisterSpace(coords.getThread(),coords.getFrame(),false);require(space!=null,"Selected register bank is absent");
             var observed=space.getViewValue(platform,target.getSnap(),register);require(observed!=null&&observed.hasValue()&&expected.equals(observed.getUnsignedValue()),"Live register precondition changed");
-            targetEffect[0]=true;target.writeRegisterAsync(platform,coords.getThread(),coords.getFrame(),new RegisterValue(register,wanted)).get(30,TimeUnit.SECONDS);
+            targetEffect[0]=true;target.writeRegisterAsync(platform,coords.getThread(),coords.getFrame(),new RegisterValue(register,wanted)).get();
             return Map.of("status","written","register",register.getName(),"value","0x"+wanted.toString(16),"bits",register.getBitLength(),"snap",Long.toString(target.getSnap()));
         }
         if(operation.equals("timeline")){
@@ -87,16 +86,16 @@ public class InsightTraceTools {
             Map<String,Object> out=new LinkedHashMap<>();out.put("items",rows);out.put("complete",complete);if(!complete)out.put("next_before_snap",Long.toString(before));return out;
         }
         if(operation.equals("objects")){
-            int limit=bound(p,"limit",100,1000),budget=bound(p,"max_scan",10000,200000),visited=0;List<Object> rows=new ArrayList<>();String prefix=text(p,"path_prefix").replace("@target",trace.getOptions("Insight").getString("Owned Context Root",text(p,"owned_root")));
+            int visited=0;List<Object> rows=new ArrayList<>();String prefix=text(p,"path_prefix").replace("@target",trace.getOptions("Insight").getString("Owned Context Root",text(p,"owned_root")));
             try(var stream=trace.getObjectManager().getAllObjects()){var iterator=stream.iterator();
-                while(iterator.hasNext()&&rows.size()<limit&&visited<budget){monitor.checkCancelled();TraceObject object=iterator.next();visited++;
+                while(iterator.hasNext()){monitor.checkCancelled();TraceObject object=iterator.next();visited++;
                     if(object.isAlive(snap)&&object.getCanonicalPath().toString().startsWith(prefix))rows.add(Map.of("object_id",Long.toString(object.getKey()),"path",object.getCanonicalPath().toString(),"schema",object.getSchema().getName().toString(),"life",object.getLife().toString()));}
                 return Map.of("snap",Long.toString(snap),"items",rows,"visited",visited,"complete",!iterator.hasNext());}
         }
         if(operation.equals("object_values")){
             TraceObject object=trace.getObjectManager().getObjectById(Long.parseLong(text(p,"object_id")));if(object==null)throw new IllegalArgumentException("Trace object ID is absent");
             String key=text(p,"key");long from=p.has("from_snap")?Long.parseLong(text(p,"from_snap")):snap,to=p.has("to_snap")?Long.parseLong(text(p,"to_snap")):from;
-            if(to<from||BigInteger.valueOf(to).subtract(BigInteger.valueOf(from)).compareTo(BigInteger.valueOf(999))>0)throw new IllegalArgumentException("Value history range is 1–1000 snaps");
+            if(to<from)throw new IllegalArgumentException("to-snap must not precede from-snap");
             List<Object> rows=new ArrayList<>();String previous="";
             for(long current=from;;current++){monitor.checkCancelled();TraceObjectValue entry=object.getValue(current,key);
                 if(entry!=null&&!entry.getLifespan().toString().equals(previous)){rows.add(Map.of("key",key,"lifespan",entry.getLifespan().toString(),"value",value(entry.getValue())));previous=entry.getLifespan().toString();}

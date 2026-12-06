@@ -44,7 +44,6 @@ export async function inspectFunctions(backend:ResearchBackend,scope:Scope,param
       const {content,...metadata}=window;remaining-=window.returnedCharacters;
       row.decompiled_code=content;row.text={...metadata,nextOffset:Math.min(window.totalCharacters,window.offset+window.returnedCharacters)};
       if(options.saveDirectory){
-        if(Buffer.byteLength(source)>4*1024**2)fail('limit','Native function text exceeds the four MiB saved-file bound.');
         const name=String(index).padStart(2,'0')+'-'+window.textSha256+'.c';saved.push({name,content:source});
         delete row.decompiled_code;row.savedText={file:join(resolve(options.saveDirectory),name),textSha256:window.textSha256,totalCharacters:window.totalCharacters,sourceTruncated:window.sourceTruncated,coverage:'entire returned native text'};
       }
@@ -53,7 +52,6 @@ export async function inspectFunctions(backend:ResearchBackend,scope:Scope,param
   }
   if(!parameters.functions){const single=object(output[selectors[0]!]);if(single.status==='failed'||single.status==='not_found'||boundaryLookup&&single.reason)fail('partial',String(single.error),{...single,...(boundaryLookup?{boundaryLookup}:{}),view});}
   const result={...(parameters.functions?{...(entries?(typeof raw.program==='string'?{program:raw.program}:{}):raw),functions:output}:object(output[selectors[0]!])),...(boundaryLookup?{boundaryLookup}:{}),view,textBudget:{maximumCharacters:options.total,returnedCharacters:options.total-remaining},...(options.saveDirectory?{save:{host:'owner',directory:resolve(options.saveDirectory),manifest:join(resolve(options.saveDirectory),'manifest.json')}}:{})};
-  if(Buffer.byteLength(JSON.stringify(result))>1048576)fail('limit','Function response exceeds one MiB; narrow fields or selectors.');
   if(options.saveDirectory){
     // A fresh directory prevents overwrite and makes a partial filesystem failure observable.
     await timed('adapter.save-text','functions.inspect',async()=>{

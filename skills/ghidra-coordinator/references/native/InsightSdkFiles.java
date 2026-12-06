@@ -116,13 +116,13 @@ class InsightSdkFiles {
         AddressSet selection=null;if(p.has("ranges")){if(!exporter.supportsAddressRestrictedExport())throw new IllegalArgumentException("Exporter cannot restrict address ranges");selection=new AddressSet();
             for(JsonElement value:p.getAsJsonArray("ranges")){JsonObject range=value.getAsJsonObject();Address start=program.getAddressFactory().getAddress(text(range,"start")),end=program.getAddressFactory().getAddress(text(range,"end"));
                 if(start==null||end==null||!start.getAddressSpace().equals(end.getAddressSpace())||start.compareTo(end)>0)throw new IllegalArgumentException("Invalid export range");selection.add(start,end);}
-            if(selection.isEmpty()||selection.getNumAddresses()>16777216)throw new IllegalArgumentException("Export selection must be 1–16 MiB");}
+            if(selection.isEmpty())throw new IllegalArgumentException("Export selection must not be empty");}
         exporter.setOptions(configured(exporter.getOptions(()->program),optionValues(p),program.getAddressFactory()));
         if(!exporter.export(Path.of(text(p,"output")).toFile(),program,selection,TaskMonitor.DUMMY))throw new IllegalStateException("Native exporter did not complete the export");
         return Map.of("state","exported","exporter",exporter.getClass().getName(),"format",exporter.getName(),"source_sha256",program.getExecutableSHA256(),"selected",selection!=null);
     }
     static Object archive(Program program,JsonObject p) throws Exception {
-        JsonArray names=p.getAsJsonArray("types");if(names==null||names.isEmpty()||names.size()>256)throw new IllegalArgumentException("Choose 1–256 type paths");
+        JsonArray names=p.getAsJsonArray("types");if(names==null||names.isEmpty())throw new IllegalArgumentException("Choose at least one type path");
         try(FileDataTypeManager archive=FileDataTypeManager.createFileArchive(Path.of(text(p,"output")).toFile(),program.getLanguageID(),program.getCompilerSpec().getCompilerSpecID())){
             List<Object> types=new ArrayList<>();
             int transaction=archive.startTransaction("Export selected types");try{for(JsonElement name:names){DataType type=program.getDataTypeManager().getDataType(name.getAsString());if(type==null)throw new IllegalArgumentException("Type path does not exist");

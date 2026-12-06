@@ -16,8 +16,8 @@ export function archiveName(name:string){
 }
 export async function extractArchive(file:string,destination:string,format:'tgz'|'zip',signal?:AbortSignal){
  signal?.throwIfAborted();
- await mkdir(destination,{recursive:true,mode:0o700});let count=0,bytes=0;
- const bound=(name:string,size:number)=>{archiveName(name);if(++count>100000||!Number.isSafeInteger(size)||size<0||(bytes+=size)>8*1024**3)fail('limit','Runtime archive exceeds extraction bounds.');};
+ await mkdir(destination,{recursive:true,mode:0o700});
+ const bound=(name:string,size:number)=>{archiveName(name);if(!Number.isSafeInteger(size)||size<0)fail('invalid','Runtime archive entry has an invalid size.');};
  if(format==='tgz'){
   let unsafe:unknown;
   await readTar(file,tar.x({cwd:destination,strict:true,preserveOwner:false,noChmod:false,filter:(path,entry)=>{try{
@@ -52,7 +52,7 @@ export async function cacheArtifact(artifact:ToolArtifact,cache:string,fetcher:t
  try{
   const response=await fetcher(artifact.url,{signal,cache:'no-store'});if(!response.ok||!response.body)fail('download','Pinned runtime download failed.',{artifact:artifact.name,status:response.status});
   let size=0;const handle=await open(temporary,'wx',0o600);
-  try{for await(const chunk of response.body as unknown as AsyncIterable<Uint8Array>){signal.throwIfAborted();if((size+=chunk.byteLength)>(artifact.size??2*1024**3))fail('limit','Runtime download exceeds two GiB.');await handle.writeFile(chunk);}await handle.sync();}finally{await handle.close();}
+  try{for await(const chunk of response.body as unknown as AsyncIterable<Uint8Array>){signal.throwIfAborted();if((size+=chunk.byteLength)>(artifact.size??Infinity))fail('binding','Downloaded runtime archive has an unexpected size.');await handle.writeFile(chunk);}await handle.sync();}finally{await handle.close();}
   if(artifact.size!==undefined&&size!==artifact.size)fail('binding','Downloaded runtime archive has an unexpected size.');
   // Windows can briefly deny replacement while another downloader publishes the same key.
   // Retry the atomic rename only; never unlink the published destination to make room.
@@ -85,10 +85,10 @@ export async function consumeArchive(path:string,cache:string,artifact:ToolArtif
  const {realpath}=await import('node:fs/promises');
  const source=await realpath(path),input=await open(source,'r'),temporary=join(cache,'local.partial-'+randomUUID());
  try{
-  const metadata=await input.stat();if(!metadata.isFile()||metadata.size>2*1024**3)fail('invalid','Local runtime archive must be a regular file below two GiB.');
+  const metadata=await input.stat();if(!metadata.isFile())fail('invalid','Local runtime archive must be a regular file.');
   await mkdir(cache,{recursive:true,mode:0o700});
   let size=0;const file=await open(temporary,'wx',0o600),hash=createHash('sha256');
-  try{for await(const b of input.createReadStream({signal,autoClose:false})){size+=b.length;if(size>2*1024**3)fail('limit','Local archive grew beyond two GiB.');hash.update(b);await file.writeFile(b);}await file.sync();}finally{await file.close();}
+  try{for await(const b of input.createReadStream({signal,autoClose:false})){size+=b.length;hash.update(b);await file.writeFile(b);}await file.sync();}finally{await file.close();}
   const sha256=hash.digest('hex');
   const handle=await open(temporary,'r'),magic=Buffer.alloc(2);try{await handle.read(magic,0,2,0);}finally{await handle.close();}
   const format=magic.toString('hex')==='504b'?'zip':'tgz',owned=join(cache,sha256+'.'+format);

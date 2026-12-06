@@ -162,14 +162,7 @@
         {
           "name": "max_scan",
           "type": "integer",
-          "required": false,
-          "default": "100000"
-        },
-        {
-          "name": "timeout_seconds",
-          "type": "integer",
-          "required": false,
-          "default": "5"
+          "required": false
         },
         {
           "name": "limit",
@@ -318,14 +311,7 @@
         {
           "name": "max_scan",
           "type": "integer",
-          "required": false,
-          "default": "100000"
-        },
-        {
-          "name": "timeout_seconds",
-          "type": "integer",
-          "required": false,
-          "default": "5"
+          "required": false
         },
         {
           "name": "limit",
@@ -385,14 +371,7 @@
         {
           "name": "max_scan",
           "type": "integer",
-          "required": false,
-          "default": "100000"
-        },
-        {
-          "name": "timeout_seconds",
-          "type": "integer",
-          "required": false,
-          "default": "5"
+          "required": false
         },
         {
           "name": "offset",
@@ -535,14 +514,7 @@
         {
           "name": "max_scan",
           "type": "integer",
-          "required": false,
-          "default": "100000"
-        },
-        {
-          "name": "timeout_seconds",
-          "type": "integer",
-          "required": false,
-          "default": "5"
+          "required": false
         }
       ]
     },
@@ -592,14 +564,7 @@
         {
           "name": "max_scan",
           "type": "integer",
-          "required": false,
-          "default": "100000"
-        },
-        {
-          "name": "timeout_seconds",
-          "type": "integer",
-          "required": false,
-          "default": "5"
+          "required": false
         },
         {
           "name": "limit",
@@ -786,12 +751,6 @@
           "default": "auto"
         },
         {
-          "name": "timeout_seconds",
-          "type": "integer",
-          "required": false,
-          "default": "5"
-        },
-        {
           "name": "arguments",
           "type": "array",
           "required": false
@@ -846,12 +805,6 @@
           "type": "string",
           "required": false,
           "default": "auto"
-        },
-        {
-          "name": "timeout_seconds",
-          "type": "integer",
-          "required": false,
-          "default": "5"
         },
         {
           "name": "max_steps",
@@ -1060,14 +1013,7 @@
         {
           "name": "max_scan",
           "type": "integer",
-          "required": false,
-          "default": "100000"
-        },
-        {
-          "name": "timeout_seconds",
-          "type": "integer",
-          "required": false,
-          "default": "5"
+          "required": false
         },
         {
           "name": "limit",
@@ -1208,14 +1154,7 @@
         {
           "name": "max_scan",
           "type": "integer",
-          "required": false,
-          "default": "100000"
-        },
-        {
-          "name": "timeout_seconds",
-          "type": "integer",
-          "required": false,
-          "default": "5"
+          "required": false
         }
       ]
     },
@@ -1291,14 +1230,7 @@
         {
           "name": "max_scan",
           "type": "integer",
-          "required": false,
-          "default": "100000"
-        },
-        {
-          "name": "timeout_seconds",
-          "type": "integer",
-          "required": false,
-          "default": "5"
+          "required": false
         }
       ]
     },
@@ -1338,14 +1270,7 @@
         {
           "name": "max_scan",
           "type": "integer",
-          "required": false,
-          "default": "100000"
-        },
-        {
-          "name": "timeout_seconds",
-          "type": "integer",
-          "required": false,
-          "default": "5"
+          "required": false
         }
       ]
     },
@@ -1361,14 +1286,7 @@
         {
           "name": "max_scan",
           "type": "integer",
-          "required": false,
-          "default": "100000"
-        },
-        {
-          "name": "timeout_seconds",
-          "type": "integer",
-          "required": false,
-          "default": "5"
+          "required": false
         },
         {
           "name": "limit",

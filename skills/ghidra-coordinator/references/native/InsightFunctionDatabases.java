@@ -15,7 +15,6 @@ import ghidra.features.bsim.query.file.BSimH2FileDBConnectionManager;
 import ghidra.util.task.*;
 import java.nio.file.*;
 import java.util.*;
-import java.util.concurrent.TimeUnit;
 
 /** Genuine FID and embedded BSim/H2; no custom hash results are relabeled as database matches. */
 class InsightFunctionDatabases {
@@ -48,17 +47,17 @@ class InsightFunctionDatabases {
         if(p.has("function")){var address=program.getAddressFactory().getAddress(text(p,"function"));Function function=address==null?null:program.getFunctionManager().getFunctionAt(address);
             if(function==null)throw new IllegalArgumentException("No function starts at the query address");
             if(service.hashFunction(function)==null)return Map.of("engine","ghidra.FidService.processProgram","items",List.of(),"complete",false,"no_match",false,"diagnostic","Function has insufficient native FID hash input");}
-        float threshold=p.has("threshold")?p.get("threshold").getAsFloat():service.getDefaultScoreThreshold();int limit=p.has("limit")?p.get("limit").getAsInt():100;
-        List<Object> rows=new ArrayList<>();int total=0,queried=0;List<Object> libraries;
+        float threshold=p.has("threshold")?p.get("threshold").getAsFloat():service.getDefaultScoreThreshold();
+        List<Object> rows=new ArrayList<>();int queried=0;List<Object> libraries;
         try(FidDB database=file.getFidDB(false)){libraries=database.getAllLibraries().stream().map(value->(Object)library(value)).toList();}
         try(FidQueryService query=service.openFidQueryService(program.getLanguage(),false)){
             for(FidSearchResult result:service.processProgram(program,query,threshold,monitor)){
                 if(p.has("function")&&!result.function.getEntryPoint().equals(program.getAddressFactory().getAddress(text(p,"function"))))continue;queried++;
-                for(FidMatch match:result.matches){total++;if(rows.size()<limit)rows.add(Map.of("address",result.function.getEntryPoint().toString(),"name",match.getFunctionRecord().getName(),"library",library(match.getLibraryRecord()),
+                for(FidMatch match:result.matches){rows.add(Map.of("address",result.function.getEntryPoint().toString(),"name",match.getFunctionRecord().getName(),"library",library(match.getLibraryRecord()),
                     "score",match.getOverallScore(),"mode",match.getPrimaryFunctionMatchMode().toString(),"primary_code_units",match.getPrimaryFunctionCodeUnitScore(),"child_code_units",match.getChildFunctionCodeUnitScore(),"parent_code_units",match.getParentFunctionCodeUnitScore()));}
             }
         }
-        return Map.of("engine","ghidra.FidService.processProgram","libraries",libraries,"items",rows,"total",total,"complete",rows.size()==total,"no_match",total==0,"functions_with_results",queried,"score_semantics","Native matching code-unit scores, not probabilities.");
+        return Map.of("engine","ghidra.FidService.processProgram","libraries",libraries,"items",rows,"total",rows.size(),"complete",true,"no_match",rows.isEmpty(),"functions_with_results",queried,"score_semantics","Native matching code-unit scores, not probabilities.");
     }
     static void check(FunctionDatabase database,Object result)throws Exception{if(result==null)throw new IllegalStateException("Native BSim query failed: "+database.getLastError().category);}
     static Map<String,Object> information(FunctionDatabase database){var info=database.getInfo();return Map.of("name",info.databasename,"layout_version",info.layout_version,"signature_major",info.major,"signature_minor",info.minor,"settings",Integer.toUnsignedString(info.settings),"engine","Ghidra BSim/H2");}
@@ -82,7 +81,7 @@ class InsightFunctionDatabases {
             try(var resource=new SignatureResource(signatures(program,database,monitor,p))){GenSignatures generator=resource.value;
                 if(build){InsertRequest request=new InsertRequest();request.manage=generator.getDescriptionManager();check(database,database.query(request));return Map.of("state","exported","format","BSim/H2","database",information(database),"source_sha256",program.getExecutableSHA256(),"functions",program.getFunctionManager().getFunctionCount());}
                 QueryNearest request=new QueryNearest();request.manage=generator.getDescriptionManager();request.thresh=p.has("similarity")?p.get("similarity").getAsDouble():0.7;request.signifthresh=p.has("significance")?p.get("significance").getAsDouble():0;
-                request.max=p.has("limit")?p.get("limit").getAsInt():20;request.vectormax=1000;var response=(ResponseNearest)database.query(request);check(database,response);
+                request.max=p.has("limit")?p.get("limit").getAsInt():20;var response=(ResponseNearest)database.query(request);check(database,response);
                 List<Object> rows=new ArrayList<>();int total=0;for(var result:response.result){total+=result.getTotalCount();for(var note:result){var function=note.getFunctionDescription();rows.add(Map.of("query_name",result.getBase().getFunctionName(),"query_address","0x"+Long.toUnsignedString(result.getBase().getAddress(),16),
                         "name",function.getFunctionName(),"address","0x"+Long.toUnsignedString(function.getAddress(),16),"executable_md5",function.getExecutableRecord().getMd5(),"similarity",note.getSimilarity(),"significance",note.getSignificance()));}}
                 return Map.of("engine","Ghidra BSim QueryNearest","database",information(database),"items",rows,"total",total,"complete",response.totalfunc>0&&rows.size()==total,"no_match",response.totalfunc>0&&rows.isEmpty(),"queried_functions",response.totalfunc,"score_semantics","Native weighted feature similarity and significance, not probabilities.");
@@ -91,12 +90,10 @@ class InsightFunctionDatabases {
     }
     static class SignatureResource implements AutoCloseable{final GenSignatures value;SignatureResource(GenSignatures value){this.value=value;}public void close(){value.dispose();}}
     static Object run(JsonObject p)throws Exception{
-        String operation=text(p,"operation");TimeoutTaskMonitor monitor=TimeoutTaskMonitor.timeoutIn(90,TimeUnit.SECONDS);
-        try{
-            if(operation.equals("fid-build"))return fidBuild(p,monitor);
-            Object consumer=new Object();var db=PackedDatabase.getPackedDatabase(Path.of(text(p,"snapshot")).toFile(),true,monitor).open(monitor);ProgramDB program=new ProgramDB(db,OpenMode.IMMUTABLE,monitor,consumer);
-            try{return switch(operation){case "fid-query"->fidQuery(program,p,monitor);case "bsim-build"->bsim(program,p,monitor,true);case "bsim-query"->bsim(program,p,monitor,false);default->throw new IllegalArgumentException("Unknown native function database operation");};
-            }finally{program.release(consumer);}
-        }finally{monitor.finished();}
+        String operation=text(p,"operation");TaskMonitor monitor=TaskMonitor.DUMMY;
+        if(operation.equals("fid-build"))return fidBuild(p,monitor);
+        Object consumer=new Object();var db=PackedDatabase.getPackedDatabase(Path.of(text(p,"snapshot")).toFile(),true,monitor).open(monitor);ProgramDB program=new ProgramDB(db,OpenMode.IMMUTABLE,monitor,consumer);
+        try{return switch(operation){case "fid-query"->fidQuery(program,p,monitor);case "bsim-build"->bsim(program,p,monitor,true);case "bsim-query"->bsim(program,p,monitor,false);default->throw new IllegalArgumentException("Unknown native function database operation");};
+        }finally{program.release(consumer);}
     }
 }

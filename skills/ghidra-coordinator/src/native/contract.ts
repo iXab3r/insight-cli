@@ -43,6 +43,11 @@ export interface NativeWorker {
   update?(repository:RepositoryRef):Promise<{state:'updated'|'current';version:number}|NativeConflict|undefined>;
   /** True when the open program has edits not yet saved into the working copy. Optional for fakes. */
   changed?():Promise<boolean>;
+  /**
+   * Ghidra's Auto Version Tracking from the program GZF `source` into the open program, saved into the working copy;
+   * `root` is an empty directory for the temporary source project (#195). Optional for fakes.
+   */
+  track?(source:string,root:string):Promise<Record<string,unknown>>;
 }
 
 /** Explicit loader choices for the first import of a program (all optional). */
@@ -65,7 +70,7 @@ export interface NativeGhidra {
    * Atomic first-writer-wins: if the item already exists (another machine won), the local import is
    * discarded and the result is 'exists'.
    */
-  importPublish(input:{repository:RepositoryRef;file:string;programPath:string;name:string;analysis:boolean;timeoutSeconds?:number;loader?:LoaderInputs}):
+  importPublish(input:{repository:RepositoryRef;file:string;programPath:string;name:string;analysis:boolean;loader?:LoaderInputs}):
     Promise<{state:'published'|'exists';version:number}>;
   /**
    * Ensures the working copy holds a checkout of programPath. Idempotent: an existing copy is kept,

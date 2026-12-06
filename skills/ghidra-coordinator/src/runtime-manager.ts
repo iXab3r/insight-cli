@@ -47,9 +47,9 @@ export class RuntimeManager {
   if(home&&(!native||!existsSync(native)))missing.push('decompiler');if(version&&version!=='12.1.2')missing.push('compatible_ghidra');
   let lastCheck;try{lastCheck=JSON.parse(await readFile(join(this.root,'last-check.json'),'utf8'));}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
   const installations=[];let stages:string[]=[];
-  try{for(const name of (await readdir(join(this.root,'installations'))).slice(0,100)){if(!/^[a-f0-9]{64}$/.test(name))continue;const path=join(this.root,'installations',name);
+  try{for(const name of await readdir(join(this.root,'installations'))){if(!/^[a-f0-9]{64}$/.test(name))continue;const path=join(this.root,'installations',name);
    if(existsSync(join(path,'ready.json'))){const ready=object(JSON.parse(await readFile(join(path,'ready.json'),'utf8')));installations.push({id:name,selected:name===selected?.id,ghidraVersion:ready.ghidraVersion,verifiedAt:ready.verifiedAt});}}}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
-  try{stages=(await readdir(join(this.root,'stages'))).slice(0,100);}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
+  try{stages=await readdir(join(this.root,'stages'));}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
   return {state:missing.length?'not_ready':'installed',mode:selected?.mode??(home||java?'external':'unconfigured'),recommended:'managed',ghidraVersion:version,java,ghidraHome:home,
    ...(selected?{installation:selected.id,fingerprint:selected.fingerprint}:{}),missing,capabilities:{headless:!missing.length,decompiler:!missing.length,gui:!missing.length,
    debugger:managedGhidraDebugger()?{backend:'managed-lldb',runtime:await ghidraDebuggerInstaller(this.c).status(),requires:'OS debugger authorization',checkedBy:'ghidra doctor'}:process.platform==='darwin'?{backend:'system-lldb',requires:'Apple developer tools and OS debugger authorization',checkedBy:'ghidra doctor'}:{backend:'host-debugger',checkedBy:'ghidra doctor'}},
@@ -122,7 +122,7 @@ export class RuntimeManager {
   await mkdir(root,{recursive:true,mode:0o700});const classes=await nativeHelpers(root,inputs,this.c),log=join(root,'doctor.log');
   let output;
   try{output=await runTool(this.c,{tool:'ghidra',role:'doctor',installation:inputs.fingerprint,executable:inputs.java,arguments:['-Djava.awt.headless=true','-Dghidra.home='+inputs.ghidraHome,...nativeJvmDirectories(root),'-cp',classes+delimiter+inputs.classpath,'InsightRuntimeDoctor'],
-    cwd:root,environment:{PATH:dirname(inputs.java),HOME:root,TMPDIR:root},timeoutMs:90000,maxOutputBytes:1024*1024});}
+    cwd:root,environment:{PATH:dirname(inputs.java),HOME:root,TMPDIR:root}});}
   catch(error){await runtimeWrite(log,{failure:String((error as {stderr?:string}).stderr??error)});fail('configuration','Native decompiler probe failed; the diagnostic stage is retained.',{diagnostics:log});}
   const value=object(JSON.parse(output.stdout));if(value.state!=='ready'||value.decompiler!==true||value.expectedReturn!==42)fail('partial','Native decompiler probe did not verify its expected result.');
   return value;
@@ -132,7 +132,7 @@ export class RuntimeManager {
   const inputs=await nativeInputs(values,undefined,this.c),native=await this.probe(inputs,root);let debuggerCheck:Record<string,unknown>={state:'host_specific'};
   if(managedGhidraDebugger())try{const selected=await ghidraDebuggerInstaller(this.c).selected();debuggerCheck={...(await ghidraDebuggerInstaller(this.c).doctor()),backend:'managed-lldb',installation:selected.id};}
   catch{debuggerCheck={state:'missing',backend:'managed-lldb',reason:'Run insight-cli ghidra install to prepare or repair its LLDB/Python runtime'};}
-  else if(process.platform==='darwin')try{const checked=await runTool(this.c,{tool:'ghidra',role:'debugger-doctor',executable:'/usr/bin/lldb',arguments:['--no-lldbinit','--batch','-o','script import lldb,sys; print("INSIGHT_LLDB_PYTHON_OK")'],environment:{PATH:'/usr/bin:/bin',HOME:root,TMPDIR:root},timeoutMs:30000,maxOutputBytes:65536});
+  else if(process.platform==='darwin')try{const checked=await runTool(this.c,{tool:'ghidra',role:'debugger-doctor',executable:'/usr/bin/lldb',arguments:['--no-lldbinit','--batch','-o','script import lldb,sys; print("INSIGHT_LLDB_PYTHON_OK")'],environment:{PATH:'/usr/bin:/bin',HOME:root,TMPDIR:root}});
    debuggerCheck={state:checked.stdout.includes('INSIGHT_LLDB_PYTHON_OK')?'ready':'missing',backend:'system-lldb'};
   }catch{debuggerCheck={state:'missing',backend:'system-lldb',reason:'Apple developer tools or debugger authorization is unavailable'};}
   const result={state:'verified',fingerprint:inputs.fingerprint,ghidraVersion:inputs.ghidraVersion,checkedAt:new Date().toISOString(),headless:native.headless,decompiler:native.decompiler,debugger:debuggerCheck,diagnostics:root};

@@ -25,8 +25,8 @@ export function object(value:unknown):Record<string,unknown> {
   if(!value||typeof value!=='object'||Array.isArray(value))fail('invalid','Expected a JSON object.');
   return value as Record<string,unknown>;
 }
-export function array(value:unknown,max:number):unknown[] {
-  if(!Array.isArray(value)||value.length>max)fail('invalid',`Expected an array of at most ${max} entries.`);
+export function array(value:unknown,max=Number.POSITIVE_INFINITY):unknown[] {
+  if(!Array.isArray(value)||value.length>max)fail('invalid',max===Number.POSITIVE_INFINITY?'Expected an array.':`Expected an array of at most ${max} entries.`);
   return value;
 }
 export function sha(value:unknown):string {
@@ -67,13 +67,12 @@ export interface Task {
 export type TaskKind='reconstruct'|'review'|'discover';
 export const taskKinds:readonly TaskKind[]=['reconstruct','review','discover'];
 export interface DiscoverScope {strategy:'breadth'|'depth';direction:'callees'|'callers'|'both';maxDepth:number;maxFunctions:number}
-export const discoverLimits={maxDepth:16,maxFunctions:500,edges:10000,frontier:5000,recommended:50,reportBytes:2*1024*1024};
-/** Traversal parameters; defaults are breadth-first callees, depth 2, at most 50 functions. Roots are at depth 0. */
+/** Traversal parameters; defaults are breadth-first callees, depth 2, 50 functions. Roots are at depth 0. */
 export function discoverScope(value:Record<string,unknown>):DiscoverScope {
   const strategy=value.strategy??'breadth',direction=value.direction??'callees';
   if(strategy!=='breadth'&&strategy!=='depth')fail('invalid','Discovery strategy is breadth or depth.');
   if(direction!=='callees'&&direction!=='callers'&&direction!=='both')fail('invalid','Discovery direction is callees, callers or both.');
-  return {strategy,direction,maxDepth:integer(value.maxDepth??2,0,discoverLimits.maxDepth),maxFunctions:integer(value.maxFunctions??50,1,discoverLimits.maxFunctions)};
+  return {strategy,direction,maxDepth:integer(value.maxDepth??2,0,Number.MAX_SAFE_INTEGER),maxFunctions:integer(value.maxFunctions??50,1,Number.MAX_SAFE_INTEGER)};
 }
 const functionPattern=/^fn:([a-f0-9]{64}):([0-9a-f]{8})$/;
 /** A full module hash plus RVA, in the form work import gives it; the module must be the project's. */
@@ -107,17 +106,17 @@ export function discoveryReport(value:unknown,expected:{task:string;binarySha256
   for(const root of expected.roots)if(visited.find(v=>v.id===root)?.depth!==0)fail('scope','Every root is visited at depth 0.',{root});
   if(visited.some(v=>v.depth===0&&!expected.roots.includes(v.id)))fail('scope','Only the assigned roots sit at depth 0.');
   const edgeKeys=new Set<string>();
-  const edges=array(report.edges,discoverLimits.edges).map((row,i)=>{
+  const edges=array(report.edges).map((row,i)=>{
     const edge=object(row),field=`edges[${i}]`,source=discoveredFunction(edge.source,expected.binarySha256,field+'.source');
     const target=discoveredFunction(edge.target,expected.binarySha256,field+'.target');
     if(edge.kind!=='direct'&&edge.kind!=='indirect')fail('invalid',`${field}.kind is direct or indirect.`);
-    string(edge.evidence,4000);
+    string(edge.evidence,Infinity);
     if(!seen.has(source)&&!seen.has(target))fail('scope',`${field} touches no visited function.`);
     const key=source+'>'+target+'>'+edge.kind;if(edgeKeys.has(key))fail('invalid',`${field} repeats an edge.`);edgeKeys.add(key);
     return edge;
   });
   const reasons=['depth-limit','function-limit','unresolved-indirect','external'];
-  const frontier=array(report.frontier,discoverLimits.frontier).map((row,i)=>{
+  const frontier=array(report.frontier).map((row,i)=>{
     const entry=object(row),field=`frontier[${i}]`;
     if(typeof entry.reason!=='string'||!reasons.includes(entry.reason))fail('invalid',`${field}.reason is one of ${reasons.join(', ')}.`);
     const from=discoveredFunction(entry.from,expected.binarySha256,field+'.from');
@@ -125,7 +124,7 @@ export function discoveryReport(value:unknown,expected:{task:string;binarySha256
     if(entry.reason==='depth-limit'||entry.reason==='function-limit')discoveredFunction(entry.function,expected.binarySha256,field+'.function');
     else if(entry.reason==='external')string(entry.function,512);
     else if(entry.function!==undefined)string(entry.function,512);
-    string(entry.evidence,4000);return entry;
+    string(entry.evidence,Infinity);return entry;
   });
   // Every non-root visit is reached by a reported edge from the level above, in the assigned direction. Breadth-first
   // depths are also the shortest such distance from the roots; a depth-first walk may reach a function by a longer path.
@@ -147,8 +146,8 @@ export function discoveryReport(value:unknown,expected:{task:string;binarySha256
     if(entry.reason==='depth-limit'&&depth.get(String(entry.from))!==expected.scope.maxDepth)fail('scope',`${field}: a depth limit is reached only from depth ${expected.scope.maxDepth}.`);
     if(entry.reason==='function-limit'&&visited.length!==expected.scope.maxFunctions)fail('scope',`${field}: a function limit is reached only with ${expected.scope.maxFunctions} visited functions.`);
   }
-  string(report.summary,8000);
-  const recommended=array(report.recommended??[],discoverLimits.recommended).map((x,i)=>discoveredFunction(x,expected.binarySha256,`recommended[${i}]`));
+  string(report.summary,Infinity);
+  const recommended=array(report.recommended??[]).map((x,i)=>discoveredFunction(x,expected.binarySha256,`recommended[${i}]`));
   return {model:{source:String(model.source),revision:String(model.revision)},visited:visited.length,edges:edges.length,frontier:frontier.length,
     maxDepthReached:Math.max(...visited.map(v=>v.depth)),recommended};
 }
@@ -164,7 +163,7 @@ export function functionIdentity(binarySha:string,at:number):string {
 export function definition(value:unknown,binarySha:string):WorkFunction {
   const entry=object(value),at=rva(entry.rva),risk=entry.risk??'unknown';
   if(!['normal','high','unknown'].includes(String(risk)))fail('invalid','Unknown risk classification.');
-  const resources=array(entry.resources??[],64).map(x=>string(x,256));
+  const resources=array(entry.resources??[]).map(x=>string(x,256));
   if(resources.some(x=>!/^[-a-zA-Z0-9_:.\/]+$/.test(x)))fail('invalid','Malformed ownership resource key.');
   return {id:functionIdentity(binarySha,at),rva:at,name:string(entry.name),risk:risk as WorkFunction['risk'],
     resources:[...new Set(resources)].sort(),stage:'discovered',version:1,
@@ -178,10 +177,10 @@ export function passport(value:unknown,at='contract'):Record<string,unknown> {
   const check=(field:string,expected:string,action:()=>unknown)=>{
     try{action();}catch{fail('invalid',`Passport field ${field} must be ${expected}.`,{field,expected,textFields:passportTextFields,listFields:passportListFields});}
   };
-  for(const key of passportTextFields)check(`${at}.${key}`,'a non-empty single-line string of at most 8000 characters (not an array)',()=>string(result[key],8000));
+  for(const key of passportTextFields)check(`${at}.${key}`,'a non-empty single-line string (not an array)',()=>string(result[key],Infinity));
   for(const key of passportListFields){
-    check(`${at}.${key}`,'an array of at most 200 strings',()=>array(result[key],200));
-    (result[key] as unknown[]).forEach((x,i)=>check(`${at}.${key}[${i}]`,'a non-empty single-line string of at most 4000 characters',()=>string(x,4000)));
+    check(`${at}.${key}`,'an array of strings',()=>array(result[key]));
+    (result[key] as unknown[]).forEach((x,i)=>check(`${at}.${key}[${i}]`,'a non-empty single-line string',()=>string(x,Infinity)));
   }
   return result;
 }

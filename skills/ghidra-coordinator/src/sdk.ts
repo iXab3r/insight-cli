@@ -3,7 +3,6 @@ import {sdkOperations} from './sdk-contracts.js';
 import {option,key,parsed,selectedOptions} from './arguments.js';
 import {Research,scope,address,number} from './research.js';
 import {id,fail,object,text} from './model.js';
-import {stat} from 'node:fs/promises';
 import {resolve} from 'node:path';
 
 export function sdkInputs(operation:string,p:Record<string,unknown>) {
@@ -32,8 +31,7 @@ export function sdkInputs(operation:string,p:Record<string,unknown>) {
     (typeof p[name]!=='string'||! /^(?:[a-fA-F0-9]{2}){1,4096}$/.test(p[name] as string)))fail('invalid',name+' needs 1–4096 complete hex bytes.');
   if(operation==='patch-bytes'&&String(p.expect_hex).length!==String(p.bytes_hex).length)fail('invalid','Expected and replacement lengths must match.');
   for(const name of ['expect_sha256','second_sha256'])if(p[name]!==undefined&&! /^[a-f0-9]{64}$/.test(String(p[name])))fail('invalid','Memory preconditions require SHA256.');
-  for(const name of ['expect_size','second_size'])if(p[name]!==undefined)p[name]=number(p[name],16777216,1);
-  for(const [name,max]of [['max_ranges',1000],['max_ops',10000],['timeout_seconds',120]] as const)if(p[name]!==undefined)p[name]=number(p[name],max,1);
+  for(const name of ['expect_size','second_size'])if(p[name]!==undefined)p[name]=number(p[name],Number.MAX_SAFE_INTEGER,1);
   if(p.instructions!==undefined&&(!Array.isArray(p.instructions)||!p.instructions.length||p.instructions.length>64||p.instructions.some(v=>typeof v!=='string'||v.length>512||/[\r\n\0]/.test(v))))fail('invalid','Assembly requires 1–64 bounded instruction strings.');
   if(operation==='library-update'&&p.new_name===undefined&&p.path===undefined)fail('invalid','Supply a library name or path update.');
   if(operation.startsWith('context-')&&p.end_address!==undefined){
@@ -54,13 +52,12 @@ export function sdkCommands(research:(c:CommandContext)=>Research):CommandDefini
       for(const parameter of entry.params){const value=o[key(parameter.name)];if(value!==undefined)p[parameter.name]=parsed(parameter,value);else if(parameter.required)fail('invalid','Missing '+parameter.name);}
       sdkInputs(entry.operation,p);const api=research(c),operation='/sdk/'+entry.operation;
       if(entry.operation==='type-archive-import'){
-        const input=resolve(c.cwd,String(p.input));if((await stat(input)).size>67108864)fail('limit','Type archive exceeds 64 MiB.');delete p.input;p.input_path=input;
+        const input=resolve(c.cwd,String(p.input));delete p.input;p.input_path=input;
       }
       if(entry.write)return api.mutate(selected,operation,p);
       // Without --other-target a comparison uses the version this working copy is based on.
       const other=entry.pair?o.otherTarget===undefined?'base' as const:{session:o.otherSession===undefined?selected.session:id(o.otherSession),target:id(o.otherTarget)}:undefined;
       const value=object(other?await api.crossRead(selected,other,operation,p):await api.read(selected,operation,p));
-      if(Buffer.byteLength(JSON.stringify(value))>1048576)fail('limit','SDK result exceeds 1 MiB; narrow the operation.');
       return {...selected,...(other?{other}:{}),value};
     },{permission:entry.write?'Destructive':Permission.ReadOnly,options:[...selectedOptions,...entry.params.map(option),
       ...(entry.pair?[{flags:'--other-target <id>',description:'Second context target (default: compare with the base version of this working copy)'},{flags:'--other-session <id>',description:'Second session (default selected session)'}]:[])]}));

@@ -19,7 +19,7 @@ import type {HubRuntime} from './ghidra.js';
 import {hubError,hubUrl,objectKey,readHubSettings} from './settings.js';
 import {send,type HttpReply} from '../http.js';
 
-const codes=['hub.unavailable','hub.incompatible','hub.not_found','hub.invalid','hub.runtime_mismatch','hub.runtime_missing','hub.frozen','hub.moved'];
+const codes=['hub.unavailable','hub.refused','hub.incompatible','hub.not_found','hub.invalid','hub.runtime_mismatch','hub.runtime_missing','hub.frozen','hub.moved'];
 
 /** A value, or a function that computes it when it is first needed. */
 export type Lazy<T>=T|(()=>T);

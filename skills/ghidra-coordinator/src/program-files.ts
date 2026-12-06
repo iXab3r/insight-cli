@@ -64,12 +64,12 @@ export function programFileCommands(service:(c:CommandContext)=>ProgramFiles):Co
       {library:text(o.library,512),...(kind==='fid'?{version:text(o.libraryVersion,128)}:{})},directory(c,o)),
       {permission:Permission.Update,options:[...outputs,{flags:'--library <name>',description:'Native library/database name',required:true},...(kind==='fid'?[{flags:'--library-version <version>',description:'Native library version',required:true}]:[])]}));
     databases.push(command(kind+'-query','Query a native '+kind.toUpperCase()+' database with the working copy',({options:o},c)=>{
-      const p:Record<string,unknown>={limit:number(o.limit,1000,1)};if(o.function!==undefined)p.function=address(o.function);
+      const p:Record<string,unknown>=kind==='bsim'?{limit:number(o.limit,2147483647,1)}:{};if(o.function!==undefined)p.function=address(o.function);
       if(kind==='fid'){const threshold=Number(o.threshold);if(!Number.isFinite(threshold)||threshold<0||threshold>100000)fail('invalid','FID threshold must be 0–100000 native code units.');p.threshold=threshold;}
       else{const similarity=Number(o.similarity),significance=Number(o.significance);if(!Number.isFinite(similarity)||similarity<0||similarity>1||!Number.isFinite(significance)||significance<0||significance>1000000)fail('invalid','Invalid native BSim similarity/significance threshold.');p.similarity=similarity;p.significance=significance;}
       return service(c).databaseQuery(scope(o),kind+'-query' as 'fid-query'|'bsim-query',resolve(c.cwd,text(o.database,4096)),p);
     },{permission:Permission.ReadOnly,options:[...selectedOptions,{flags:'--database <file>',description:'Native FID or BSim/H2 database file',required:true},
-      {flags:'--function <address>',description:'Exact function entry',...(kind==='bsim'?{required:true}:{})},{flags:'--limit <count>',description:'Maximum returned matches',defaultValue:20},
+      {flags:'--function <address>',description:'Exact function entry',...(kind==='bsim'?{required:true}:{})},...(kind==='bsim'?[{flags:'--limit <count>',description:'Nearest matches per function (BSim max)',defaultValue:20}]:[]),
       ...(kind==='fid'?[{flags:'--threshold <score>',description:'Native matching code-unit threshold',defaultValue:14.6}]:[{flags:'--similarity <number>',description:'Native feature similarity 0–1',defaultValue:0.7},{flags:'--significance <number>',description:'Native feature significance',defaultValue:0}])]}));
   }
   return [
@@ -84,14 +84,14 @@ export function programFileCommands(service:(c:CommandContext)=>ProgramFiles):Co
       command('exporters','Installed exporters and their options for this program',({options:o},c)=>service(c).exporters(scope(o)),{permission:Permission.ReadOnly,options:selectedOptions}),
       command('export','Export the working copy with an explicit native exporter',({options:o},c)=>{
         const p:Record<string,unknown>={exporter:text(o.exporter,512),options:object(json(o.options))};
-        if(o.ranges!==undefined){const ranges=json(o.ranges);if(!Array.isArray(ranges)||!ranges.length||ranges.length>64)fail('invalid','Export ranges require 1–64 start/end objects.');p.ranges=ranges;}
+        if(o.ranges!==undefined){const ranges=json(o.ranges);if(!Array.isArray(ranges)||!ranges.length)fail('invalid','Export ranges require at least one start/end object.');p.ranges=ranges;}
         return service(c).write(scope(o),'export',p,directory(c,o));
       },{permission:Permission.Update,options:[...outputs,{flags:'--exporter <id>',description:'Native exporter name or class',required:true},{flags:'--options <json>',description:'Named primitive exporter options',defaultValue:'{}'},
         {flags:'--ranges <json>',description:'Address ranges with start/end; the exporter must support restricted output'}]}),
     ]),
     command('types','Native type archives',[
-      command('archive-export','Export 1–256 type paths to a new GDT archive',({options:o},c)=>{
-        const types=json(o.types);if(!Array.isArray(types)||!types.length||types.length>256||types.some(v=>typeof v!=='string'||!v.startsWith('/')))fail('invalid','Types must be 1–256 absolute type paths.');
+      command('archive-export','Export type paths to a new GDT archive',({options:o},c)=>{
+        const types=json(o.types);if(!Array.isArray(types)||!types.length||types.some(v=>typeof v!=='string'||!v.startsWith('/')))fail('invalid','Types must be a nonempty array of absolute type paths.');
         return service(c).write(scope(o),'archive-export',{types},directory(c,o));
       },{permission:Permission.Update,options:[...outputs,{flags:'--types <json>',description:'JSON array of type paths',required:true}]}),
     ]),

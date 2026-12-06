@@ -11,14 +11,13 @@ import java.util.*;
 public class InsightCodeReferences extends GhidraScript {
   static final String ALGORITHM="x86-64-code-reference-candidates-v1";
   static final List<String> FORMS=List.of("call-rel32","lea-rip","mov-rip","call-rip-slot");
-  JsonObject p; long deadline,started; int bytesRead,tested,visited,maxBytes,maxCandidates,limit;
+  JsonObject p; long started; int bytesRead,tested,visited,maxBytes,maxCandidates,limit;
   String reason="exhausted"; Address next; Set<Address> targets=new HashSet<>(); List<String> forms=new ArrayList<>();
   List<Object> matches=new ArrayList<>();
   Map<String,Object> map(Object... pairs){Map<String,Object> m=new LinkedHashMap<>();for(int i=0;i<pairs.length;i+=2)m.put((String)pairs[i],pairs[i+1]);return m;}
   int number(String k,int d,int min,int max){int v=p.has(k)?p.get(k).getAsInt():d;if(v<min||v>max)throw new IllegalArgumentException(k+" outside supported bounds");return v;}
   Address address(String s){if(!s.matches("[a-fA-F0-9]{1,16}"))throw new IllegalArgumentException("Default-space 64-bit hexadecimal address required");return currentProgram.getAddressFactory().getDefaultAddressSpace().getAddress(Long.parseUnsignedLong(s,16));}
   String hex(Address a){return Long.toUnsignedString(a.getOffset(),16);}
-  boolean expired()throws Exception{monitor.checkCancelled();return System.nanoTime()>=deadline;}
   record Encoding(String form,int length,int operand,int bits,int delta,String role){}
   Encoding encoding(byte[] b,int start){
     int i=start,rex=0;boolean word=false;
@@ -59,10 +58,9 @@ public class InsightCodeReferences extends GhidraScript {
     var ts=p.getAsJsonArray("targets");if(ts.size()<1||ts.size()>64)throw new IllegalArgumentException("Select 1..64 targets");for(var t:ts)if(!targets.add(address(t.getAsString())))throw new IllegalArgumentException("Duplicate target");
     var fs=p.getAsJsonArray("forms");for(String f:FORMS)for(var v:fs)if(f.equals(v.getAsString()))forms.add(f);if(forms.isEmpty()||new HashSet<>(forms).size()!=fs.size()||forms.size()!=fs.size())throw new IllegalArgumentException("Unsupported or duplicate form");
     maxBytes=number("max_bytes",4194304,15,16777216);maxCandidates=number("max_candidates",200000,1,1000000);limit=number("limit",100,1,1000);
-    started=System.nanoTime();deadline=started+number("timeout_seconds",5,1,30)*1000000000L;
+    started=System.nanoTime();
     List<Address[]> runs=new ArrayList<>();var blocks=currentProgram.getMemory().getBlocks();Arrays.sort(blocks,Comparator.comparing(MemoryBlock::getStart));
     for(var block:blocks){
-      if(expired()){reason="timeout";next=from;return result(from,through);}
       if(!block.isInitialized()||!block.isExecute()||!block.getStart().getAddressSpace().equals(from.getAddressSpace())||block.getEnd().compareTo(from)<0||block.getStart().compareTo(through)>0)continue;
       Address a=block.getStart().compareTo(from)<0?from:block.getStart(),z=block.getEnd().compareTo(through)>0?through:block.getEnd();
       if(!runs.isEmpty()&&a.equals(runs.getLast()[1].next()))runs.getLast()[1]=z;
@@ -73,7 +71,6 @@ public class InsightCodeReferences extends GhidraScript {
       var run=runs.get(runIndex);Address at=run[0];
       while(at.compareTo(run[1])<=0){
         next=at;
-        if(expired()){reason="timeout";break outer;}
         int remaining=maxBytes-bytesRead;long available=run[1].subtract(at)+1;
         if(remaining<Math.min(15,available)){reason="byte_limit";break outer;}
         int count=(int)Math.min(Math.min(65550,available),remaining);byte[] data=new byte[count];
@@ -81,7 +78,6 @@ public class InsightCodeReferences extends GhidraScript {
         int positions=count==available?count:count-14;
         for(int i=0;i<positions;i++){
           Address here=at.addNoWrap(i);next=here;
-          if(expired()){reason="timeout";break outer;}
           Encoding e=encoding(data,i);
           if(e!=null&&forms.contains(e.form)){
             if(visited==maxCandidates){reason="candidate_limit";break outer;}

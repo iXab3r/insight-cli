@@ -114,9 +114,8 @@ test('a discovery report is bounded and bound to its task, module, roots and tra
   refused({frontier:[{reason:'function-limit',from:f.id(2),function:f.id(5),evidence:'x'}],visited:[visit(f.id(0),0),visit(f.id(1),0),visit(f.id(2),1)],
     edges:[{source:f.id(0),target:f.id(2),kind:'direct',evidence:'x'}]},/only with 4 visited/);
   refused({frontier:[{reason:'external',from:f.id(1),evidence:'import thunk'}]},/single-line string/);
-  assert.throws(()=>f.mutate(()=>f.store.submitDiscovery(task.id,'scout',task.fence,report(f,task.id),{...artifact,size:2*1024*1024+1})),/at most 2097152 bytes/);
   assert.throws(()=>discoverScope({strategy:'random'}),/breadth or depth/);
-  assert.throws(()=>discoverScope({maxFunctions:501}),/1\.\.500/);
+  assert.equal(discoverScope({maxFunctions:501,maxDepth:17}).maxFunctions,501);
   assert.throws(()=>f.mutate(()=>f.store.next('demo','x',10,'discover',600,undefined,undefined,discoverScope({}))),/explicit root/);
   assert.throws(()=>f.mutate(()=>f.store.next('demo','x',10,'reconstruct',600,undefined,undefined,discoverScope({}))),/only to --kind discover/);
 });

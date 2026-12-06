@@ -22,8 +22,8 @@ test('stateless continuation normalizes query, inherits controls, rejects select
  const all=referenceRequest({to:'0x002000,1000',scanFrom:'0',scanThrough:'ffffffffffffffff'},who);assert.deepEqual(all.query.targets,['1000','2000']);assert.deepEqual(all.query.forms,referenceForms);
  for(const options of [{to:'1,01'},{forms:'mov-rip,mov-rip'},{forms:'jmp-rel32'},{maxBytes:'14'},{maxCandidates:'1000001'},{scanThrough:'fff'},{to:'ram:2000'},{to:Array(65).fill('1').join(',')}])assert.throws(()=>referenceRequest({to:'2000',scanFrom:'1000',scanThrough:'1fff',...options},who));
 });
-test('the facade keeps the response bound of Ghidra\'s scan result',async()=>{
+test('the facade returns Ghidra\'s scan result whole, with no size limit',async()=>{
  const big=result();(big as any).matches=Array(4000).fill({instruction:'x'.repeat(300)});
  assert.equal(((await inspectCodeReferences({call:async()=>result()} as unknown as ResearchBackend,who,request(),'a'.repeat(64))).value as Record<string,unknown>).algorithm,referenceAlgorithm);
- await assert.rejects(inspectCodeReferences({call:async()=>big} as unknown as ResearchBackend,who,request(),'a'.repeat(64)),/one MiB/);
+ assert.equal((((await inspectCodeReferences({call:async()=>big} as unknown as ResearchBackend,who,request(),'a'.repeat(64))).value as any).matches).length,4000);
 });

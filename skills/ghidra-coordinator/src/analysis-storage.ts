@@ -41,19 +41,19 @@ interface Journal {
 }
 async function inventory(root:string,trees:readonly string[],signal?:AbortSignal){
   const entries:Entry[]=[];
-  async function visit(path:string,depth:number){
-    signal?.throwIfAborted();if(depth>128||entries.length>=1_000_000)fail('limit','Analysis inventory exceeds one million entries or 128 directory levels.');
+  async function visit(path:string){
+    signal?.throwIfAborted();
     const at=join(root,path),st=await lstat(at);
     const base={path,size:st.isFile()?st.size:0,mode:st.mode&0o777};
     if(st.isDirectory()){
-      entries.push({...base,kind:'directory'});for(const name of (await readdir(at)).sort())await visit(path+'/'+name,depth+1);
+      entries.push({...base,kind:'directory'});for(const name of (await readdir(at)).sort())await visit(path+'/'+name);
     }else if(st.isFile())entries.push({...base,kind:'file'});
     else if(st.isSymbolicLink()){
       const target=await realpath(at);if(!analysisTrees.some(tree=>inside(join(root,tree),target)))fail('link','An analysis link escapes the migrated trees; retain and inspect it before migration.');
       entries.push({...base,kind:'link',link:await readlink(at)});
     }else fail('type','Analysis storage contains a special file; no migration was started.');
   }
-  for(const tree of trees)if(await present(join(root,tree)))await visit(tree,0);
+  for(const tree of trees)if(await present(join(root,tree)))await visit(tree);
   return entries;
 }
 /** Membership and sizes: what a copy or retained source must still hold. */

@@ -13,7 +13,7 @@ import {localPaths} from '../core/layout.js';
 import {connectHub} from '../hub/client.js';
 import type {HubClient} from '../hub/contract.js';
 import {ledgerDigest} from '../hub/ledger-store.js';
-import {type Attachment,type DiscoverScope,type Snapshot,array,discoverLimits,discoverScope,fail,identifier,integer,object,parseLease,passportListFields,passportTextFields,rva,sha,string} from './model.js';
+import {type Attachment,type DiscoverScope,type Snapshot,array,discoverScope,fail,identifier,integer,object,parseLease,passportListFields,passportTextFields,rva,sha,string} from './model.js';
 import {packageVersion} from '../package-version.js';
 import {saveDashboard} from './dashboard.js';
 import {LedgerClient,WorkHubs,hubProjectName} from './client.js';
@@ -50,15 +50,15 @@ const kindOption={flags:'--kind <kind>',description:'reconstruct, review or disc
 const traversal:OptionDefinition[]=[
   {flags:'--strategy <strategy>',description:'discover: breadth (BFS, default) or depth (DFS)'},
   {flags:'--direction <direction>',description:'discover: callees (default), callers or both'},
-  {flags:'--max-depth <n>',description:`discover: deepest level, roots are 0 (default 2, at most ${discoverLimits.maxDepth})`},
-  {flags:'--max-functions <n>',description:`discover: most visited functions including roots (default 50, at most ${discoverLimits.maxFunctions})`}];
+  {flags:'--max-depth <n>',description:`discover: deepest level, roots are 0 (default 2)`},
+  {flags:'--max-functions <n>',description:`discover: most visited functions including roots (default 50)`}];
 function traversalOf(o:Record<string,unknown>):DiscoverScope|undefined {
   const given=[o.strategy,o.direction,o.maxDepth,o.maxFunctions].some(value=>value!==undefined);
   if(o.kind!=='discover'){if(given)fail('invalid','--strategy, --direction, --max-depth and --max-functions apply only to --kind discover.');return undefined;}
   return discoverScope(o);
 }
 const pageLimit={flags:'--limit <n>',description:'Maximum rows (1..1000)',defaultValue:100};
-const list=(value:unknown)=>value===undefined?undefined:string(value,16000).split(',');
+const list=(value:unknown)=>value===undefined?undefined:string(value,Infinity).split(',');
 const optionalEpoch=(o:Record<string,unknown>)=>o.epoch===undefined?undefined:identifier(o.epoch);
 async function readJson(path:string){
   try{return JSON.parse(await readFile(path,'utf8')) as unknown;}
@@ -152,7 +152,7 @@ async function importLegacy(ledger:LedgerClient,directory:string,dryRun:boolean,
   try{
     const bundle=join(temporary,'ledger.json');
     await writeFile(bundle,JSON.stringify({schema:1,kind:'insight-ledger',tables:legacy.rows}),{flag:'wx'});
-    const result=await ledger.call<{state:string}>('import-ledger',{artifact:await ledger.upload(bundle,1024*1024*1024)});
+    const result=await ledger.call<{state:string}>('import-ledger',{artifact:await ledger.upload(bundle)});
     return {dryRun:false,state:result.state==='imported'?'imported':'unchanged',...summary};
   }finally{await rm(temporary,{recursive:true,force:true});}
 }
@@ -177,7 +177,7 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
         catch(error){dashboard={state:'stale',message:error instanceof Error?error.message:'View unavailable; rerun work dashboard'};}
       return {result,dashboard};
     },{permission:Permission.Update,options:[...options,hubProject,{flags:'--refresh-dashboard',description:'Also regenerate the profile HTML view'}]});
-  const upload=(l:LedgerClient,c:CommandContext,path:unknown,max?:number)=>l.upload(resolve(c.cwd,string(path)),max);
+  const upload=(l:LedgerClient,c:CommandContext,path:unknown)=>l.upload(resolve(c.cwd,string(path)));
   return [command('work','Shared strict-reconstruction ledger on the hub: fenced assignments, packages, review and read-only progress views',[
     command('timing','Measure reconstruction and independent review from recorded hub events',
       ({options:o},c)=>call(c,'timing',{project:identifier(o.plan),tasks:o.tasks===undefined?undefined:String(o.tasks).split(',')},o),
@@ -197,6 +197,12 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
     command('show','One plan in full: target, version label, tags and the stored plan with its inventory sources',async({options:o},c)=>
       (await hubs.read(c,o.project===undefined?undefined:String(o.project))).call('show',{project:identifier(o.plan)}),
       {permission:Permission.ReadOnly,options:[project,hubProject]}),
+    command('copy','Copy a plan with its whole history from another hub project into --project, beside its plans; the source stays',async({options:o},c)=>{
+      const source=await hubs.read(c,string(o.fromProject,128)),destination=await hubs.read(c,named(o));
+      return destination.call('copy',{source:source.project.id,project:identifier(o.plan),...(o.as===undefined?{}:{as:identifier(o.as)})});
+    },{permission:Permission.Update,options:[project,hubProject,
+      {flags:'--from-project <name>',required:true,description:'Hub project that holds the plan'},
+      {flags:'--as <plan>',description:'Plan id in --project (default: the same id); binds to its target of the plan\'s binary'}]}),
     command('set','Rename a plan, rebind it to a target with the same binary, or add and remove its tags (no revision, no effect on planning)',async({options:o},c)=>
       (await hubs.read(c,o.project===undefined?undefined:String(o.project))).call('set',{project:identifier(o.plan),
         ...(o.name===undefined?{}:{name:o.name}),...(o.target===undefined?{}:{target:String(o.target)}),...(o.addTags===undefined?{}:{addTags:tagList(o.addTags)}),...(o.removeTags===undefined?{}:{removeTags:tagList(o.removeTags)})}),
@@ -239,7 +245,7 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
       {flags:'--reason <text>',description:'Retained evidence/reason for reopening approval',required:true}],async(l,o)=>
         ({project:identifier(o.plan),body:{project:o.plan,function:o.function,sourceSha256:o.sourceSha256,expectVersion:o.expectVersion,reason:o.reason,epoch:o.epoch}})),
     changing('plan','Reserve a small nonoverlapping reconstruction or independent-review slice',[project,revision,epoch,
-      {flags:'--count <n>',description:'Maximum functions, 1..50',defaultValue:10},kindOption,
+      {flags:'--count <n>',description:'Maximum functions',defaultValue:10},kindOption,
       {flags:'--functions <ids>',description:'Optional comma-separated exact function IDs; for discover, the roots'},
       {flags:'--after-rva <hex>',description:'Continue beyond a bounded frontier'},...traversal],async(l,o)=>
         ({project:identifier(o.plan),body:{project:o.plan,expectRevision:o.expectRevision,count:o.count,kind:o.kind,functions:list(o.functions),
@@ -247,7 +253,7 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
     changing('claim','Claim queued or expired work and obtain a fresh fence; claiming your own current lease returns it',[task,worker,ttl],async(l,o)=>
       ({body:{task:o.task,worker:o.worker,ttl:o.ttl}})),
     changing('next','Plan and claim the next slice atomically; returns a lease token',[project,epoch,worker,ttl,
-      {flags:'--count <n>',description:'Maximum functions, 1..50',defaultValue:10},kindOption,
+      {flags:'--count <n>',description:'Maximum functions',defaultValue:10},kindOption,
       {flags:'--functions <ids>',description:'Optional exact function IDs, e.g. the retry list of work.taskCancelled; for discover, the roots'},...traversal],
       async(l,o)=>({project:identifier(o.plan),body:{project:o.plan,worker:o.worker,count:o.count,kind:o.kind,ttl:o.ttl,epoch:o.epoch,functions:list(o.functions),discover:traversalOf(o)}})),
     changing('heartbeat','Extend a still-current lease on the hub clock',[...held,ttl],async(l,o)=>({body:{...leaseOf(o),ttl:o.ttl}})),
@@ -262,19 +268,19 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
       {flags:'--materialize <dir>',description:'New directory: retained source/contract per function plus a ready submission or review manifest'}]}),
     changing('submit','Retain exact reconstruction source and passport for the whole leased slice, or the discovery report of a discover task',[...held,file],async(l,o,c)=>{
       const lease=leaseOf(o),path=resolve(c.cwd,string(o.file)),manifest=object(await readJson(path));
-      if(manifest.kind==='discovery-report')return {body:{...lease,report:await l.upload(path,discoverLimits.reportBytes)}};
+      if(manifest.kind==='discovery-report')return {body:{...lease,report:await l.upload(path)}};
       const entries=[];
-      for(const value of array(manifest.functions,50)){
+      for(const value of array(manifest.functions)){
         const row=object(value);
-        entries.push({id:string(row.id,256),source:await l.upload(resolve(dirname(path),string(row.source)),16*1024*1024),contract:await l.upload(resolve(dirname(path),string(row.contract)))});
+        entries.push({id:string(row.id,256),source:await l.upload(resolve(dirname(path),string(row.source))),contract:await l.upload(resolve(dirname(path),string(row.contract)))});
       }
       return {body:{...lease,entries}};
     }),
     changing('review','Submit a separate reviewer decision bound to current source hashes',[...held,file],async(l,o,c)=>{
       const lease=leaseOf(o),path=resolve(c.cwd,string(o.file)),entries=[];
-      for(const value of array(object(await readJson(path)).functions,50)){
+      for(const value of array(object(await readJson(path)).functions)){
         const row=object(value);if(typeof row.approved!=='boolean')fail('invalid','approved must be a JSON boolean (replace the null left by handoff --materialize).',{field:'functions[].approved',id:row.id});
-        entries.push({id:string(row.id,256),sourceSha256:sha(row.sourceSha256),approved:row.approved,note:await l.upload(resolve(dirname(path),string(row.note)),2*1024*1024)});
+        entries.push({id:string(row.id,256),sourceSha256:sha(row.sourceSha256),approved:row.approved,note:await l.upload(resolve(dirname(path),string(row.note)))});
       }
       return {body:{...lease,entries}};
     }),
@@ -290,7 +296,7 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
       return access(c,w=>saveDashboard(w,()=>call<Snapshot>(c,'brief',{project:id,limit:200},o),id,o.output===undefined?undefined:resolve(c.cwd,string(o.output))));
     },{permission:Permission.ReadOnly,options:[project,hubProject,{flags:'--output <path>',description:'Optional new snapshot HTML file; existing files are never overwritten'}]}),
     command('evidence','Download and locate a retained content-addressed work attachment',async({options:o},c)=>{
-      const digest=sha(o.sha256),size=integer(o.size,1,4*1024*1024*1024);
+      const digest=sha(o.sha256),size=integer(o.size,1,Number.MAX_SAFE_INTEGER);
       const path=localPaths(analysisDirectory(c),cacheBase(c)).blobCache(digest);
       const cached=await stat(path).then(s=>s.isFile(),()=>false);
       // Blobs belong to the hub, not to a project: no hub project is needed (or created) to download one.

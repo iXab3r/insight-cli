@@ -25,7 +25,7 @@ public class InsightPlugins extends GhidraScript {
             }else if(operation.equals("list")){
                 List<Object> rows=new ArrayList<>();for(Plugin plugin:tool.getManagedPlugins())if(InsightExtensions.managed(plugin.getClass()))rows.add(Map.of("id",plugin.getClass().getName(),"name",plugin.getName(),"enabled",true));
                 rows.sort(Comparator.comparing(r->((Map<?,?>)r).get("id").toString()));
-                if(rows.size()>100)throw new IllegalStateException("Managed GUI plugin inventory exceeds 100 entries");value[0]=Map.of("items",rows,"lifetime","current-gui-tool");
+                value[0]=Map.of("items",rows,"lifetime","current-gui-tool");
             }else throw new IllegalArgumentException();
         }catch(Exception e){failure[0]=e;}});
         if(failure[0]!=null)throw failure[0];println("INSIGHT_PLUGINS:"+new Gson().toJson(value[0]));

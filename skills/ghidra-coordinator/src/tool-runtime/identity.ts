@@ -44,7 +44,7 @@ async function probeIdentity(pid:number):Promise<ProcessIdentity|undefined>{
    return {birth:(await readFile('/proc/sys/kernel/random/boot_id','utf8')).trim()+':'+parts[19],strong:true,group:Number(parts[2])};
   }
   if(process.platform==='darwin'){
-   const r=await exec('/bin/ps',['-p',String(pid),'-o','stat=','-o','pgid=','-o','lstart='],{env:{PATH:'/usr/bin:/bin',LC_ALL:'C',TZ:'UTC'},timeout:3000,maxBuffer:4096});
+   const r=await exec('/bin/ps',['-p',String(pid),'-o','stat=','-o','pgid=','-o','lstart='],{env:{PATH:'/usr/bin:/bin',LC_ALL:'C',TZ:'UTC'}});
    const match=r.stdout.trim().match(/^(\S+)\s+(\d+)\s+(.+)$/);if(!match)return unavailable(pid);if(match[1]!.startsWith('Z'))return;
    // ps birth time is second-resolution; recovered macOS processes additionally need a tool identity hook.
    return {birth:match[3]!,strong:false,group:Number(match[2])};

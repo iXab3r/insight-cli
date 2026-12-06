@@ -51,7 +51,6 @@ export function qualifyQuery(path:string,value:unknown) {
   }));
   return {...result,...(semantics?{semantics}:{}),...(!nativeQueries.has(path)?{scanPolicy:{
     execution:'pinned-upstream',pagination:'may-follow-full-scan',workBound:'not-guaranteed',
-    maximumAcceptedResultBytes:1048576,
     note:'A page/output limit does not bound backend scan cost. Use a narrow function/address/filter; heavy upstream work may continue after transport cancellation.',
   }}:{})};
 }

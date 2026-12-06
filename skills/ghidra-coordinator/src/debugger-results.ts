@@ -2,7 +2,7 @@
 import {object,fail} from './model.js';
 import {publicAddress} from './research.js';
 const failure=(raw:unknown)=>{const value=raw&&typeof raw==='object'?raw as Record<string,unknown>:{};
-  return 'Debugger operation failed'+(typeof value.error==='string'?': '+value.error.slice(0,500):'.');};
+  return 'Debugger operation failed'+(typeof value.error==='string'?': '+value.error:'.');};
 export function debuggerResult(operation:string,_p:Record<string,unknown>,raw:unknown){
   if(['launch_offers','traces','modules','list_breakpoints','stack_trace'].includes(operation)){
     if(!Array.isArray(raw))fail('partial',failure(raw));

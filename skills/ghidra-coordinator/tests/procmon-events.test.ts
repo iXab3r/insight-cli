@@ -5,5 +5,5 @@ test('native event CSV retains Unicode, commas, escaped quotes and multiline det
 });
 test('incomplete CSV and unsupported rows remain explicit uncertainty',()=>{
  for(const source of ['"Process Name","PID"\r\n"x","1"','"PID","PID"\r\n1,1',csv.slice(0,-4),csv+'"unexpected"'])assert.throws(()=>procmonEvents(Buffer.from(source)));
- assert.throws(()=>procmonEvents(Buffer.from([0xff,0x00,0xfe])));assert.throws(()=>procmonEvents(Buffer.alloc(16*1024**2+1)));
+ assert.throws(()=>procmonEvents(Buffer.from([0xff,0x00,0xfe])));
 });

@@ -24,14 +24,14 @@ public class InsightWcMerge extends ProgramMultiUserMergeManager {
     }
     private static String describe(JComponent component){
         StringBuilder text=new StringBuilder();ArrayDeque<java.awt.Component> pending=new ArrayDeque<>();pending.add(component);
-        for(int visited=0;!pending.isEmpty()&&visited<256&&text.length()<2048;visited++){
+        while(!pending.isEmpty()){
             var c=pending.removeFirst();String value=null;
             if(c instanceof javax.swing.JLabel label)value=label.getText();
             else if(c instanceof javax.swing.text.JTextComponent field)value=field.getText();
             if(value!=null&&!value.isBlank())text.append(' ').append(value.replaceAll("<[^>]*>"," ").replaceAll("\\s+"," ").trim());
             if(c instanceof java.awt.Container container)pending.addAll(Arrays.asList(container.getComponents()));
         }
-        return text.length()>2048?text.substring(0,2048):text.toString();
+        return text.toString();
     }
     public InsightWcMerge(Program result, Program mine, Program original, Program latest,
             ProgramChangeSet latestChanges, ProgramChangeSet myChanges) {

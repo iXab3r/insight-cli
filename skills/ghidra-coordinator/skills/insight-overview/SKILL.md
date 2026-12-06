@@ -3,7 +3,7 @@ name: insight-overview
 description: Choose bounded tool overviews and focused drilldown through insight-cli without flooding agent context with whole-program code, traces or dumps. Use for tool discovery, scoped evidence paging and keeping native partial coverage separate from complete results.
 ---
 
-# Insight Overview 0.9.4
+# Insight Overview 0.9.5
 
 Commands: `insight-cli tools --help`. `insight-cli tools show overview-drilldown --json`
 lists tasks, inputs, platforms and readiness.

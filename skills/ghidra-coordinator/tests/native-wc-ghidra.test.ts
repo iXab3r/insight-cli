@@ -46,7 +46,7 @@ test('working copies publish, merge, refuse conflicts, re-bind and release with 
   // First writer wins; the second import is discarded.
   const pe=join(directory,'tiny.exe');await writeFile(pe,tinyPe());
   assert.equal(await alice.exists(repo,PROGRAM),false);
-  assert.deepEqual(await alice.importPublish({repository:repo,file:pe,programPath:PROGRAM,name:'tiny.exe',analysis:true,timeoutSeconds:300}),{state:'published',version:1});
+  assert.deepEqual(await alice.importPublish({repository:repo,file:pe,programPath:PROGRAM,name:'tiny.exe',analysis:true}),{state:'published',version:1});
   assert.deepEqual(await bob.importPublish({repository:repo,file:pe,programPath:PROGRAM,name:'tiny.exe',analysis:false}),{state:'exists',version:1});
   assert.equal(await bob.exists(repo,PROGRAM),true);
 

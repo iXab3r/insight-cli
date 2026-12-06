@@ -248,7 +248,20 @@ project (default: the profile's), `--target` a target, `--plan` a plan.
 | show | `hub projects show [--project]` | (in the list) | `work show --plan` (with inventory sources) |
 | edit | `hub projects set` description, tags | `hub targets set` version label, tags | `work set --plan` name, tags, `--target` |
 | create | first `ghidra open [--project]` | `ghidra open <file> [--project]`, or `hub targets add <file>` without Ghidra import | `work create --plan --target --name [--tags]` |
+| copy | | `ghidra version-tracking apply` carries analysis between builds | `work copy --project DEST --from-project SOURCE --plan P [--as ID]` |
 | remove | `hub projects remove --project [--force]` | `hub targets remove` | with its project |
+
+**Consolidating** (#195). Work from several projects or builds is gathered into one project:
+- `work copy --project DEST --from-project SOURCE --plan P` copies a plan with its whole history (functions,
+  versions, tasks, reviews, events, attachments) beside DEST's plans. It binds to DEST's target of the same
+  sha256 (`hub targets add` registers it). When DEST already has a plan with that id, `--as ID` copies it under
+  another one. The source plan stays: remove its project when it is no longer needed. Event numbers continue
+  DEST's stream, so restart event paging there.
+- `ghidra version-tracking apply --session S --target DEST --source-target SRC` runs Ghidra's Auto
+  Version Tracking from the source context into the DEST working copy: its correlators match functions and
+  data between the builds, accept the matches and apply names, signatures, comments and data types. Open
+  both contexts first; review the result, then `ghidra merge` publishes it. `version-tracking create`,
+  `matches`, `markup` and `decide` inspect the matches without changing the working copy.
 
 - `ghidra open --project P` opens in another hub project than the profile's; the context remembers it, so
   `merge`, `refresh`, `status` and the rest on that session and target use it. Every `work` command takes
@@ -259,10 +272,15 @@ project (default: the profile's), `--target` a target, `--plan` a plan.
   binary (sha256), e.g. when the plan's old registration is gone; another binary needs a new plan.
 - `hub projects remove` deletes the Ghidra repository, targets, `hub s3` files, Work plans and the
   project; without `--force` it refuses while Work plans or Ghidra checkouts remain and names them.
+  A frozen project (`hub export`) is removed the same way.
 
-**No time limits** (#191). Hub, Work ledger and Ghidra worker requests have no time limit, and a
+**No time or size limits** (#191, #195). Hub, Work ledger and Ghidra worker requests have no time limit, and a
 native Ghidra operation runs until it ends: an operation over a large program takes as long as it
-takes. Only the hub status probe (does a hub answer) is bounded. A failure reports its whole cause
+takes, including import analysis, queries, scans, emulation and the decompiler. Ghidra JVMs and Ghidra
+Server are not killed on a clock while they start or stop; one that exits fails at once with its output.
+Results, attachments and Work inventories have no size or count cap, and errors are not shortened. Paged
+reads keep their page size and continue to the end; a scan budget (`--max-scan`) applies only when given.
+Only the hub status probe (does a hub answer) and the wait for a starting local hub are bounded. A refusal by Ghidra Server is `hub.refused`, not `hub.unavailable`. A failure reports its whole cause
 chain, and the top stack frames when the innermost exception has no message.
 
 List rows are compact: projects carry state, description, tags and their numbers of targets and
@@ -285,8 +303,7 @@ context (its program stays open), and one native host per profile in the CLI own
 status, closed-copy check-in/Update, import, export, release — and the file-level helpers (formats,
 function databases, version tracking), each request on its own thread. It starts on the first such
 request and stops after 10 minutes without one, when the owner exits, or before a runtime or profile
-change; on stop, running operations finish first. A request over its time limit stops the host
-(a Java thread cannot be stopped safely), so the next request starts a new one.
+change; on stop, running operations finish first.
 
 **Cleanup.** Working copies: `merge --close`, idle cool-down (the worker stops), and `gc`, which `open` also starts in the background at most hourly: it releases unmodified copies of closed contexts and of contexts not used for a day (any command on a context is a use). A copy with unpublished changes or with files only it holds (context scripts, other programs in its project) is never released without `--force`, by gc or by `close --release`. Binary cache: an
 entry may be removed when no context uses its target; it can be downloaded again. The hub deletes

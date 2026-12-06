@@ -37,7 +37,7 @@ export class Debugger {
     return this.core.withWorker(s,async worker=>{
       if(!debuggerStarted.has(worker)){
         const ready=await helperScript(worker,'InsightStartDebugger');
-        if(ready.success!==true||!String(ready.console_output??'').includes('INSIGHT_DEBUGGER_READY'))fail('partial','Ghidra\'s Debugger tool did not start'+(typeof ready.error==='string'?': '+ready.error.slice(0,500):'.'),{...s});
+        if(ready.success!==true||!String(ready.console_output??'').includes('INSIGHT_DEBUGGER_READY'))fail('partial','Ghidra\'s Debugger tool did not start'+(typeof ready.error==='string'?': '+ready.error:'.'),{...s});
         debuggerStarted.add(worker);
       }
       return action(worker);
@@ -110,12 +110,12 @@ export function debuggerCommands(service:(c:CommandContext)=>Debugger):CommandDe
       ...(operation==='read_memory'?[{flags:'--size <bytes>',description:'Read 1–4096 bytes',defaultValue:64}]:[]),...(operation==='stack_trace'?[{flags:'--depth <count>',description:'Maximum frames 1–1000',defaultValue:20}]:[]),
       ...(operation==='write_memory'?[{flags:'--expect-hex <hex>',description:'Exact current bytes before the write',required:true},{flags:'--bytes-hex <hex>',description:'Equal-length replacement bytes, at most 4096',required:true}]:[]),
       ...(operation==='write_register'?[{flags:'--register <name>',description:'Exact target register',required:true},{flags:'--expect-value <hex>',description:'Exact current unsigned hex value',required:true},{flags:'--value <hex>',description:'Replacement unsigned hex value',required:true}]:[]),
-      ...(['timeline','objects'].includes(operation)?[{flags:'--limit <count>',description:'Maximum returned rows 1–1000',defaultValue:100}]:[]),
+      ...(operation==='timeline'?[{flags:'--limit <count>',description:'Maximum returned rows 1–1000',defaultValue:100}]:[]),
       ...(operation==='timeline'?[{flags:'--before-snap <integer>',description:'Latest included snapshot key; the result gives next-before-snap'}]:[]),
-      ...(operation==='objects'?[{flags:'--path-prefix <text>',description:'Literal canonical path prefix',defaultValue:''},{flags:'--max-scan <count>',description:'Maximum visited objects 1–200000',defaultValue:10000}]:[]),
+      ...(operation==='objects'?[{flags:'--path-prefix <text>',description:'Literal canonical path prefix',defaultValue:''}]:[]),
       ...(['objects','object_values'].includes(operation)?[{flags:'--snap <integer>',description:'Snapshot key (default selected time)'}]:[]),
       ...(operation==='object_values'?[{flags:'--object-id <integer>',description:'Object ID returned by objects',required:true},{flags:'--key <name>',description:'Exact native attribute/element key',required:true},
-        {flags:'--from-snap <integer>',description:'Start of a bounded history range'},{flags:'--to-snap <integer>',description:'End of a range of at most 1000 snaps'}]:[]),
+        {flags:'--from-snap <integer>',description:'Start of the history range'},{flags:'--to-snap <integer>',description:'End of the history range'}]:[]),
       ...(operation==='schedule'?[{flags:'--schedule <time>',description:'Parse and validate a native time schedule without executing it',required:true}]:[]),
       ...(paged?[{flags:'--limit <count>',description:'Page size 1–100',defaultValue:50},{flags:'--offset <count>',description:'Page offset',defaultValue:0}]:[]),
       ...(operation==='step'?[{flags:'--kind <kind>',description:'into, over or out',defaultValue:'into'}]:[]),
@@ -128,10 +128,10 @@ export function debuggerCommands(service:(c:CommandContext)=>Debugger):CommandDe
       if(operation==='write_register'){p.register=text(o.register,128);p.expect_value=text(o.expectValue,130);p.value=text(o.value,130);}
       if(liveWrites.has(operation))debuggerWriteInputs(operation,p);
       for(const [key,publicKey] of [['snap','snap'],['before_snap','beforeSnap'],['from_snap','fromSnap'],['to_snap','toSnap']] as const)if(o[publicKey]!==undefined)p[key]=traceInteger(o[publicKey]);
-      if(['timeline','objects'].includes(operation))p.limit=number(o.limit,1000,1);
-      if(operation==='objects'){const prefix=typeof o.pathPrefix==='string'?o.pathPrefix:'';if(prefix.length>4096||prefix.includes('\0'))fail('invalid','Trace path prefix exceeds its text bound.');p.path_prefix=prefix;p.max_scan=number(o.maxScan,200000,1);}
+      if(operation==='timeline')p.limit=number(o.limit,1000,1);
+      if(operation==='objects'){const prefix=typeof o.pathPrefix==='string'?o.pathPrefix:'';if(prefix.length>4096||prefix.includes('\0'))fail('invalid','Trace path prefix exceeds its text bound.');p.path_prefix=prefix;}
       if(operation==='object_values'){p.object_id=traceInteger(o.objectId);if(BigInt(String(p.object_id))<0n)fail('invalid','Object ID must be nonnegative.');p.key=text(o.key,1024);
-        if(p.from_snap!==undefined&&p.to_snap!==undefined&&(BigInt(String(p.to_snap))<BigInt(String(p.from_snap))||BigInt(String(p.to_snap))-BigInt(String(p.from_snap))>999n))fail('invalid','Trace value history is bounded to 1000 snaps.');}
+        if(p.from_snap!==undefined&&p.to_snap!==undefined&&BigInt(String(p.to_snap))<BigInt(String(p.from_snap)))fail('invalid','to-snap must not precede from-snap.');}
       if(operation==='schedule')p.schedule=text(o.schedule,4096);
       if(operation==='step'){p.kind=text(o.kind);if(!['into','over','out'].includes(String(p.kind)))fail('invalid','Step kind must be into, over or out.');}
       if(operation==='launch'){if(typeof o.args!=='string'||o.args.length>8192||o.args.includes('\0'))fail('invalid','Arguments must be bounded text.');p.args=o.args;p.offer=text(o.offer,512);p.timeout_seconds=number(o.timeoutSeconds,300,1);

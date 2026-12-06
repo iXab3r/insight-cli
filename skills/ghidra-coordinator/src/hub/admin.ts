@@ -103,7 +103,7 @@ export async function importProject(hub:Hub,body:Record<string,unknown>){
     throw hubError('hub.runtime_mismatch',`The bundle comes from Ghidra runtime ${bundle.runtimeFingerprint}; this hub runs ${runtime}. Both hubs must run the same runtime.`);
   const directory=repositoryDirectory(hub.o.dataRoot,p.repository);
   // A directory without a project row is a previous interrupted import of this bundle.
-  if(await exists(directory)){await hub.ghidra.call('drop',{repository:p.repository,delete:false});await rm(directory,{recursive:true,force:true});}
+  if(await exists(directory)){await hub.ghidra.call('drop',{repository:p.repository});await rm(directory,{recursive:true,force:true});}
   const stage=join(hub.o.dataRoot,'incoming',p.id);await rm(stage,{recursive:true,force:true});
   await copyTree(join(input,'repository'),stage);
   await mkdir(hubPaths(hub.o.dataRoot).ghidra,{recursive:true});await rename(stage,directory);
@@ -113,7 +113,7 @@ export async function importProject(hub:Hub,body:Record<string,unknown>){
     for(const prefix of bundle.extensions)await hub.extensions.find(e=>e.prefix===prefix)!.importProject!(p.id,join(input,'extensions',prefix));
     hub.store.importProject(p,bundle.targets,bundle.objects??[]);
   }catch(error){
-    await hub.ghidra.call('drop',{repository:p.repository,delete:false}).catch(()=>{});await rm(directory,{recursive:true,force:true});throw error;
+    await hub.ghidra.call('drop',{repository:p.repository}).catch(()=>{});await rm(directory,{recursive:true,force:true});throw error;
   }
   return {state:'imported',project:p.name,projectId:p.id,targets:bundle.targets.length,programs:bundle.programs};
 }
@@ -145,7 +145,7 @@ export async function purgeProject(hub:Hub,body:Record<string,unknown>){
   const p=projectRef(hub,body.project);
   if(p.state!=='moved')invalid(`Project ${p.name} has not moved; only the source data of a moved project is deleted.`);
   const directory=repositoryOf(hub,p),present=await exists(directory);
-  if(present){await hub.ghidra.call('drop',{repository:p.repository,delete:true});await rm(directory,{recursive:true,force:true});}
+  if(present){await hub.ghidra.call('drop',{repository:p.repository});await rm(directory,{recursive:true,force:true});}
   const targets=hub.store.targets(p.id).length;hub.store.removeTargets(p.id);hub.store.removeObjects(p.id);
   // Extension data (ledger rows) goes too, so hub gc can remove the blobs only it referenced.
   for(const e of hub.extensions)if(e.purgeProject)await e.purgeProject(p.id);
@@ -163,8 +163,8 @@ export async function removeProject(hub:Hub,body:Record<string,unknown>){
   const checkouts=present?(await scanRepository(directory)).flatMap(item=>item.checkouts.map(c=>({path:item.path,checkout:c.id,user:c.user,host:c.host}))):[];
   if(!force&&(plans.length||checkouts.length))
     invalid(`Project ${p.name} still has ${plans.length} Work plan(s)${plans.length?' ('+plans.join(', ')+')':''} and ${checkouts.length} Ghidra checkout(s)`+
-      `${checkouts.length?' ('+checkouts.slice(0,20).map(c=>c.user+'@'+c.host+' '+c.path).join(', ')+(checkouts.length>20?', …':'')+')':''}; remove them first, or pass --force to delete everything.`);
-  if(present){await hub.ghidra.call('drop',{repository:p.repository,delete:true});await rm(directory,{recursive:true,force:true});}
+      `${checkouts.length?' ('+checkouts.map(c=>c.user+'@'+c.host+' '+c.path).join(', ')+')':''}; remove them first, or pass --force to delete everything.`);
+  if(present){await hub.ghidra.call('drop',{repository:p.repository});await rm(directory,{recursive:true,force:true});}
   for(const e of hub.extensions)if(e.purgeProject)await e.purgeProject(p.id);
   const targets=hub.store.targets(p.id).length;hub.store.removeProject(p.id);
   return {project:p.name,projectId:p.id,removed:true,repositoryDeleted:present,targetsRemoved:targets,plansRemoved:plans,checkoutsDropped:checkouts.length};

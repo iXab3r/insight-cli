@@ -36,7 +36,7 @@ export interface HubOptions {
 }
 
 /** Contract codes plus 'hub.frozen' (project frozen for a move) and 'hub.moved' (project tombstone). */
-const statusOf:Record<HubErrorCode|'hub.frozen'|'hub.moved',number>={'hub.invalid':400,'hub.not_found':404,'hub.runtime_mismatch':409,'hub.runtime_missing':409,'hub.incompatible':409,'hub.unavailable':503,
+const statusOf:Record<HubErrorCode|'hub.frozen'|'hub.moved',number>={'hub.invalid':400,'hub.not_found':404,'hub.runtime_mismatch':409,'hub.runtime_missing':409,'hub.incompatible':409,'hub.unavailable':503,'hub.refused':409,
   'hub.frozen':409,'hub.moved':410};
 /** Hub project ids (HubStore.newProject, bundles and legacy imports): only such path segments are looked up as projects. */
 const projectIdPattern=/^[a-f0-9]{32}$/;

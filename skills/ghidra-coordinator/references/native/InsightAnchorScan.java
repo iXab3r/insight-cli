@@ -12,7 +12,7 @@ public final class InsightAnchorScan {
   public interface Bytes { int read(BigInteger at,byte[] destination)throws Exception; }
   public record Span(BigInteger start,BigInteger end) {}
   public record Config(String text,List<String> encodings,BigInteger start,BigInteger end,
-      BigInteger resume,String resumeEncoding,int cap,int maxBytes,int maxCandidates,int seconds,int limit) {
+      BigInteger resume,String resumeEncoding,int cap,int maxBytes,int maxCandidates,int limit) {
     // Built by InsightStringAnchors from the facade's validated request.
     public Config {
       encodings=List.copyOf(encodings);
@@ -27,19 +27,18 @@ public final class InsightAnchorScan {
   private record Probe(int bytes,String boundary,BigInteger nul) {}
   private final Config c;private final List<Span> spans;private final Bytes source;private final LongSupplier clock;
   private final long started;private final byte[][] needles;private final LinkedHashMap<BigInteger,Page> cache=new LinkedHashMap<>(16,.75f,true);
-  private Page last,positionPage;private int positionIndex,encodingIndex,bytesRead,testedPairs,candidates,estimatedResultBytes=2048;
+  private Page last,positionPage;private int positionIndex,encodingIndex,bytesRead,testedPairs,candidates;
   private BigInteger position;private final List<Object> matches=new ArrayList<>();
   public InsightAnchorScan(Config config,List<Span> spans,Bytes source,LongSupplier clock){
     c=config;this.spans=List.copyOf(spans);this.source=source;this.clock=clock;started=clock.getAsLong();
     needles=c.encodings.stream().map(e->encoded(c.text,e)).toArray(byte[][]::new);position=c.resume;encodingIndex=c.encodings.indexOf(c.resumeEncoding);
   }
-  private void deadline(){if(clock.getAsLong()-started>=c.seconds*1000000000L)throw new Pause("timeout");}
   private BigInteger at(){return positionPage==null?position:positionPage.start.add(BigInteger.valueOf(positionIndex));}
   private Page page(BigInteger at,Span span)throws Exception{
     if(last!=null&&at.compareTo(last.start)>=0&&at.compareTo(last.end)<=0)return last;
     BigInteger base=at.divide(PAGE).multiply(PAGE),start=base.max(span.start),end=base.add(PAGE).subtract(ONE).min(span.end);
     Page hit=cache.get(start);if(hit!=null)return last=hit;
-    deadline();int length=end.subtract(start).intValueExact()+1;
+    int length=end.subtract(start).intValueExact()+1;
     if(length>c.maxBytes-bytesRead)throw new Pause("byte_limit");
     byte[] data=new byte[length];int read=source.read(start,data);if(read!=length)throw new IllegalStateException("Incomplete initialized-memory read");
     bytesRead+=read;Page value=new Page(start,end,data);cache.put(start,value);if(cache.size()>8)cache.remove(cache.keySet().iterator().next());return last=value;
@@ -54,7 +53,6 @@ public final class InsightAnchorScan {
   private Probe probe(BigInteger match,int length,int width,Span span,boolean left)throws Exception{
     int count=0,allowance=c.cap-length;BigInteger cursor=left?match.subtract(BigInteger.valueOf(width)):match.add(BigInteger.valueOf(length));
     while(true){
-      if((count&127)==0)deadline();
       if(cursor.compareTo(span.start)<0||cursor.add(BigInteger.valueOf(width-1)).compareTo(span.end)>0){
         boolean range=left?cursor.compareTo(c.start)<0:cursor.add(BigInteger.valueOf(width-1)).compareTo(c.end)>0;
         return new Probe(count,range?"range_edge":"memory_edge",null);
@@ -84,7 +82,7 @@ public final class InsightAnchorScan {
     byte[] needle=needles[which];if(p.bytes[index]!=needle[0])return false;
     BigInteger at=p.start.add(BigInteger.valueOf(index));if(at.add(BigInteger.valueOf(needle.length-1)).compareTo(span.end)>0)return false;
     if(index+needle.length<=p.bytes.length){for(int i=1;i<needle.length;i++)if(p.bytes[index+i]!=needle[i])return false;return true;}
-    for(int i=1;i<needle.length;i++){if((i&63)==0)deadline();if(byteAt(at.add(BigInteger.valueOf(i)),span)!=(needle[i]&255))return false;}return true;
+    for(int i=1;i<needle.length;i++){if(byteAt(at.add(BigInteger.valueOf(i)),span)!=(needle[i]&255))return false;}return true;
   }
   public Map<String,Object> run()throws Exception{
     String reason="exhausted";boolean complete=true;
@@ -95,20 +93,17 @@ public final class InsightAnchorScan {
         while(current.compareTo(span.end)<=0){
           position=current;positionPage=null;encodingIndex=first;
           // Limits apply only while there remains an eligible unchecked pair.
-          if(matches.size()>=c.limit||estimatedResultBytes>=900000)throw new Pause("result_limit");
+          if(matches.size()>=c.limit)throw new Pause("result_limit");
           if(candidates>=c.maxCandidates)throw new Pause("candidate_limit");
           Page p=page(current,span);positionPage=p;
           for(int i=current.subtract(p.start).intValueExact();i<p.bytes.length;i++){
             positionIndex=i;
             for(int e=first;e<needles.length;e++){
-              encodingIndex=e;if((testedPairs&1023)==0)deadline();
-              if(matches.size()>=c.limit||estimatedResultBytes>=900000)throw new Pause("result_limit");
+              encodingIndex=e;
+              if(matches.size()>=c.limit)throw new Pause("result_limit");
               if(candidates>=c.maxCandidates)throw new Pause("candidate_limit");
               if(match(p,i,e,span)){
-                candidates++;Map<String,Object> row=candidate(at(),e,span);
-                Map<?,?> literal=(Map<?,?>)row.get("literalCandidate");int cost=2048+8*((String)literal.get("textBytes")).length();
-                if(estimatedResultBytes+cost>900000)throw new Pause("result_limit");
-                matches.add(row);estimatedResultBytes+=cost;
+                candidates++;matches.add(candidate(at(),e,span));
               }
               testedPairs++;
             }

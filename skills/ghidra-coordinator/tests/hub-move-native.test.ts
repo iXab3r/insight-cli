@@ -84,4 +84,11 @@ test('a project with three versions and an open checkout moves to another hub; t
   assert.deepEqual((await b.hub.ghidra.inspect(project.repository))[0]!.versions.map(v=>v.version),[3,4]);
   await comment(alice,repo,copy,'after gc');
   assert.deepEqual(await alice.checkin(repo,copy,'after gc'),{state:'published',version:5});
+
+  // Removing the project deletes its repository on a real Ghidra Server, which does not implement deleteRepository (#195).
+  const removed=await b.client.admin<{removed:boolean;repositoryDeleted:boolean;checkoutsDropped:number}>('remove-project',{project:'move',force:true});
+  assert.deepEqual([removed.removed,removed.repositoryDeleted,removed.checkoutsDropped],[true,true,1]);
+  assert.equal((await b.client.admin<{items:{project:string}[]}>('projects',{})).items.some(p=>p.project==='move'),false);
+  const again=await b.client.project('move');
+  assert.notEqual(again.id,project.id);
 });

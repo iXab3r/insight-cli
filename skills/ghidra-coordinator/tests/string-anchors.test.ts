@@ -14,7 +14,7 @@ function result(complete=false){return {algorithm:anchorAlgorithm,encodings:['as
 test('literal validation, explicit encodings, numeric range/cap and bounded page controls',()=>{
  const normalized=anchorRequest({...options,encodings:'utf16le, ascii',scanFrom:'0x001000'},who);
  assert.deepEqual(normalized.query.encodings,['ascii','utf16le']);assert.equal(normalized.query.start,'1000');
- for(const change of [{text:''},{text:'\0'},{text:'x'.repeat(257)},{text:'\ud800'},{text:'\udc00'},{text:'Ω'},{encodings:'utf8'},{encodings:'ascii,ascii'},{encodings:''},{scanThrough:'fff'},{scanFrom:'ram:1000'},{maxStringBytes:17},{maxStringBytes:14},{maxBytes:32767},{maxCandidates:0},{timeoutSeconds:31},{limit:1001}])assert.throws(()=>anchorRequest({...options,...change},who));
+ for(const change of [{text:''},{text:'\0'},{text:'x'.repeat(257)},{text:'\ud800'},{text:'\udc00'},{text:'Ω'},{encodings:'utf8'},{encodings:'ascii,ascii'},{encodings:''},{scanThrough:'fff'},{scanFrom:'ram:1000'},{maxStringBytes:17},{maxStringBytes:14},{maxBytes:32767},{maxCandidates:0},{limit:1001}])assert.throws(()=>anchorRequest({...options,...change},who));
  assert.equal(anchorRequest({...options,text:'😀',encodings:'utf16le'},who).query.text,'😀');
 });
 test('stateless cursor binds scope/view/query, retains budgets, permits only page-control overrides',async()=>{
@@ -29,9 +29,9 @@ test('stateless cursor binds scope/view/query, retains budgets, permits only pag
  await assert.rejects(inspectAnchors(backend,who,request(),view),/Native refused/);
  const token=JSON.parse(Buffer.from(cursor.slice(4),'base64url').toString());token.budgets={};assert.throws(()=>anchorRequest({cursor:'sa1.'+Buffer.from(JSON.stringify(token)).toString('base64url')},who));
 });
-test('the facade keeps the response bound of the native anchor result',async()=>{
+test('the facade returns the native anchor result whole, with no size limit',async()=>{
  const big=result();(big as any).matches=Array(4000).fill({text:'x'.repeat(300)});
  const backend={call:async()=>big} as unknown as ResearchBackend;
  assert.equal(((await inspectAnchors({call:async()=>result()} as unknown as ResearchBackend,who,request(),'a'.repeat(64))).value as Record<string,unknown>).algorithm,anchorAlgorithm);
- await assert.rejects(inspectAnchors(backend,who,request(),'a'.repeat(64)),/one MiB/);
+ assert.equal(((await inspectAnchors(backend,who,request(),'a'.repeat(64))).value as any).matches.length,4000);
 });

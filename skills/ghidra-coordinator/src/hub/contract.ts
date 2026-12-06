@@ -100,4 +100,4 @@ export interface HubClient {
 }
 
 /** Failure reasons surfaced to users. No 'unknown'/'blocked'. */
-export type HubErrorCode='hub.unavailable'|'hub.incompatible'|'hub.not_found'|'hub.invalid'|'hub.runtime_mismatch'|'hub.runtime_missing';
+export type HubErrorCode='hub.unavailable'|'hub.refused'|'hub.incompatible'|'hub.not_found'|'hub.invalid'|'hub.runtime_mismatch'|'hub.runtime_missing';

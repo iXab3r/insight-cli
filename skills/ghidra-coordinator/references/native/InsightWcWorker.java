@@ -42,6 +42,15 @@ public final class InsightWcWorker {
     static Map<String,Object> operate(Project project,String path,JsonObject q)throws Exception {
         // Unsaved edits of the open program (a status read; needs no server).
         if(InsightWcOps.text(q,"operation").equals("changed")){DomainFile open=InsightWcOps.file(project,path);return Map.of("changed",open!=null&&open.isChanged());}
+        // Auto Version Tracking into the open program (#195), saved into the working copy; needs no server.
+        if(InsightWcOps.text(q,"operation").equals("track")){
+            Object consumer=new Object();Program program=(Program)InsightWcOps.file(project,path).getDomainObject(consumer,false,false,InsightWcOps.MONITOR);
+            try{
+                Map<String,Object> value=InsightVersionTracking.apply(program,InsightWcOps.text(q,"source"),InsightWcOps.text(q,"root"));
+                if(program.isChanged())program.save("Auto Version Tracking",InsightWcOps.MONITOR);
+                return value;
+            }finally{program.release(consumer);}
+        }
         InsightWcOps.initialize();
         RepositoryAdapter repository=project.getProjectData().getRepository();
         if(repository==null)throw new InsightWcOps.Refusal("invalid","The working copy is not a shared project");
@@ -107,8 +116,8 @@ public final class InsightWcWorker {
                     catch(Throwable failure){failure.printStackTrace(System.err);System.exit(1);}
                 },"insight-wc-bridge");
                 bridge.start();
-                for(long deadline=System.nanoTime()+180_000_000_000L;!(field(server,"programProvider")!=null&&Boolean.TRUE.equals(field(server,"running")));Thread.sleep(50))
-                    if(System.nanoTime()>deadline||!bridge.isAlive())throw new IllegalStateException("The GhidraMCP bridge did not start");
+                while(!(field(server,"programProvider")!=null&&Boolean.TRUE.equals(field(server,"running")))){
+                    if(!bridge.isAlive())throw new IllegalStateException("The GhidraMCP bridge did not start");Thread.sleep(50);}
                 HeadlessProgramProvider provider=(HeadlessProgramProvider)field(server,"programProvider");
                 if(!provider.openProject(InsightWcOps.locator(q).getMarkerFile().getAbsolutePath()))throw new IllegalStateException("The working copy could not be opened");
                 DomainFile file=recovered(provider.getProject(),path);

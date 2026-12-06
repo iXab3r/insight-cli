@@ -9,6 +9,7 @@ import {Coordinator} from '../src/core/coordinator.js';
 import {Research} from '../src/research.js';
 import {ProgramFiles} from '../src/program-files.js';
 import {Debugger} from '../src/debugger.js';
+import {VersionTracking} from '../src/version-tracking.js';
 import {FakeHub} from './hub-fakes.js';
 import {compileTestServer,startTestServer,tinyPe,type TestServer} from './native-wc-fixture.js';
 
@@ -34,13 +35,22 @@ test('loader inputs, export, helpers and changes compare work on a native workin
   const pe=join(directory,'tiny.exe');await writeFile(pe,tinyPe());
 
   // Explicit loader inputs reach Ghidra's loader: language, compiler spec and image base.
-  const opened=await core.open({file:pe,session:'new',analysis:true,timeoutSeconds:300,loader:{language:'x86:LE:32:default',compilerSpec:'windows',imageBase:'10000000',loader:'PeLoader'}});
+  const opened=await core.open({file:pe,session:'new',analysis:true,loader:{language:'x86:LE:32:default',compilerSpec:'windows',imageBase:'10000000',loader:'PeLoader'}});
   assert.equal(opened.published,true);
   const s={session:opened.session,target:opened.target};
   const view=await research.read(s,'/research_view',{}) as Record<string,unknown>;
   assert.equal(view.language,'x86:LE:32:default');assert.equal(view.compiler,'windows');
   const renamed=await research.edit(s,'10001010','function.name','alpha');
   assert.equal(renamed.value,'alpha');
+
+  // Auto Version Tracking carries the unpublished rename into another working copy of version 1 (#195).
+  const other=await core.open({target:s.target,session:'new'});
+  const t2={session:other.session,target:other.target};
+  assert.notEqual((await research.function(t2,'10001010')).name,'alpha');
+  const applied=await new VersionTracking(core).apply(t2,s);
+  assert.equal(applied.state,'applied');assert.ok(Number(applied.value.accepted)>0,JSON.stringify(applied.value));
+  assert.equal((await research.function(t2,'10001010')).name,'alpha');
+  await core.close(t2,{release:true,force:true});
 
   // Program export: a GZF of the working copy, including the unpublished rename.
   const gzf=join(directory,'out','program.gzf');
@@ -56,7 +66,7 @@ test('loader inputs, export, helpers and changes compare work on a native workin
   const fid=await files.write(s,'fid-build',{library:'tiny',version:'1'},join(directory,'fid')) as unknown as {value:Record<string,unknown>};
   assert.equal(fid.value.format,'FID');
   for(let i=0;i<2;i++){
-    const query=await files.databaseQuery(s,'fid-query',join(directory,'fid','database.fidb'),{limit:100,threshold:14.6}) as unknown as {value:Record<string,unknown>};
+    const query=await files.databaseQuery(s,'fid-query',join(directory,'fid','database.fidb'),{threshold:14.6}) as unknown as {value:Record<string,unknown>};
     assert.ok(Array.isArray(query.value.items),JSON.stringify(query.value));
   }
   const bsim=await files.write(s,'bsim-build',{library:'tiny'},join(directory,'bsim')) as unknown as {value:Record<string,unknown>};
@@ -67,12 +77,12 @@ test('loader inputs, export, helpers and changes compare work on a native workin
   }
 
   // Changes compare: the working copy against version 1 shows the rename; the worker keeps no comparison program.
-  const changes=await research.crossRead(s,'base','/sdk/changes',{categories:['symbols'],max_ranges:100,timeout_seconds:60}) as Record<string,unknown>;
+  const changes=await research.crossRead(s,'base','/sdk/changes',{categories:['symbols']}) as Record<string,unknown>;
   assert.ok(JSON.stringify(changes).includes('10001010'),JSON.stringify(changes).slice(0,2000));
   const programs=await research.read(s,'/list_open_programs',{}).catch(()=>undefined);
   if(programs)assert.ok(!JSON.stringify(programs).includes('__insight_peer'));
   assert.deepEqual(await core.merge(s),{...s,state:'published',version:2});
-  const unchanged=await research.crossRead(s,'base','/sdk/changes',{categories:['symbols'],max_ranges:100,timeout_seconds:60});
+  const unchanged=await research.crossRead(s,'base','/sdk/changes',{categories:['symbols']});
   assert.ok(!JSON.stringify(unchanged).includes('10001010'),JSON.stringify(unchanged).slice(0,2000));
 
   if(process.env.INSIGHT_TEST_GUI==='1'){

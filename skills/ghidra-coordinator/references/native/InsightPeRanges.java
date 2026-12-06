@@ -2,7 +2,6 @@ package com.eyeauras.insight;
 
 import java.math.BigInteger;
 import java.util.*;
-import java.util.function.LongSupplier;
 
 /** Current mapped PE32+/AMD64 runtime regions, never semantic function reconstruction. */
 public final class InsightPeRanges {
@@ -14,32 +13,28 @@ public final class InsightPeRanges {
   public record Result(Map<String,Object> lookup,List<Range> ranges) {}
   private static final BigInteger U64=BigInteger.ONE.shiftLeft(64);
   private final List<BigInteger> addresses;
-  private final BigInteger base;private final List<Span> spans;private final Bytes memory;private final LongSupplier clock;private final int maximum;private final long start;
+  private final BigInteger base;private final List<Span> spans;private final Bytes memory;private final int maximum;
   private int bytesRead=0,recordsValidated=0;private long recordCount=0;
   private static final class Stop extends Exception {final String state,reason;Stop(String s,String r){state=s;reason=r;}}
-  public InsightPeRanges(BigInteger base,List<Span> spans,Bytes memory,int maximum,LongSupplier clock,List<BigInteger> addresses){
-    this(base,spans,memory,maximum,clock,addresses,clock.getAsLong());
-  }
-  public InsightPeRanges(BigInteger base,List<Span> spans,Bytes memory,int maximum,LongSupplier clock,List<BigInteger> addresses,long started){
-    if(base.signum()<0||base.compareTo(U64)>=0||maximum<1||maximum>16777216)throw new IllegalArgumentException("Invalid PE lookup bounds");
+  public InsightPeRanges(BigInteger base,List<Span> spans,Bytes memory,int maximum,List<BigInteger> addresses){
+    if(base.signum()<0||base.compareTo(U64)>=0||maximum<1)throw new IllegalArgumentException("Invalid PE lookup bounds");
     if(addresses.size()>20)throw new IllegalArgumentException("At most 20 addresses");this.addresses=List.copyOf(addresses);
-    start=started;this.base=base;this.spans=spans.stream().sorted(Comparator.comparing(Span::begin)).toList();this.memory=memory;this.maximum=maximum;this.clock=clock;
+    this.base=base;this.spans=spans.stream().sorted(Comparator.comparing(Span::begin)).toList();this.memory=memory;this.maximum=maximum;
   }
-  private void tick()throws Stop {if(clock.getAsLong()-start>=5_000_000_000L)throw new Stop("incomplete","timeout");}
   private boolean mapped(BigInteger at,long length,boolean execute)throws Stop {
     BigInteger end=at.add(BigInteger.valueOf(length));if(length<1||at.signum()<0||end.compareTo(U64)>0)return false;
     BigInteger cursor=at;
-    for(Span s:spans){tick();if(s.endExclusive.compareTo(cursor)<=0)continue;if(s.begin.compareTo(cursor)>0)return false;if(execute&&!s.execute)return false;cursor=s.endExclusive.min(end);if(cursor.equals(end))return true;}
+    for(Span s:spans){if(s.endExclusive.compareTo(cursor)<=0)continue;if(s.begin.compareTo(cursor)>0)return false;if(execute&&!s.execute)return false;cursor=s.endExclusive.min(end);if(cursor.equals(end))return true;}
     return false;
   }
   private byte[] read(BigInteger at,int length,String missing)throws Exception {
-    tick();if(length>maximum-bytesRead)throw new Stop("incomplete","byte_limit");
+    if(length>maximum-bytesRead)throw new Stop("incomplete","byte_limit");
     if(!mapped(at,length,false))throw new Stop("unavailable",missing);
     byte[] out=new byte[length];int got;
     try{got=memory.read(at,out);}catch(Exception e){throw new Stop("unavailable","memory_read_failed");}
     // A failed/short read never establishes absence. Charge every reported physical byte.
     if(got<0||got>length)throw new IllegalStateException("Invalid native byte count");bytesRead+=got;
-    if(got!=length)throw new Stop("unavailable","short_read");tick();return out;
+    if(got!=length)throw new Stop("unavailable","short_read");return out;
   }
   private static int u16(byte[] a,int i){return (a[i]&255)|((a[i+1]&255)<<8);}
   private static long u32(byte[] a,int i){return Integer.toUnsignedLong((a[i]&255)|((a[i+1]&255)<<8)|((a[i+2]&255)<<16)|((a[i+3]&255)<<24));}
@@ -68,9 +63,9 @@ public final class InsightPeRanges {
           valid(table>0&&size>0&&size%12==0&&table%4==0&&table+size<=imageSize,"invalid_exception_directory");
           recordCount=size/12;BigInteger tableAt=rva(table,size);long previousEnd=0;
           for(long offset=0;offset<size;){
-            tick();int length=(int)Math.min(4092,size-offset);byte[] chunk=read(tableAt.add(BigInteger.valueOf(offset)),length,"table_not_mapped");
+            int length=(int)Math.min(4092,size-offset);byte[] chunk=read(tableAt.add(BigInteger.valueOf(offset)),length,"table_not_mapped");
             for(int i=0;i<length;i+=12){
-              tick();long begin=u32(chunk,i),end=u32(chunk,i+4),unwind=u32(chunk,i+8);
+              long begin=u32(chunk,i),end=u32(chunk,i+4),unwind=u32(chunk,i+8);
               valid(begin>0&&begin<end&&end<=imageSize,"invalid_runtime_range");
               valid(begin>=previousEnd,"unordered_or_overlapping_ranges");
               valid(unwind>0&&unwind<imageSize&&unwind%4==0,"invalid_unwind_rva");
@@ -84,9 +79,9 @@ public final class InsightPeRanges {
           }
         }
       }
-      tick();
+      
     }catch(Stop e){state=e.state;reason=e.reason;ranges.clear();}
     boolean complete=state.equals("validated")||state.equals("absent");
-    return new Result(Map.of("state",state,"complete",complete,"reason",reason,"headersSource","current-mapped-memory","recordCount",recordCount,"recordsValidated",recordsValidated,"bytesRead",bytesRead,"maximumBytes",maximum,"deadlineMilliseconds",5000),List.copyOf(ranges));
+    return new Result(Map.of("state",state,"complete",complete,"reason",reason,"headersSource","current-mapped-memory","recordCount",recordCount,"recordsValidated",recordsValidated,"bytesRead",bytesRead,"maximumBytes",maximum),List.copyOf(ranges));
   }
 }

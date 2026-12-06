@@ -3,5 +3,5 @@ import {scope,number,type Research} from './research.js';
 import {selectedOptions} from './arguments.js';
 
 export function contextDiagnosticCommands(research:(c:CommandContext)=>Research):CommandDefinition[]{return [
- command('analysis','Analysis observations',[command('navigation','Inspect bounded navigation metadata; ready is not analysis completeness',({options:o},c)=>research(c).navigation(scope(o),number(o.maxScan??10000,200000,1)),{permission:Permission.ReadOnly,options:[...selectedOptions,{flags:'--max-scan <count>',description:'Maximum visited metadata inputs across all samples, 1–200000',defaultValue:10000}]})]),
+ command('analysis','Analysis observations',[command('navigation','Inspect navigation metadata; ready is not analysis completeness',({options:o},c)=>research(c).navigation(scope(o),o.maxScan===undefined?undefined:number(o.maxScan,2147483647,1)),{permission:Permission.ReadOnly,options:[...selectedOptions,{flags:'--max-scan <count>',description:'Maximum visited metadata inputs (default: all)'}]})]),
  ];}

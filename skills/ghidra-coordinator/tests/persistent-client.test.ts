@@ -30,12 +30,11 @@ test('typed command errors retain data and do not break the next request',async 
  await assert.rejects(cli.execute(['compile']),(e:unknown)=>e instanceof InsightCommandError&&(e.rpc.data as any).result.contextState==='ready');
  assert.deepEqual(await cli.execute(['read']),{ok:true});await cli.close();
 });
-test('requests are pipelined, replies settle by id and an oversized reply fails only its own request',async t=>{
+test('requests are pipelined, replies settle by id and a large reply arrives whole',async t=>{
  const {cli}=await fixture(t,`const reply=(id,result)=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',id,result})+String.fromCharCode(10));if(r.id===2){reply(2,'second');reply(1,'first');}else if(r.id===3)process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:3,result:'x'.repeat(4*1024**2+1)})+String.fromCharCode(10));else if(r.id!==1)reply(r.id,'after');`);
  assert.deepEqual(await Promise.all([cli.execute(['held']),cli.execute(['answered-first'])]),['first','second']);
- const [oversized,next]=await Promise.allSettled([cli.execute(['large']),cli.execute(['next'])]);
- assert.ok(oversized.status==='rejected'&&oversized.reason instanceof InsightTransportError&&oversized.reason.dispatched);
- assert.deepEqual(next,{status:'fulfilled',value:'after'});assert.equal(await cli.execute(['later']),'after');await cli.close();
+ const [large,next]=await Promise.all([cli.execute<string>(['large']),cli.execute(['next'])]);
+ assert.equal(large.length,4*1024**2+1);assert.equal(next,'after');assert.equal(await cli.execute(['later']),'after');await cli.close();
 });
 test('a lost reply fails every pipelined request as dispatched and no reconnect occurs',async t=>{
  const {root,cli}=await fixture(t,`process.exit(1);`);
@@ -43,8 +42,8 @@ test('a lost reply fails every pipelined request as dispatched and no reconnect 
  for(const r of results)assert.equal(r.status,'rejected');assert.equal((results[0] as PromiseRejectedResult).reason.dispatched,true);assert.equal((results[1] as PromiseRejectedResult).reason.dispatched,true);
  assert.equal((await readFile(join(root,'received'),'utf8')).trim().split('\n').length,1);await assert.rejects(cli.close());
 });
-test('malformed, null error, wrong ID and oversized replies fail the stream without replay',async t=>{
- for(const body of [`process.stdout.write('not-json'+String.fromCharCode(10));`,`process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:r.id,error:null})+String.fromCharCode(10));`,`process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:r.id+1,result:1})+String.fromCharCode(10));`,`process.stdout.write('x'.repeat(4*1024**2+1));`]){
+test('malformed, null error and wrong ID replies fail the stream without replay',async t=>{
+ for(const body of [`process.stdout.write('not-json'+String.fromCharCode(10));`,`process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:r.id,error:null})+String.fromCharCode(10));`,`process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:r.id+1,result:1})+String.fromCharCode(10));`]){
   const {cli}=await fixture(t,body);await assert.rejects(cli.execute(['read']),(e:unknown)=>e instanceof InsightTransportError&&e.dispatched);await assert.rejects(cli.close());
  }
 });

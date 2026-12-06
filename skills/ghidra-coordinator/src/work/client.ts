@@ -11,7 +11,7 @@ import {hubError} from '../hub/settings.js';
 import {send,type HttpReply} from '../http.js';
 import {type Attachment,fail} from './model.js';
 
-const hubCodes=['hub.unavailable','hub.incompatible','hub.not_found','hub.invalid','hub.runtime_mismatch','hub.runtime_missing','hub.moved'];
+const hubCodes=['hub.unavailable','hub.refused','hub.frozen','hub.incompatible','hub.not_found','hub.invalid','hub.runtime_mismatch','hub.runtime_missing','hub.moved'];
 export const fileSha256=async(path:string)=>{const hash=createHash('sha256');for await(const chunk of createReadStream(path))hash.update(chunk);return hash.digest('hex');};
 
 /** How a cached ledger client gets a hub again: `reconnect` connects anew (starting a local hub), `stale` drops the cache. */
@@ -53,9 +53,9 @@ export class LedgerClient {
     });
   }
   /** Uploads one ordinary file as a hub blob and returns its attachment. */
-  async upload(path:string,max=8*1024*1024):Promise<Attachment>{
+  async upload(path:string):Promise<Attachment>{
     const info=await lstat(path).catch(()=>fail('notFound','Input file does not exist: '+path));
-    if(!info.isFile()||info.isSymbolicLink()||info.size<1||info.size>max)fail('limit',`An ordinary nonempty file of at most ${max} bytes is required.`);
+    if(!info.isFile()||info.isSymbolicLink()||info.size<1)fail('invalid','An ordinary nonempty file is required: '+path);
     const sha256=await fileSha256(path);
     await this.reached(()=>this.hub.putBlob(sha256,path));
     return {id:'input:'+sha256,sha256,size:info.size,name:basename(path)};

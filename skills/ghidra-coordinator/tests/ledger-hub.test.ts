@@ -76,6 +76,57 @@ test('concurrent claims of one task: exactly one lease is issued',async t=>{
   assert.equal((await h.ledger('owner').call('handoff',{task:planned.task.id})).task.fence,1);
 });
 
+test('work copy adds one plan with its history beside the destination plans; the source stays (#195)',async t=>{
+  const {h,target,entry,id}=await seeded(t,24480);
+  const source=h.ledger('alice');
+  const lease=await source.call('next',{project:'demo',worker:'alice',count:1});
+  const payload=await entry(source,0);
+  await source.call('submit',{task:lease.task.id,worker:'alice',fence:lease.task.fence,entries:[payload]});
+  const reviewer=h.ledger('bob');
+  const review=await reviewer.call('next',{project:'demo',worker:'bob',kind:'review',count:1});
+  const note=await reviewer.upload(await h.file('Approved fixture.','review.md'));
+  await reviewer.call('review',{task:review.task.id,worker:'bob',fence:review.task.fence,
+    entries:[{id:id(0),sourceSha256:payload.source.sha256,approved:true,note}]});
+  const db=h.hub.store.db,client=h.client('coordinator');
+  const destinationProject=await client.project('destination');
+  const destination=new LedgerClient(client,h.url,'coordinator',destinationProject);
+  const args={source:h.project.id,project:'demo'};
+  // Without a target of the plan's binary the copy is refused and names hub targets add.
+  await assert.rejects(destination.call('copy',args),(e:Error)=>/hub targets add/.test(e.message));
+  const same=h.hub.store.registerTarget(destinationProject.id,{sha256:target.sha256,name:'same.bin',size:target.size,createdBy:'coordinator'}).target;
+  await destination.call('create',{project:'existing',target:same.id,name:'Existing destination plan'});
+  const revision=(await source.call('context',{project:'demo'})).revision;
+  const before=readRows(db,destinationProject.id),original=readRows(db,h.project.id);
+  const copied=await destination.call('copy',args);
+  const after=readRows(db,destinationProject.id);
+  assert.equal(copied.revision,revision);assert.equal(copied.target,same.id);
+  assert.deepEqual(readRows(db,h.project.id),original);
+  const sorted=(rows:Record<string,unknown>[])=>rows.map(row=>JSON.stringify(row)).sort();
+  for(const name of Object.keys(after) as (keyof typeof after)[]){
+    const belongs=(row:Record<string,unknown>)=>(name==='projects'?row.id:row.project)==='demo';
+    assert.deepEqual(sorted(after[name].filter(row=>!belongs(row))),sorted(before[name]));
+    const rows=after[name].filter(belongs).map(row=>name==='events'?{...row,seq:Number(row.seq)-copied.eventOffset}:row);
+    if(name==='projects'){
+      assert.deepEqual(JSON.parse(String(rows[0]?.data)),{...JSON.parse(String(original.projects[0]?.data)),target:same.id});
+    }else assert.deepEqual(sorted(rows),sorted(original[name]));
+  }
+  assert.equal(await code(destination.call('copy',args)),'work.conflict');
+  assert.deepEqual(readRows(db,destinationProject.id),after);
+
+  // A project with its own plan "demo" takes the copy under another id with --as: every row and Task.project carry it.
+  const thirdProject=await client.project('third'),third=new LedgerClient(client,h.url,'coordinator',thirdProject);
+  const thirdTarget=h.hub.store.registerTarget(thirdProject.id,{sha256:target.sha256,name:'same.bin',size:target.size,createdBy:'coordinator'}).target;
+  await third.call('create',{project:'demo',target:thirdTarget.id,name:'Its own demo'});
+  assert.equal(await code(third.call('copy',args)),'work.conflict');
+  const renamed=await third.call('copy',{...args,as:'demo2'});
+  assert.equal(renamed.plan,'demo2');
+  const rows=readRows(db,thirdProject.id);
+  for(const name of Object.keys(rows) as (keyof typeof rows)[])if(name!=='projects')
+    assert.equal(rows[name].filter(row=>row.project==='demo2').length,original[name].length,name);
+  assert.ok(rows.tasks.filter(row=>row.project==='demo2').every(row=>JSON.parse(String(row.data)).project==='demo2'));
+  assert.equal((await third.call('context',{project:'demo2'})).id,'demo2');
+});
+
 test('the hub being unavailable fails work with hub.unavailable; nothing is queued',async t=>{
   const dead=new LedgerClient(new HttpHubClient('http://127.0.0.1:24598',undefined,'x'),'http://127.0.0.1:24598','x',{id:'p',name:'p',repository:'r',createdAt:'',description:null,tags:[]});
   assert.equal(await code(dead.call('projects')),'hub.unavailable');

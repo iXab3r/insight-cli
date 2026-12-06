@@ -173,7 +173,7 @@ export class Coordinator {
    * Opens a file or a registered target in a session. A new file is uploaded once and registered by its sha256;
    * the first machine to find the program absent imports and publishes version 1. Others only check out.
    */
-  async open(input:{file?:string;target?:string;session:string|'new';analysis?:boolean;mode?:ToolMode;timeoutSeconds?:number;loader?:LoaderInputs;project?:string}) {
+  async open(input:{file?:string;target?:string;session:string|'new';analysis?:boolean;mode?:ToolMode;loader?:LoaderInputs;project?:string}) {
     if(Boolean(input.file)===Boolean(input.target))failure('coordinator.invalid','Supply exactly one input file or --target.');
     try{
       const projectName=input.project??this.o.project,{hub,native,project,ref}=await this.repository(projectName);
@@ -190,7 +190,7 @@ export class Coordinator {
       if(input.file||!await native.exists(ref,path)){
         file??=await this.download(hub,target);
         published=(await native.importPublish({repository:ref,file,programPath:path,name:target.name,analysis:Boolean(input.analysis),
-          ...(input.timeoutSeconds?{timeoutSeconds:input.timeoutSeconds}:{}),...(input.loader?{loader:input.loader}:{})})).state==='published';
+          ...(input.loader?{loader:input.loader}:{})})).state==='published';
       }
       const session=input.session==='new'?newSession():input.session,s={session,target:target.id};
       const opened=await this.ordered(s,async()=>{

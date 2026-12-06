@@ -9,12 +9,12 @@ async function main(){
  const [directory,id,fd]=process.argv.slice(2);if(!directory||!id||!/^[a-f0-9-]{36}$/.test(id))throw Error('Invalid launch identity');
  const root=await realpath(directory),path=join(root,'runtime/processes',id+'.json');
  const record=await readJson<Record<string,unknown>>(path);if(!record)throw Error('Launch record is missing');
- let input='';for await(const b of createReadStream('',{fd:Number(fd),autoClose:true})){input+=b.toString();if(input.length>4*1024**2)throw Error('Launch input exceeds its bound');}
+ let input='';for await(const b of createReadStream('',{fd:Number(fd),autoClose:true}))input+=b.toString();
  const plan=JSON.parse(input) as {executable:string;arguments:string[];environment:Record<string,string>;nonce:string};
  const identity=await processIdentity(process.pid);if(!identity)throw Error('Launch process identity unavailable');
  Object.assign(record,{pid:process.pid,identity:identity.birth,strongIdentity:identity.strong,processGroup:identity.group,phase:'armed'});await atomicWrite(path,record);
  await atomicWrite(join(String(record.root),'armed.json'),{pid:process.pid,nonce:plan.nonce});
- for(let i=0;i<400;i++){
+ for(;;){
   const grant=await readJson<{nonce:string}>(join(String(record.root),'go.json'));
   if(grant?.nonce===plan.nonce){
    try{process.execve!(plan.executable,[plan.executable,...plan.arguments],plan.environment);}
@@ -23,6 +23,5 @@ async function main(){
   try{process.kill(Number(record.ownerPid),0);}catch{Object.assign(record,{state:'failed',phase:'owner_lost_before_exec'});await atomicWrite(path,record);return;}
   await delay(25);
  }
- Object.assign(record,{state:'failed',phase:'launch_grant_timeout'});await atomicWrite(path,record);
 }
 await main().catch(()=>{process.stderr.write('Owned tool launch gate failed.\n');process.exitCode=1;});
