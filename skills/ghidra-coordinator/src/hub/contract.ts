@@ -14,7 +14,15 @@ export interface HubStatus {
   ghidra:{running:boolean;host:string;port:number;runtimeFingerprint:string|null};
 }
 
-export interface HubProject {id:string;name:string;repository:string;createdAt:string}
+export interface HubProject {
+  id:string;name:string;repository:string;createdAt:string;
+  /** What the project researches; null when unset. */
+  description:string|null;
+  /** Shared tags, lower-case and sorted (target tag rules). */
+  tags:string[];
+}
+/** A metadata edit of a project: description set or cleared (empty or null), tags added or removed one by one. */
+export interface HubProjectChange {description?:string|null;addTags?:string[];removeTags?:string[]}
 
 export interface HubTarget {
   id:string;
@@ -46,6 +54,7 @@ export interface GhidraEndpoint {host:string;port:number;runtimeFingerprint:stri
  *   POST   /ghidra/ensure  {runtimeFingerprint,java?,ghidraHome?} -> GhidraEndpoint (starts Ghidra Server if needed; 409 on fingerprint mismatch)
  *   GET    /projects                             -> HubProject[]
  *   POST   /projects {name}                      -> HubProject                 (idempotent by name; repository 'insight_<id hex>')
+ *   PATCH  /projects/:id HubProjectChange       -> HubProject
  *   GET    /projects/:id/targets                 -> HubTarget[]
  *   GET    /projects/:id/targets/:target         -> HubTarget
  *   POST   /projects/:id/targets {sha256,name,createdBy} -> {target:HubTarget;created:boolean}
@@ -71,6 +80,7 @@ export interface HubClient {
   target(projectId:string,targetId:string):Promise<HubTarget>;
   registerTarget(projectId:string,input:{sha256:string;name:string;size?:number}):Promise<{target:HubTarget;created:boolean}>;
   updateTarget(projectId:string,targetId:string,change:HubTargetChange):Promise<HubTarget>;
+  updateProject(projectId:string,change:HubProjectChange):Promise<HubProject>;
   hasBlob(sha256:string):Promise<boolean>;
   /** Streams the file unless the hub has it already; idempotent. True when this call uploaded it. */
   putBlob(sha256:string,file:string):Promise<boolean>;

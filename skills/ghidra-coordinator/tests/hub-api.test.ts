@@ -343,6 +343,10 @@ test('a hub database of version 2 opens with empty target metadata (#182)',async
     const store=new HubStore(root);
     try{
       assert.deepEqual(store.targets('p1').map(t=>[t.id,t.versionLabel,t.tags]),[['t_1',null,[]]]);
+      // Version 4 (#186): projects gain a description and tags.
+      assert.deepEqual(store.projects().map(p=>[p.id,p.description,p.tags]),[['p1',null,[]]]);
+      assert.deepEqual(store.updateProject('p1',{description:'old game',addTags:['legacy','poe1']}).tags,['legacy','poe1']);
+      assert.deepEqual([store.project('p1').description,store.projectByName('old')!.tags],['old game',['legacy','poe1']]);
       assert.deepEqual(store.updateTarget('p1','t_1',{versionLabel:'1.0',addTags:['legacy']}).tags,['legacy']);
       assert.equal(store.removeTarget('p1','t_1'),true);
       assert.equal(Number(store.db.prepare('SELECT count(*) AS n FROM target_tags').get()!.n),0,'tags go with their target');

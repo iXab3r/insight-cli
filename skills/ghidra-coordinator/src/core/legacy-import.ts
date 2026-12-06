@@ -133,7 +133,7 @@ export async function importLegacyProfile(o:LegacyImportOptions){
       const programs=p.items.map(programOf);
       for(const [sha256,file] of p.inputs){await mkdir(join(bundleDir,'blobs'),{recursive:true});await copyFile(file,join(bundleDir,'blobs',sha256));}
       const bundle:Bundle={schema:1,format:'insight-hub-project',createdAt:new Date().toISOString(),source:{legacyProfile:o.profile},runtimeFingerprint:o.runtimeFingerprint??null,
-        project:{id:p.id,name:o.profile,repository:p.repository,createdAt:new Date().toISOString()},targets:p.targets,programs,
+        project:{id:p.id,name:o.profile,repository:p.repository,createdAt:new Date().toISOString(),description:null,tags:[]},targets:p.targets,programs,
         blobs:[...p.inputs.keys()].map(sha256=>({sha256})),extensions:[]};
       await writeFile(join(bundleDir,BUNDLE_FILE),JSON.stringify(bundle,null,1));
       await hub.admin('import',{input:bundleDir});

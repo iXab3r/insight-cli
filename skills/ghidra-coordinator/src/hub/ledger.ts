@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {hubPaths} from '../core/layout.js';
 import type {HubExtension,HubExtensionContext} from './extensions.js';
 import {hubError} from './settings.js';
+import {targetTag} from './store.js';
 import {LedgerStore,ledgerDigest,ledgerSchema,ledgerTables,readRows,rowCounts,transaction,writeRows,type LedgerRows} from './ledger-store.js';
 import {type Attachment,type TaskKind,array,discoverLimits,discoverScope,fail,identifier,integer,object,passport,rva,sha,string} from '../work/model.js';
 
@@ -32,11 +33,23 @@ const functions=(b:Body)=>b.functions===undefined||b.functions===null?undefined:
 const scope=(b:Body)=>b.discover===undefined||b.discover===null?undefined:discoverScope(object(b.discover));
 const lease=(b:Body)=>({task:identifier(b.task),worker:identifier(b.worker),fence:integer(b.fence,1,Number.MAX_SAFE_INTEGER),epoch:epoch(b)});
 const ttl=(b:Body)=>integer(b.ttl??600,30,3600);
+/** Tags of a plan, by the target tag rules (#182): trimmed, lower-cased, de-duplicated. */
+function tags(value:unknown,field:string):string[]|undefined{
+  if(value===undefined||value===null)return undefined;if(!Array.isArray(value))fail('invalid',field+' must be an array of tags.');
+  try{return [...new Set((value as unknown[]).map(targetTag))];}catch(error){return fail('invalid',(error as Error).message);}
+}
 
 /** Every operation reads its blob inputs first, then changes the ledger in one transaction. */
 const operations:Record<string,(c:Call)=>Promise<unknown>>={
   context:async({s,b})=>b.project===undefined||b.project===null?null:s.tx(()=>s.context(identifier(b.project))),
-  projects:async({s})=>s.projects(),
+  list:async({s})=>s.list(),
+  show:async({s,b})=>s.show(identifier(b.project)),
+  set:async({s,b})=>{
+    const name=b.name===undefined||b.name===null?undefined:string(b.name),addTags=tags(b.addTags,'addTags'),removeTags=tags(b.removeTags,'removeTags');
+    if(addTags?.some(t=>removeTags?.includes(t)))fail('invalid','A tag cannot be added and removed in one change.');
+    if(name===undefined&&!addTags?.length&&!removeTags?.length)fail('invalid','Supply name, addTags or removeTags.');
+    return s.tx(()=>s.setPlan(identifier(b.project),{...(name===undefined?{}:{name}),...(addTags?{addTags}:{}),...(removeTags?{removeTags}:{})}),true);
+  },
   brief:async({s,b})=>s.snapshot(identifier(b.project),integer(b.limit??200,1,1000)),
   functions:async({s,b})=>s.functions(identifier(b.project),b.afterRva===undefined||b.afterRva===null?-1:rva(b.afterRva),integer(b.limit??100,1,1000)),
   graph:async({s,b})=>{if(b.kind!=='nodes'&&b.kind!=='edges')fail('invalid','Graph kind is nodes or edges.');
@@ -47,7 +60,7 @@ const operations:Record<string,(c:Call)=>Promise<unknown>>={
   handoff:async({s,b})=>s.handoff(identifier(b.task)),
   export:async({s,b})=>s.export(identifier(b.project)),
   certify:async({s})=>s.certify(),
-  create:async({s,b})=>s.tx(()=>s.create(identifier(b.project),string(b.target,128),string(b.name)),true),
+  create:async({s,b})=>s.tx(()=>s.create(identifier(b.project),string(b.target,128),string(b.name),tags(b.tags,'tags')),true),
   import:async({s,b,dataRoot})=>{const input=await json(dataRoot,b.artifact);
     return s.tx(()=>s.importInventory(identifier(b.project),input.value,input.artifact,epoch(b)),true);},
   'import-graph':async({s,b,dataRoot})=>{const input=await json(dataRoot,b.artifact);
@@ -104,7 +117,7 @@ const operations:Record<string,(c:Call)=>Promise<unknown>>={
 
 const bundleFile=(directory:string)=>join(directory,'ledger.json');
 /** Operations that only read the ledger; they stay available while a project is frozen for a move. */
-const readOperations=new Set(['context','projects','brief','functions','graph','events','history','timing','handoff','export','certify','ledger-digest']);
+const readOperations=new Set(['context','list','show','brief','functions','graph','events','history','timing','handoff','export','certify','ledger-digest']);
 
 /** The ledger extension with an injectable clock; the hub measures every lease with it. */
 export function createLedgerExtension({db,dataRoot}:HubExtensionContext,clock:()=>number=Date.now):HubExtension {

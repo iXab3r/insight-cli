@@ -125,13 +125,13 @@ test('discover through the CLI: help, materialized report on the hub, idempotent
   const {f,app,target}=await cliFixture(t,24460);
   const help=await f.run(app,['work','next','--help']);assert.match(help.stdout,/--max-depth/);assert.match(help.stdout,/discover/);
   const fn=(rva:number)=>functionIdentity(target.binarySha256,rva);
-  await f.json(app,['work','create','--project','demo','--target',target.target,'--name','Demo']);
+  await f.json(app,['work','create','--plan','demo','--target',target.target,'--name','Demo']);
   const inventory=join(f.root,'inventory.json');
   await writeFile(inventory,JSON.stringify({schema:1,kind:'function-definitions',binarySha256:target.binarySha256,functions:[{rva:'0x1000',name:'root'},{rva:'0x1010',name:'callee'}]}));
-  await f.json(app,['work','import','--project','demo','--file',inventory]);
-  const mixed=await f.run(app,['work','next','--project','demo','--worker','w','--max-depth','3','--json']);
+  await f.json(app,['work','import','--plan','demo','--file',inventory]);
+  const mixed=await f.run(app,['work','next','--plan','demo','--worker','w','--max-depth','3','--json']);
   assert.notEqual(mixed.exitCode,0);assert.match(mixed.stderr,/only to --kind discover/);
-  const args=['work','next','--project','demo','--worker','scout','--kind','discover','--functions',fn(0x1000),'--strategy','depth','--direction','both','--max-depth','1','--max-functions','10'];
+  const args=['work','next','--plan','demo','--worker','scout','--kind','discover','--functions',fn(0x1000),'--strategy','depth','--direction','both','--max-depth','1','--max-functions','10'];
   const next=await f.json(app,args) as any;
   assert.deepEqual(next.result.task.discover,{strategy:'depth',direction:'both',maxDepth:1,maxFunctions:10});
   assert.deepEqual((await f.json(app,args) as any).result,next.result,'the same explicit next returns the held lease');
@@ -148,7 +148,7 @@ test('discover through the CLI: help, materialized report on the hub, idempotent
   const report=submitted.result.task.result.report;
   const evidence=await f.json(app,['work','evidence','--sha256',report.sha256,'--size',String(report.size)]) as any;
   assert.equal(JSON.parse(await readFile(evidence.path,'utf8')).summary,'One callee.');
-  const exported=join(f.root,'export.jsonl');await f.json(app,['work','export','--project','demo','--output',exported]);
+  const exported=join(f.root,'export.jsonl');await f.json(app,['work','export','--plan','demo','--output',exported]);
   const lines=(await readFile(exported,'utf8')).trim().split('\n').map(line=>JSON.parse(line));
   assert.ok(lines.some(l=>l.record==='task'&&l.value.kind==='discover'&&l.value.result.report.sha256===report.sha256));
 });

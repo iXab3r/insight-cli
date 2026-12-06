@@ -6,26 +6,26 @@ import {cliFixture} from './ledger-fixture.js';
 
 test('reopen-review CLI converges on a repeat and materializes the prior review with the new reason',async t=>{
   const {f,app,target}=await cliFixture(t,24440);
-  await f.json(app,['work','create','--project','demo','--target',target.target,'--name','Reopening']);
+  await f.json(app,['work','create','--plan','demo','--target',target.target,'--name','Reopening']);
   const inv=join(f.root,'inventory.json');await writeFile(inv,JSON.stringify({schema:1,kind:'function-definitions',binarySha256:target.binarySha256,functions:[{rva:'0x1000',name:'fixture'}]}));
-  await f.json(app,['work','import','--project','demo','--file',inv]);
-  const author=await f.json(app,['work','next','--project','demo','--worker','author']) as any;
+  await f.json(app,['work','import','--plan','demo','--file',inv]);
+  const author=await f.json(app,['work','next','--plan','demo','--worker','author']) as any;
   const work=join(f.root,'author'),material=await f.json(app,['work','handoff','--lease',author.result.lease,'--materialize',work]) as any;
   const submission=JSON.parse(await readFile(material.materialized.manifest,'utf8')),row=submission.functions[0];
   await writeFile(join(work,row.source),'// Synthetic reconstruction\n');
   await writeFile(join(work,row.contract),JSON.stringify({signature:'void f()',abi:'synthetic',inputs:'none',outputs:'none',memoryEffects:'none',errors:'none',threading:'single',nondeterminism:'none',recheck:'offline',unknowns:[],dependencies:[],observations:[],inferences:[],rejectedIdeas:[]}));
   await f.json(app,['work','submit','--lease',author.result.lease,'--file',material.materialized.manifest]);
-  const review=await f.json(app,['work','next','--project','demo','--kind','review','--worker','reviewer']) as any;
+  const review=await f.json(app,['work','next','--plan','demo','--kind','review','--worker','reviewer']) as any;
   const folder=join(f.root,'review'),hand=await f.json(app,['work','handoff','--lease',review.result.lease,'--materialize',folder]) as any;
   const manifest=JSON.parse(await readFile(hand.materialized.manifest,'utf8'));manifest.functions[0].approved=true;
   await writeFile(join(folder,manifest.functions[0].note),'Original synthetic approval');await writeFile(hand.materialized.manifest,JSON.stringify(manifest));
   await f.json(app,['work','review','--lease',review.result.lease,'--file',hand.materialized.manifest]);
-  const before=await f.json(app,['work','functions','--project','demo']) as any,fn=before.items[0];
-  const args=['work','reopen-review','--project','demo','--function',fn.id,'--source-sha256',fn.source.sha256,
+  const before=await f.json(app,['work','functions','--plan','demo']) as any,fn=before.items[0];
+  const args=['work','reopen-review','--plan','demo','--function',fn.id,'--source-sha256',fn.source.sha256,
     '--expect-version',String(fn.version),'--epoch',author.result.task.epoch,'--reason','New native unwind evidence'];
   const opened=await f.json(app,args) as any,replayed=await f.json(app,args) as any;
   assert.deepEqual(opened.result,replayed.result);assert.equal(opened.result.reviewState,'stale');
-  const next=await f.json(app,['work','next','--project','demo','--kind','review','--worker','other-reviewer']) as any;
+  const next=await f.json(app,['work','next','--plan','demo','--kind','review','--worker','other-reviewer']) as any;
   const again=join(f.root,'again');await f.json(app,['work','handoff','--lease',next.result.lease,'--materialize',again]);
   const reason=JSON.parse(await readFile(join(again,'00001000','rework-reason.json'),'utf8'));
   assert.equal(reason.review.approved,true);assert.equal(reason.reviewRequired.reason,'New native unwind evidence');

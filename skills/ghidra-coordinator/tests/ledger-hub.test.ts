@@ -77,12 +77,12 @@ test('concurrent claims of one task: exactly one lease is issued',async t=>{
 });
 
 test('the hub being unavailable fails work with hub.unavailable; nothing is queued',async t=>{
-  const dead=new LedgerClient(new HttpHubClient('http://127.0.0.1:24598',undefined,'x'),'http://127.0.0.1:24598','x',{id:'p',name:'p',repository:'r',createdAt:''});
+  const dead=new LedgerClient(new HttpHubClient('http://127.0.0.1:24598',undefined,'x'),'http://127.0.0.1:24598','x',{id:'p',name:'p',repository:'r',createdAt:'',description:null,tags:[]});
   assert.equal(await code(dead.call('projects')),'hub.unavailable');
   const {f,app}=await cliFixture(t,24472);
   const settings=join(f.appArguments.RoamingAppDataDirectory,'hub.json');
   await writeFile(settings,JSON.stringify({...JSON.parse(await readFile(settings,'utf8')),remote:'127.0.0.1:24599'}));
-  const failed=await f.run(app,['work','projects','--json']);
+  const failed=await f.run(app,['work','list','--json']);
   assert.notEqual(failed.exitCode,0);assert.match(failed.stderr,/hub\.unavailable/);
 });
 

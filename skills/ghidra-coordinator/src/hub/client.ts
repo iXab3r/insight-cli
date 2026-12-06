@@ -13,7 +13,7 @@ import {packageVersion} from '../package-version.js';
 import {storageDefault} from '../analysis-default.js';
 import {analysisDirectory} from '../analysis-storage.js';
 import {runtimeSelection} from '../runtime-selection.js';
-import type {GhidraEndpoint,HubClient,HubErrorCode,HubProject,HubStatus,HubTarget,HubTargetChange} from './contract.js';
+import type {GhidraEndpoint,HubClient,HubErrorCode,HubProject,HubStatus,HubProjectChange,HubTarget,HubTargetChange} from './contract.js';
 import {autostartName,hubCommandLine,platformAutostart,type Autostart} from './autostart.js';
 import type {HubRuntime} from './ghidra.js';
 import {hubError,hubUrl,readHubSettings} from './settings.js';
@@ -84,6 +84,7 @@ export class HttpHubClient implements HubClient {
   registerTarget(projectId:string,input:{sha256:string;name:string;size?:number}){
     return this.json<{target:HubTarget;created:boolean}>('POST',`/projects/${encodeURIComponent(projectId)}/targets`,{...input,createdBy:this.client});
   }
+  updateProject(projectId:string,change:HubProjectChange){return this.json<HubProject>('PATCH',`/projects/${encodeURIComponent(projectId)}`,change);}
   updateTarget(projectId:string,targetId:string,change:HubTargetChange){
     return this.json<HubTarget>('PATCH',`/projects/${encodeURIComponent(projectId)}/targets/${encodeURIComponent(targetId)}`,change);
   }

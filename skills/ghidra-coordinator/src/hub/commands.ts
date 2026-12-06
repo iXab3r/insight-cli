@@ -14,6 +14,7 @@ import {HttpHubClient,compareVersions,connect,hubDataRoot,hubLogPath,profileRunt
 import type {HubRuntime} from './ghidra.js';
 import {acquireHubLock,lockPid} from './lock.js';
 import {Hub} from './server.js';
+import {hubProjectName} from '../work/client.js';
 import {hubUrl,invalid,listenAddress,localHubUrl,minutes,port,readHubSettings,remoteAddress,restartFields,writeHubSettings} from './settings.js';
 
 const delay=(ms:number)=>new Promise(r=>setTimeout(r,ms));
@@ -168,8 +169,34 @@ async function storageMove(c:CommandContext,o:Record<string,unknown>){
   return {moved:true,from,to,...copied,restarted,sourceDeleted:removed.deleted,...(removed.reason?{sourceKept:removed.reason}:{})};
 }
 
+const tagList=(value:unknown)=>value===undefined?[]:String(value).split(',').map(t=>t.trim()).filter(Boolean);
+interface ProjectRow {project:string;id:string;tags:string[]}
+/** Hub projects (#186): what is researched, one Ghidra repository each. --project defaults to the profile hub project. */
+function projectCommands():CommandDefinition{
+  const project={flags:'--project <name>',description:'Hub project name or id (default: the profile hub project)'};
+  const named=(c:CommandContext,o:Record<string,unknown>)=>typeof o.project==='string'&&o.project?o.project:hubProjectName(c);
+  return command('projects','Hub projects: what is researched; each is one Ghidra repository with its targets and plans',[
+    command('list','List projects with state, description, tags and their numbers of targets and plans; --tags selects',async({options},c)=>{
+      const tags=tagList(options.tags).map(t=>t.toLowerCase()),{items}=await (await adminHub(c)).admin<{items:ProjectRow[]}>('projects',{});
+      return {items:items.filter(p=>tags.every(t=>p.tags.includes(t)))};
+    },{permission:Permission.ReadOnly,options:[{flags:'--tags <tags>',description:'Only projects with all these tags, comma separated'}]}),
+    command('show','One project: state, description, tags, repository and its numbers of targets and plans',
+      async({options},c)=>(await (await adminHub(c)).admin<{items:ProjectRow[]}>('projects',{project:named(c,options)})).items[0],
+      {permission:Permission.ReadOnly,options:[project]}),
+    command('set','Set or clear a project description and add or remove its tags (shared on the hub)',async({options},c)=>{
+      if(options.description!==undefined&&options.clearDescription)invalid('Use --description or --clear-description, not both.');
+      const hub=await adminHub(c),name=named(c,options),found=(await hub.projects()).find(p=>p.name===name||p.id===name);
+      if(!found)invalid('Project '+name+' does not exist on this hub.');
+      return hub.updateProject(found!.id,{...(options.clearDescription?{description:null}:options.description!==undefined?{description:String(options.description)}:{}),
+        ...(options.addTags!==undefined?{addTags:tagList(options.addTags)}:{}),...(options.removeTags!==undefined?{removeTags:tagList(options.removeTags)}:{})});
+    },{permission:Permission.Update,options:[project,{flags:'--description <text>',description:'What the project researches (1-1000 characters)'},
+      {flags:'--clear-description',description:'Remove the description'},
+      {flags:'--add-tags <tags>',description:'Tags to add, comma separated (lower-cased; a-z 0-9 . _ - + :)'},
+      {flags:'--remove-tags <tags>',description:'Tags to remove, comma separated'}]})]);
+}
+
 /** Commands of moving projects, legacy import, storage, GC and checkouts. */
-function transferCommands():CommandDefinition[]{
+function transferCommands(targetCommands:CommandDefinition[]):CommandDefinition[]{
   const project={flags:'--project <name>',description:'Project name (or id) on the hub'};
   return [
     command('export','Freeze a project and write it with its targets, binaries and extension data to a bundle directory',
@@ -196,7 +223,8 @@ function transferCommands():CommandDefinition[]{
     command('gc','Delete Ghidra programs of removed targets and unreferenced binaries; old versions only with --versions',
       async({options},c)=>(await adminHub(c)).admin('gc',{dryRun:Boolean(options.dryRun),...(options.versions===undefined?{}:{versions:Number(options.versions)})}),
       {permission:Permission.Update,options:[{flags:'--dry-run',description:'Report what would be deleted'},{flags:'--versions <keep>',description:'Keep only the newest <keep> versions of each program'}]}),
-    command('targets','Targets of hub projects',[
+    command('targets','Targets (binary builds) of hub projects: list, version labels and tags, files, removal',[
+      ...targetCommands,
       command('remove','Remove a target registration; hub gc then deletes its program and binary',
         async({options},c)=>(await adminHub(c)).admin('remove-target',{project:required(options,'project','--project'),target:required(options,'target','--target')}),
         {permission:Permission.Update,options:[project,{flags:'--target <id>',description:'Target id'}]})]),
@@ -209,7 +237,8 @@ function transferCommands():CommandDefinition[]{
         {permission:Permission.Update,options:[project,{flags:'--target <id>',description:'Target id'},{flags:'--checkout <id>',description:'Checkout id from hub checkouts list'}]})])];
 }
 
-export function hubCommands():CommandDefinition{
+/** `targetCommands`: list, set and file of the targets, served by the profile coordinator. */
+export function hubCommands(targetCommands:CommandDefinition[]=[]):CommandDefinition{
   return command('hub','Shared hub of projects, targets, binaries and Ghidra Server',[
     localCommand('run','Run the hub in this process (started on demand or by the OS registration)',({options})=>runHubProcess(options),{options:[
       {flags:'--data-root <dir>',description:'Hub data root (default: configured)'},
@@ -237,5 +266,6 @@ export function hubCommands():CommandDefinition{
         {flags:'--at <when>',description:"'logon' (default, no admin) or 'boot' (Windows: admin once; Linux: enables linger)"}]}),
       command('uninstall','Remove the OS registration',(_i,c)=>service(c,'uninstall'),{permission:Permission.Update}),
       command('status','Read the registration from the OS',(_i,c)=>service(c,'status'),{permission:Permission.ReadOnly})]),
-    ...transferCommands()]);
+    projectCommands(),
+    ...transferCommands(targetCommands)]);
 }

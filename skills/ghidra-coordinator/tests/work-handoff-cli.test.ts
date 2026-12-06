@@ -9,12 +9,12 @@ const passport={signature:'void f()',abi:'x64',inputs:'none',outputs:'none',memo
 
 test('materialized handoff gives a reviewer a 4-command path; errors name fields; reviewState and noWork IDs are explicit',async t=>{
   const {f,app,target}=await cliFixture(t,24420);
-  await f.json(app,['work','create','--project','demo','--target',target.target,'--name','Demo']);
+  await f.json(app,['work','create','--plan','demo','--target',target.target,'--name','Demo']);
   const inventory=join(f.root,'inventory.json');
   await writeFile(inventory,JSON.stringify({schema:1,kind:'function-definitions',binarySha256:target.binarySha256,functions:[{rva:'0x1000',name:'one'},{rva:'0x1010',name:'two'}]}));
-  await f.json(app,['work','import','--project','demo','--file',inventory]);
+  await f.json(app,['work','import','--plan','demo','--file',inventory]);
   // Author: next, materialize, write files named by the manifest, submit.
-  const next=await f.json(app,['work','next','--project','demo','--worker','author','--count','2']) as any;
+  const next=await f.json(app,['work','next','--plan','demo','--worker','author','--count','2']) as any;
   const work=join(f.root,'author');
   const authored=await f.json(app,['work','handoff','--lease',next.result.lease,'--materialize',work]) as any;
   const submission=JSON.parse(await readFile(authored.materialized.manifest,'utf8'));
@@ -30,7 +30,7 @@ test('materialized handoff gives a reviewer a 4-command path; errors name fields
   for(const row of submission.functions)await writeFile(join(work,row.contract),JSON.stringify(passport));
   await f.json(app,['work','submit','--lease',next.result.lease,'--file',authored.materialized.manifest]);
   // Reviewer happy path: next, handoff --materialize, edit notes/decisions, review.
-  const review=await f.json(app,['work','next','--project','demo','--worker','reviewer','--kind','review','--count','2']) as any;
+  const review=await f.json(app,['work','next','--plan','demo','--worker','reviewer','--kind','review','--count','2']) as any;
   const folder=join(f.root,'reviewer');
   const materialized=await f.json(app,['work','handoff','--lease',review.result.lease,'--materialize',folder]) as any;
   const manifest=JSON.parse(await readFile(materialized.materialized.manifest,'utf8'));
@@ -45,10 +45,10 @@ test('materialized handoff gives a reviewer a 4-command path; errors name fields
   assert.deepEqual((await f.json(app,reviewed) as any).result,accepted.result);
   await writeFile(join(folder,manifest.functions[0].note),'changed decision\n');
   const changed=await f.run(app,[...reviewed,'--json']);assert.notEqual(changed.exitCode,0);
-  const rows=(await f.json(app,['work','functions','--project','demo']) as any).items;
+  const rows=(await f.json(app,['work','functions','--plan','demo']) as any).items;
   assert.deepEqual(rows.map((row:any)=>[row.stage,row.reviewState]),[['partial','approved'],['partial','rejected']]);
-  const brief=await f.json(app,['work','brief','--project','demo']) as any;assert.equal(brief.functions[0].reviewState,'approved');
-  const none=await f.run(app,['work','next','--project','demo','--worker','other','--kind','review','--json']);
+  const brief=await f.json(app,['work','brief','--plan','demo']) as any;assert.equal(brief.functions[0].reviewState,'approved');
+  const none=await f.run(app,['work','next','--plan','demo','--worker','other','--kind','review','--json']);
   assert.notEqual(none.exitCode,0);assert.match(none.stdout+none.stderr,new RegExp(rows[1].id.replace(/[:]/g,'.')));
   await assert.rejects(f.json(app,['work','handoff','--lease',review.result.lease,'--materialize',folder]));
 });

@@ -130,14 +130,19 @@ export class Coordinator {
   private async existingProject(hub:HubClient):Promise<HubProject|undefined>{
     return this.hubProject??=(await hub.projects()).find(p=>p.name===this.o.project);
   }
-  async targets():Promise<HubTarget[]>{
-    return this.withHub(async hub=>{const project=await this.existingProject(hub);return project?await hub.targets(project.id):[];});
+  /** This profile's hub project, or the one named (by name or id), when it exists. */
+  private async namedProject(hub:HubClient,name?:string):Promise<HubProject|undefined>{
+    return name===undefined?this.existingProject(hub):(await hub.projects()).find(p=>p.name===name||p.id===name);
+  }
+  /** Targets of this profile's hub project, or of `project`; none when the project does not exist. */
+  async targets(project?:string):Promise<HubTarget[]>{
+    return this.withHub(async hub=>{const p=await this.namedProject(hub,project);return p?await hub.targets(p.id):[];});
   }
   /** Sets or clears a target's version label and adds or removes its tags on the hub (#182). */
-  async updateTarget(targetId:string,change:HubTargetChange):Promise<HubTarget>{
+  async updateTarget(targetId:string,change:HubTargetChange,project?:string):Promise<HubTarget>{
     return this.withHub(async hub=>{
-      const project=await this.existingProject(hub);if(!project)failure('hub.notFound','Hub project '+this.o.project+' does not exist yet.');
-      return hub.updateTarget(project.id,targetId,change);
+      const p=await this.namedProject(hub,project);if(!p)failure('hub.notFound','Hub project '+(project??this.o.project)+' does not exist yet.');
+      return hub.updateTarget(p.id,targetId,change);
     });
   }
 
