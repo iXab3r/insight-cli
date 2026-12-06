@@ -17,7 +17,7 @@ public class InsightTraceState extends GhidraScript {
     Runnable activate=()->pending.set(manager.activateAndNotify(coordinates,DebuggerTraceManagerService.ActivationCause.USER));
     if(SwingUtilities.isEventDispatchThread()){
       activate.run();if(!pending.get().isDone())throw new IllegalStateException("Asynchronous trace navigation requires a background script");pending.get().join();
-    }else{SwingUtilities.invokeAndWait(activate);pending.get().get(30,java.util.concurrent.TimeUnit.SECONDS);}
+    }else{SwingUtilities.invokeAndWait(activate);pending.get().get();}
   }
 
   @Override public void run()throws Exception{
@@ -32,8 +32,7 @@ public class InsightTraceState extends GhidraScript {
     if(Set.of("write_memory","write_register","timeline","objects","object_values","schedule").contains(operation)){
       var trace=manager.getCurrentTrace();if(trace==null)throw new IllegalStateException("No selected trace");
       Object value=insight.InsightTraceTools.run(trace,manager,selected,p,monitor);
-      String encoded=new GsonBuilder().serializeNulls().create().toJson(value);if(encoded.length()>524288)throw new IllegalArgumentException("Trace result exceeds 512 KiB");
-      println("INSIGHT_TRACE_STATE "+encoded);return;
+      println("INSIGHT_TRACE_STATE "+new GsonBuilder().serializeNulls().create().toJson(value));return;
     }
     if(operation.equals("breakpoints")){
       var trace=manager.getCurrentTrace();if(trace==null)throw new IllegalStateException("No selected trace");

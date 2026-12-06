@@ -35,7 +35,7 @@ test('loader inputs, export, helpers and changes compare work on a native workin
   const pe=join(directory,'tiny.exe');await writeFile(pe,tinyPe());
 
   // Explicit loader inputs reach Ghidra's loader: language, compiler spec and image base.
-  const opened=await core.open({file:pe,session:'new',analysis:true,timeoutSeconds:300,loader:{language:'x86:LE:32:default',compilerSpec:'windows',imageBase:'10000000',loader:'PeLoader'}});
+  const opened=await core.open({file:pe,session:'new',analysis:true,loader:{language:'x86:LE:32:default',compilerSpec:'windows',imageBase:'10000000',loader:'PeLoader'}});
   assert.equal(opened.published,true);
   const s={session:opened.session,target:opened.target};
   const view=await research.read(s,'/research_view',{}) as Record<string,unknown>;
@@ -66,7 +66,7 @@ test('loader inputs, export, helpers and changes compare work on a native workin
   const fid=await files.write(s,'fid-build',{library:'tiny',version:'1'},join(directory,'fid')) as unknown as {value:Record<string,unknown>};
   assert.equal(fid.value.format,'FID');
   for(let i=0;i<2;i++){
-    const query=await files.databaseQuery(s,'fid-query',join(directory,'fid','database.fidb'),{limit:100,threshold:14.6}) as unknown as {value:Record<string,unknown>};
+    const query=await files.databaseQuery(s,'fid-query',join(directory,'fid','database.fidb'),{threshold:14.6}) as unknown as {value:Record<string,unknown>};
     assert.ok(Array.isArray(query.value.items),JSON.stringify(query.value));
   }
   const bsim=await files.write(s,'bsim-build',{library:'tiny'},join(directory,'bsim')) as unknown as {value:Record<string,unknown>};
@@ -77,12 +77,12 @@ test('loader inputs, export, helpers and changes compare work on a native workin
   }
 
   // Changes compare: the working copy against version 1 shows the rename; the worker keeps no comparison program.
-  const changes=await research.crossRead(s,'base','/sdk/changes',{categories:['symbols'],max_ranges:100,timeout_seconds:60}) as Record<string,unknown>;
+  const changes=await research.crossRead(s,'base','/sdk/changes',{categories:['symbols']}) as Record<string,unknown>;
   assert.ok(JSON.stringify(changes).includes('10001010'),JSON.stringify(changes).slice(0,2000));
   const programs=await research.read(s,'/list_open_programs',{}).catch(()=>undefined);
   if(programs)assert.ok(!JSON.stringify(programs).includes('__insight_peer'));
   assert.deepEqual(await core.merge(s),{...s,state:'published',version:2});
-  const unchanged=await research.crossRead(s,'base','/sdk/changes',{categories:['symbols'],max_ranges:100,timeout_seconds:60});
+  const unchanged=await research.crossRead(s,'base','/sdk/changes',{categories:['symbols']});
   assert.ok(!JSON.stringify(unchanged).includes('10001010'),JSON.stringify(unchanged).slice(0,2000));
 
   if(process.env.INSIGHT_TEST_GUI==='1'){

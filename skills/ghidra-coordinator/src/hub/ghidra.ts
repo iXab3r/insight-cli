@@ -29,8 +29,8 @@ async function compileWrapper(dataRoot:string,runtime:HubRuntime,jars:string[]):
   try{
     const javac=join(dirname(runtime.java),'javac'+(process.platform==='win32'?'.exe':''));
     const args=['-proc:none','-nowarn','-cp',jars.join(delimiter),'-d',temporary,wrapperSource];
-    try{await run(javac,await javaClasspathArguments(temporary,'ghidra',javac,args),{timeout:120000,maxBuffer:1<<20,windowsHide:true});}
-    catch(error){const e=error as {stderr?:string;message:string};throw hubError('hub.unavailable','Compiling the hub Ghidra Server wrapper failed: '+(e.stderr||e.message).slice(0,2000));}
+    try{await run(javac,await javaClasspathArguments(temporary,'ghidra',javac,args),{maxBuffer:Infinity,windowsHide:true});}
+    catch(error){const e=error as {stderr?:string;message:string};throw hubError('hub.unavailable','Compiling the hub Ghidra Server wrapper failed: '+(e.stderr||e.message));}
     await writeFile(join(temporary,'complete'),'');
     await rm(classes,{recursive:true,force:true});await rename(temporary,classes);return classes;
   }finally{await rm(temporary,{recursive:true,force:true});}
@@ -93,7 +93,7 @@ export class GhidraChild {
     child.stdin!.on('error',()=>{});
     const ready=new Promise<void>((resolve,reject)=>{
       const lines=(stream:NodeJS.ReadableStream)=>createInterface({input:stream}).on('line',line=>{
-        this.tail.push(line);if(this.tail.length>40)this.tail.shift();
+        if(!this.ready)this.tail.push(line);
         if(!line.startsWith('INSIGHT-HUB '))return;
         const [word,...rest]=line.slice(12).split(' ');
         if(word==='ready'){this.ready=true;this.touch();resolve();}
@@ -109,14 +109,13 @@ export class GhidraChild {
         const expected=this.stopping,wasReady=this.ready,lived=Date.now()-this.startedAt;
         if(this.child===child){this.child=undefined;this.ready=false;this.clients=0;}
         for(const call of this.calls.values())call.reject(hubError('hub.unavailable','Ghidra Server exited.'));this.calls.clear();
-        reject(hubError('hub.unavailable',`Ghidra Server exited (${signal??code}) before it was ready: `+this.tail.slice(-8).join(' | ')));
+        reject(hubError('hub.unavailable',`Ghidra Server exited (${signal??code}) before it was ready: `+this.tail.join(' | ')));
         if(expected)return;
         this.o.log(`Ghidra Server exited unexpectedly (${signal??code}).`);
         if(wasReady&&lived>30_000)this.ensure().catch(error=>this.o.log('Ghidra Server restart failed: '+(error as Error).message));
       });
     });
-    const timeout=setTimeout(()=>{if(!this.ready)child.kill();},180_000);
-    try{await ready;}finally{clearTimeout(timeout);}
+    await ready;
     this.o.log(`Ghidra Server ${runtime.fingerprint} ready on ${this.o.host}:${this.o.port} (pid ${child.pid}).`);
   }
 
@@ -140,8 +139,7 @@ export class GhidraChild {
     this.stopping=true;
     const exited=new Promise(resolve=>child.once('exit',resolve));
     child.stdin!.end();
-    const timer=setTimeout(()=>child.kill(),20_000);
-    await exited;clearTimeout(timer);
+    await exited;
     this.o.log('Ghidra Server stopped.');
   }
 }

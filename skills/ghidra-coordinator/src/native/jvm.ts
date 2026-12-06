@@ -21,7 +21,7 @@ export interface NativeRuntime {
   debuggerWheels?:string[];
 }
 
-export type NativeCode='busy'|'not_found'|'modified'|'invalid'|'unavailable'|'failed'|'remote'|'timeout';
+export type NativeCode='busy'|'not_found'|'modified'|'invalid'|'unavailable'|'failed'|'remote';
 /** Errors carry code: 'native.<code>', as the offline fakes do (CliError codes cannot contain '_'). */
 export const nativeError=(code:NativeCode,message:string)=>Object.assign(new Error(message),{code:'native.'+code});
 
@@ -41,8 +41,8 @@ export const repositoryRequest=(r:RepositoryRef)=>({host:r.host,port:r.port,repo
 export function parseReply(stdout:string,stderr='',prefix='INSIGHT_WC'):Record<string,unknown>{
   const line=stdout.split(/\r?\n/).filter(l=>l.startsWith(prefix+' ')).at(-1);
   if(line===undefined){
-    const tail=stderr.split(/\r?\n/).map(l=>l.trim()).filter(Boolean).slice(-6).join(' | ');
-    throw nativeError('failed','The Ghidra helper ended without an answer'+(tail?': '+tail.slice(-1500):'.'));
+    const tail=stderr.trim();
+    throw nativeError('failed','The Ghidra helper ended without an answer'+(tail?': '+tail:'.'));
   }
   const value=JSON.parse(line.slice(prefix.length+1)) as Record<string,unknown>;
   if(typeof value.error==='string'){

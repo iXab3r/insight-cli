@@ -70,7 +70,7 @@ export interface NativeGhidra {
    * Atomic first-writer-wins: if the item already exists (another machine won), the local import is
    * discarded and the result is 'exists'.
    */
-  importPublish(input:{repository:RepositoryRef;file:string;programPath:string;name:string;analysis:boolean;timeoutSeconds?:number;loader?:LoaderInputs}):
+  importPublish(input:{repository:RepositoryRef;file:string;programPath:string;name:string;analysis:boolean;loader?:LoaderInputs}):
     Promise<{state:'published'|'exists';version:number}>;
   /**
    * Ensures the working copy holds a checkout of programPath. Idempotent: an existing copy is kept,

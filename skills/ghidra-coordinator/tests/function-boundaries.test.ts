@@ -10,12 +10,12 @@ import type {ResearchBackend} from '../src/research.js';
 const request={addresses:['1008'],unwindMaximum:4194304},scope={session:'s_test',target:'t_test'},view={identity:'test'};
 const opts={limit:8,offset:0,total:10,resolveAddress:'containing-or-pe-runtime'};
 const boundary={source:'pe-exception-directory',begin:'1000',endExclusive:'1020',tableRecordAddress:'3000',semanticMembership:'not-established',instructionBoundary:'not-checked',unwindInfo:'not-parsed'};
-const lookup={state:'validated',complete:true,reason:'validated',headersSource:'current-mapped-memory',recordCount:2,recordsValidated:2,bytesRead:256,maximumBytes:4194304,deadlineMilliseconds:5000};
+const lookup={state:'validated',complete:true,reason:'validated',headersSource:'current-mapped-memory',recordCount:2,recordsValidated:2,bytesRead:256,maximumBytes:4194304};
 const row={status:'resolved',entryPoint:'1000',kind:'pe-runtime-range',recordedBodyContainsAddress:false,database:null,boundary};
 const packet=(r:unknown=row,s:unknown=lookup)=>({protocol:'insight-function-boundaries-v1',modification:'42',boundaryLookup:s,items:{'1008':r}});
 test('PE mode budgets and literal selectors validate independently before dispatch',()=>{
  assert.deepEqual(entryRequest({functions:'0x1008,00001008'},opts),request);
- for(const options of [{...opts,maxEntryDistance:5},{maxUnwindBytes:1},{resolveAddress:'containing-or-preceding',maxEntryDistance:5,maxUnwindBytes:5},...[0,16777217,1.5,NaN].map(maxUnwindBytes=>({...opts,maxUnwindBytes}))])assert.throws(()=>entryRequest({functions:'1008'},options));
+ for(const options of [{...opts,maxEntryDistance:5},{maxUnwindBytes:1},{resolveAddress:'containing-or-preceding',maxEntryDistance:5,maxUnwindBytes:5},...[0,2147483648,1.5,NaN].map(maxUnwindBytes=>({...opts,maxUnwindBytes}))])assert.throws(()=>entryRequest({functions:'1008'},options));
  assert.throws(()=>entryRequest({functions:'named'},opts));
 });
 test('native runtime evidence maps to entries with its DB facts and unresolved reasons',()=>{

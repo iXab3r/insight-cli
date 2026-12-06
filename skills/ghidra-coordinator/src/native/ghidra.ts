@@ -46,16 +46,15 @@ export class JvmNativeGhidra implements NativeGhidra {
    * Imports of the same program by several agents of this layer share one import and analysis: the first caller's
    * answer is its own, the others see the program as existing. Other machines race through the server (first writer wins).
    */
-  async importPublish(input:{repository:RepositoryRef;file:string;programPath:string;name:string;analysis:boolean;timeoutSeconds?:number;loader?:LoaderInputs}){
+  async importPublish(input:{repository:RepositoryRef;file:string;programPath:string;name:string;analysis:boolean;loader?:LoaderInputs}){
     const r=input.repository,key=`${r.host}:${r.port}/${r.repository}/${input.programPath}`,running=this.imports.get(key);
     if(running)return {state:'exists' as const,version:(await running).version};
     const started=this.importOnce(input).finally(()=>this.imports.delete(key));
     this.imports.set(key,started);return started;
   }
-  private async importOnce(input:{repository:RepositoryRef;file:string;programPath:string;name:string;analysis:boolean;timeoutSeconds?:number;loader?:LoaderInputs}){
-    const timeout=input.timeoutSeconds===undefined?undefined:Math.max(1,Math.floor(input.timeoutSeconds));
+  private async importOnce(input:{repository:RepositoryRef;file:string;programPath:string;name:string;analysis:boolean;loader?:LoaderInputs}){
     const result=await runOperation(this.host,this.runtime,{operation:'import',...repositoryRequest(input.repository),file:resolve(input.file),programPath:input.programPath,
-      name:input.name,analysis:input.analysis,...(timeout===undefined?{}:{timeoutSeconds:timeout}),...loaderRequest(input.loader)});
+      name:input.name,analysis:input.analysis,...loaderRequest(input.loader)});
     return {state:result.state,version:result.version} as {state:'published'|'exists';version:number};
   }
   async checkout(repository:RepositoryRef,copy:WorkingCopy){return checkoutStatus(await this.copy('checkout',repository,copy));}

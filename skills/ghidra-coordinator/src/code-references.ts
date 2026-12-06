@@ -8,9 +8,9 @@ export const referenceAlgorithm='x86-64-code-reference-candidates-v1';
 export const referenceForms=['call-rel32','lea-rip','mov-rip','call-rip-slot'] as const;
 type Form=typeof referenceForms[number];
 export interface ReferenceQuery {targets:string[];forms:Form[];start:string;end:string}
-export interface ReferenceBudgets {max_bytes:number;max_candidates:number;timeout_seconds:number;limit:number}
+export interface ReferenceBudgets {max_bytes:number;max_candidates:number;limit:number}
 export interface ReferenceRequest {query:ReferenceQuery;from:string;budgets:ReferenceBudgets;expectedView?:string}
-const defaults:ReferenceBudgets={max_bytes:4194304,max_candidates:200000,timeout_seconds:5,limit:100};
+const defaults:ReferenceBudgets={max_bytes:4194304,max_candidates:200000,limit:100};
 const hex=(v:unknown)=>{const s=address(v);if(!/^[a-f0-9]{1,16}$/.test(s))fail('invalid','Code-reference V1 requires default-space unsigned 64-bit addresses.');return s;};
 const big=(s:string)=>BigInt('0x'+s);
 function query(v:unknown):ReferenceQuery {
@@ -21,7 +21,7 @@ function query(v:unknown):ReferenceQuery {
  const start=hex(q.start),end=hex(q.end);if(big(start)>big(end))fail('invalid','scan-through must not precede scan-from.');
  return {targets,forms,start,end};
 }
-function budgets(v:Record<string,unknown>,base=defaults):ReferenceBudgets{return {max_bytes:number(v.maxBytes??base.max_bytes,16777216,15),max_candidates:number(v.maxCandidates??base.max_candidates,1000000,1),timeout_seconds:number(v.timeoutSeconds??base.timeout_seconds,30,1),limit:number(v.limit??base.limit,1000,1)};}
+function budgets(v:Record<string,unknown>,base=defaults):ReferenceBudgets{return {max_bytes:number(v.maxBytes??base.max_bytes,16777216,15),max_candidates:number(v.maxCandidates??base.max_candidates,1000000,1),limit:number(v.limit??base.limit,1000,1)};}
 export function referenceRequest(o:Record<string,unknown>,who:Scope):ReferenceRequest {
  if(o.cursor!==undefined){
   if(['to','forms','scanFrom','scanThrough'].some(k=>o[k]!==undefined))fail('invalid','Cursor continuation cannot change targets, forms or scan bounds.');
@@ -47,5 +47,4 @@ export function codeReferenceCommands(research:(c:CommandContext)=>Research){ret
  {flags:'--cursor <token>',description:'Stateless continuation; excludes targets/forms/range selectors'},
  {flags:'--max-bytes <count>',description:'15–16777216 bytes read including lookahead; default 4194304'},
  {flags:'--max-candidates <count>',description:'1–1000000 prefiltered starts including rejected candidates; default 200000'},
- {flags:'--timeout-seconds <count>',description:'1–30 second cooperative native scan deadline; default 5'},
  {flags:'--limit <count>',description:'1–1000 matches per call; default 100'}]})])];}

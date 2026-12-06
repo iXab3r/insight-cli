@@ -276,8 +276,11 @@ project (default: the profile's), `--target` a target, `--plan` a plan.
 
 **No time or size limits** (#191, #195). Hub, Work ledger and Ghidra worker requests have no time limit, and a
 native Ghidra operation runs until it ends: an operation over a large program takes as long as it
-takes. Results are returned whole, and Version Tracking takes programs of any size. Only the hub
-status probe (does a hub answer) is bounded. A refusal by Ghidra Server is `hub.refused`, not `hub.unavailable`. A failure reports its whole cause
+takes, including import analysis, queries, scans, emulation and the decompiler. Ghidra JVMs and Ghidra
+Server are not killed on a clock while they start or stop; one that exits fails at once with its output.
+Results, attachments and Work inventories have no size or count cap, and errors are not shortened. Paged
+reads keep their page size and continue to the end; a scan budget (`--max-scan`) applies only when given.
+Only the hub status probe (does a hub answer) and the wait for a starting local hub are bounded. A refusal by Ghidra Server is `hub.refused`, not `hub.unavailable`. A failure reports its whole cause
 chain, and the top stack frames when the innermost exception has no message.
 
 List rows are compact: projects carry state, description, tags and their numbers of targets and

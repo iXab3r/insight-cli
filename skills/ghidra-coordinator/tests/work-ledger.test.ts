@@ -45,9 +45,9 @@ test('new graph facts invalidate only affected endpoints; only writer edges rese
   // Only the reconstructed endpoint (fn 0) had a package; the in-flight discovered function keeps its lease.
   assert.equal(imported.invalidatedPackages,1);assert.equal(imported.cancelledTasks,0);
   // Writer and reader edges to the global also make their function sources endpoints; only fn 0 had a package.
-  assert.deepEqual(imported.affectedFunctionIds,{ids:[0,1,2,3].map(f.id).sort(),truncated:false});
-  assert.deepEqual(imported.invalidatedPackageIds,{ids:[f.id(0)],truncated:false});
-  assert.deepEqual(imported.cancelledTaskIds,{ids:[],truncated:false});
+  assert.deepEqual(imported.affectedFunctionIds,[0,1,2,3].map(f.id).sort());
+  assert.deepEqual(imported.invalidatedPackageIds,[f.id(0)]);
+  assert.deepEqual(imported.cancelledTaskIds,[]);
   assert.equal(s.handoff(working.id).task.status,'leased');
   const brief=s.snapshot('demo');
   assert.ok(brief.functions.find(fn=>fn.id===f.id(0))!.invalidated);
@@ -77,23 +77,18 @@ test('an assignment that froze an affected package is cancelled with an explicit
   assert.throws(()=>m(()=>s.next('demo','reviewer',1,'review',600)),/need \(re\)construction before review/);
 });
 
-test('work next skips hubs, walks past a busy frontier, excludes self-review and issues lease tokens',async t=>{
+test('work next reserves a hub with its whole resource frontier, excludes self-review and issues lease tokens',async t=>{
   const f=await fixture(t,6),s=f.store,m=f.mutate;
   const hub=f.id(0),edges=Array.from({length:10001},(_,i)=>({id:'h'+i,source:hub,target:'global:'+f.target.binarySha256+':g'+i,kind:'writes',confidence:'reported',evidence:'fixture'}));
   const nodes=edges.map(e=>({id:e.target,kind:'global',label:'g',confidence:'reported',evidence:'fixture'}));
-  for(let i=0;i<edges.length;i+=5000){
-    m(()=>s.importGraph('demo',{schema:1,kind:'dependency-graph',binarySha256:f.target.binarySha256,nodes:nodes.slice(i,i+5000),edges:[]},f.attachment));
-    m(()=>s.importGraph('demo',{schema:1,kind:'dependency-graph',binarySha256:f.target.binarySha256,nodes:[],edges:edges.slice(i,i+5000)},f.attachment));
-  }
+  m(()=>s.importGraph('demo',{schema:1,kind:'dependency-graph',binarySha256:f.target.binarySha256,nodes,edges},f.attachment));
   const a=m(()=>s.next('demo','a',1,'reconstruct',600));
-  assert.equal(a.task.functions[0],f.id(1),'hub is skipped instead of failing automatic planning');
+  assert.equal(a.task.functions[0],hub,'a hub is assigned with every resource it writes');assert.ok(a.task.resources.length>10001);
   const token=parseLease(a.lease);assert.deepEqual([token.task,token.worker,token.fence],[a.task.id,'a',a.task.fence]);
-  const b=m(()=>s.next('demo','b',1,'reconstruct',600));assert.equal(b.task.functions[0],f.id(2));
-  m(()=>s.submit(a.task.id,'a',a.task.fence,[{id:f.id(1),source:f.attachment,contract:f.attachment,passport}]));
+  const b=m(()=>s.next('demo','b',1,'reconstruct',600));assert.equal(b.task.functions[0],f.id(1));
+  m(()=>s.submit(a.task.id,'a',a.task.fence,[{id:hub,source:f.attachment,contract:f.attachment,passport}]));
   assert.throws(()=>m(()=>s.next('demo','a',1,'review',600)),/your own reconstructions/);
-  const review=m(()=>s.next('demo','c',1,'review',600));assert.equal(review.task.functions[0],f.id(1));
-  const latest=s.snapshot('demo').project.revision;
-  assert.throws(()=>m(()=>s.plan('demo',latest,1,'reconstruct',[hub])),/10000/);
+  const review=m(()=>s.next('demo','c',1,'review',600));assert.equal(review.task.functions[0],hub);
 });
 
 test('unknowns go to review, not back to reconstruction; approval keeps them partial',async t=>{
@@ -130,7 +125,7 @@ test('a new exclusive edge fences an existing source-less lease before another w
   const delta=f.mutate(()=>s.importGraph('demo',{schema:1,kind:'dependency-graph',binarySha256:f.target.binarySha256,
     nodes:[{id:g,kind:'global',label:'shared',confidence:'observed',evidence:'fixture'}],
     edges:[0,1].map(i=>({id:'writes-'+i,source:f.id(i),target:g,kind:'writes',confidence:'observed',evidence:'fixture'}))},f.attachment));
-  assert.deepEqual(delta.cancelledTaskIds.ids,[leased.id]);
+  assert.deepEqual(delta.cancelledTaskIds,[leased.id]);
   assert.throws(()=>f.mutate(()=>s.heartbeat(leased.id,'first',leased.fence,60)),/cancelled/i);
   const next=f.mutate(()=>s.next('demo','second',1,'reconstruct',60));
   assert.ok(next.task.resources.includes(g));

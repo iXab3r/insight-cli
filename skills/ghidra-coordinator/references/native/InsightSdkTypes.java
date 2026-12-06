@@ -39,8 +39,7 @@ public class InsightSdkTypes {
         if(value instanceof Composite composite){
             row.put("packing",composite.getPackingType().toString());row.put("packing_value",composite.getExplicitPackingValue());row.put("minimum_alignment",composite.getExplicitMinimumAlignment());
             List<Object> fields=new ArrayList<>();int total=composite.getNumDefinedComponents();
-            DataTypeComponent[] components=total<=10000?composite.getDefinedComponents():new DataTypeComponent[0];
-            for(DataTypeComponent field:components){if(fields.size()>=256)break;
+            for(DataTypeComponent field:composite.getDefinedComponents()){
                 Map<String,Object> item=new LinkedHashMap<>();item.put("name",field.getFieldName());item.put("type",field.getDataType().getPathName());item.put("offset",field.getOffset());item.put("size",field.getLength());item.put("comment",field.getComment());
                 if(field.getDataType() instanceof BitFieldDataType bit){item.put("bit_size",bit.getDeclaredBitSize());item.put("bit_offset",bit.getBitOffset());item.put("base_type",bit.getBaseDataType().getPathName());}fields.add(item);}
             row.put("fields",fields);row.put("fields_total",total);row.put("fields_complete",fields.size()==total);}

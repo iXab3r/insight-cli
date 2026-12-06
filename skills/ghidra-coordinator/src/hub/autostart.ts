@@ -20,7 +20,7 @@ export interface Autostart {
   start():Promise<void>;
 }
 export interface Exec {(file:string,args:string[]):Promise<{code:number;stdout:string;stderr:string}>}
-export const exec:Exec=(file,args)=>new Promise(resolve=>execFile(file,args,{windowsHide:true,timeout:60000,maxBuffer:1<<22},(error,stdout,stderr)=>
+export const exec:Exec=(file,args)=>new Promise(resolve=>execFile(file,args,{windowsHide:true,maxBuffer:Infinity},(error,stdout,stderr)=>
   resolve({code:error?(typeof (error as {code?:unknown}).code==='number'?(error as {code:number}).code:1):0,stdout:String(stdout),stderr:String(stderr||(error&&!stdout?error.message:''))})));
 
 /** Command line the registration runs: the installed CLI entry point, so an upgrade applies on the next start. */
@@ -91,7 +91,7 @@ ${[input.executable,...input.arguments].map(v=>`    <string>${xml(v)}</string>`)
 `;
 }
 
-const failed=(action:string,r:{stdout:string;stderr:string})=>hubError('hub.unavailable',`${action} failed: ${(r.stderr||r.stdout).trim().slice(0,1000)}`);
+const failed=(action:string,r:{stdout:string;stderr:string})=>hubError('hub.unavailable',`${action} failed: ${(r.stderr||r.stdout).trim()}`);
 
 export class WindowsAutostart implements Autostart {
   readonly mechanism='Task Scheduler';

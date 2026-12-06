@@ -9,7 +9,7 @@ export function dieInstaller(c:CommandContext){return new ToolInstaller(c,{id:'d
  return {die:catalogArtifact('5fc9f1d870b4c791ae688a07ccbae0dcdf677eedeeb6ae732bbc83eac61148af')};
 },launch:roots=>({executable:join(roots.die!,'MacOS/diec'),arguments:[],environment:{}}),probe:async(launch,context)=>{
  const root=contents(launch.executable);await stat(join(root,'Resources/db/_init'));
- const r=await runTool(context,{tool:'die',role:'version',executable:launch.executable,arguments:['--version'],maxOutputBytes:65536,timeoutMs:30000});
+ const r=await runTool(context,{tool:'die',role:'version',executable:launch.executable,arguments:['--version']});
  if(!/\b3\.21\b/.test(r.stdout))fail('configuration','The selected Detect It Easy console must provide version 3.21 with its adjacent Resources/db database.');
  return {version:'3.21',database:'adjacent Resources/db',managedMinimumMacOS:'13.0',signaturesAreHeuristic:true};
 }});}
@@ -38,12 +38,12 @@ export function dieCommands(workspace:(c:CommandContext)=>Workspace):CommandDefi
  const definition=defineTool({id:'die',description:'Classify binaries and retain compiler, runtime or packer signature evidence',components:[{id:'die',version:'3.21',artifacts:[]}],lifecycle:{download:(o,c)=>dieInstaller(c).download(Boolean(o.offline)),install:(o,c)=>dieInstaller(c).install(o),uninstall:(o,c)=>dieInstaller(c).uninstall(Boolean(o.purgeCache)),doctor:(_o,c)=>dieInstaller(c).doctor(),status:(_o,c)=>dieInstaller(c).status()}});
  return [command('die',definition.description,[...lifecycleCommands(definition),command('classify [input]','Read input format/architecture and signature evidence without running the input',async({args,options:o},c)=>{
   if(Boolean(args.input)===Boolean(o.target))fail('invalid','Supply exactly one input path or --target.');
-  const limit=number(o.limit,400,1),offset=number(o.offset,1000000,0),timeoutMs=number(o.timeoutSeconds,600,1)*1000;
+  const limit=number(o.limit,400,1),offset=number(o.offset,Number.MAX_SAFE_INTEGER,0);
   const w=workspace(c),target=args.input?await w.importTarget(resolve(c.cwd,text(args.input,4096))):w.target(id(o.target,'--target')),input=await w.artifacts.verify(target.input);
   return dieInstaller(c).use(async selected=>{
    const database=join(contents(selected.executable),'Resources/db'),calls=[];
    for(const mode of ['info','scan']){
-    const result=await runTool(c,{tool:'die',role:mode,installation:selected.id,executable:selected.executable,arguments:['--json','--database',database,...(mode==='info'?['--info']:[...(o.deep?['--deepscan']:[]),...(o.heuristic?['--heuristicscan']:[])]),input],environment:selected.environment,target:target.id,timeoutMs});
+    const result=await runTool(c,{tool:'die',role:mode,installation:selected.id,executable:selected.executable,arguments:['--json','--database',database,...(mode==='info'?['--info']:[...(o.deep?['--deepscan']:[]),...(o.heuristic?['--heuristicscan']:[])]),input],environment:selected.environment,target:target.id});
     calls.push({mode,result,parsed:dieJson(result.stdout,result.stderr)});
    }
    const info=calls[0]!.parsed.data.data as {Info?:unknown}|undefined;
@@ -53,5 +53,5 @@ export function dieCommands(workspace:(c:CommandContext)=>Workspace):CommandDefi
    if(o.output){const output=resolve(c.cwd,text(o.output,4096)),content=JSON.stringify({...base,findings},null,2)+'\n';await mkdir(dirname(output),{recursive:true,mode:0o700});await writeFile(output,content,{flag:'wx',mode:0o600});return {...base,output,bytes:Buffer.byteLength(content),totalFindings:findings.length};}
    return {...base,findings:findings.slice(offset,offset+limit),totalFindings:findings.length,offset,limit,truncated:offset+limit<findings.length};
   });
- },{permission:Permission.Update,options:[{flags:'--target <id>',description:'Reuse an immutable research target'},{flags:'--deep',description:'Enable deeper signature scanning'},{flags:'--heuristic',description:'Enable optional heuristic scanning'},{flags:'--output <file>',description:'Save the full bounded classification and all warnings to a new JSON file'},{flags:'--limit <count>',description:'Maximum signature findings (1–400)',defaultValue:100},{flags:'--offset <count>',description:'Skip signature findings',defaultValue:0},{flags:'--timeout-seconds <seconds>',description:'Deadline per native view (1–600)',defaultValue:120}]})])];
+ },{permission:Permission.Update,options:[{flags:'--target <id>',description:'Reuse an immutable research target'},{flags:'--deep',description:'Enable deeper signature scanning'},{flags:'--heuristic',description:'Enable optional heuristic scanning'},{flags:'--output <file>',description:'Save the full classification and all warnings to a new JSON file'},{flags:'--limit <count>',description:'Maximum signature findings (1–400)',defaultValue:100},{flags:'--offset <count>',description:'Skip signature findings',defaultValue:0}]})])];
 }

@@ -1,13 +1,12 @@
 import {fail} from './model.js';
 export interface ProcmonEvent {time:string;process:string;pid:number;operation:string;path:string;result:string;detail:string;duration?:string}
-/** Parse complete, bounded native CSV rather than splitting quoted paths/details at commas. */
+/** Parse complete native CSV rather than splitting quoted paths/details at commas. */
 export function procmonEvents(bytes:Buffer):ProcmonEvent[]{
- if(bytes.length>16*1024**2)fail('limit','Native ProcMon CSV exceeds 16 MiB; retained diagnostics are incomplete.');
  let source:string;try{const marker=bytes.subarray(0,2).toString('hex');source=new TextDecoder(marker==='fffe'?'utf-16le':marker==='feff'?'utf-16be':'utf-8',{fatal:true}).decode(bytes);}catch{fail('partial','Native ProcMon CSV encoding is invalid; retained bytes were not replaced.');}
  if(source.includes('\0'))fail('partial','Native ProcMon CSV contains invalid text.');
  const rows:string[][]=[];let row:string[]=[],value='',quoted=false,closed=false;
- const cell=()=>{if(row.length>=64)fail('limit','Native ProcMon CSV exceeds its column bound.');row.push(value);value='';closed=false;};
- const record=()=>{cell();if(row.some(x=>x.length))rows.push(row);row=[];if(rows.length>100001)fail('limit','Native ProcMon CSV exceeds 100000 event rows.');};
+ const cell=()=>{row.push(value);value='';closed=false;};
+ const record=()=>{cell();if(row.some(x=>x.length))rows.push(row);row=[];};
  for(let i=0;i<source.length;i++){
   const c=source[i]!;
   if(quoted){if(c==='"'){if(source[i+1]==='"'){value+='"';i++;}else{quoted=false;closed=true;}}else value+=c;continue;}

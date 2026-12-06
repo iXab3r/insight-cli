@@ -7,7 +7,7 @@ export async function encodeJavaLauncherFile(value:string):Promise<Buffer> {
  if(!/[^\x00-\x7f]/.test(value))return Buffer.from(value,'ascii');
  // The packaged helper encodes stdin to the ANSI code page and fails on unmappable characters instead of
  // silently replacing them, matching the native launcher.
- try{return await windowsHelperRun(['ansi-encode'],Buffer.from(value,'utf8'),Math.max(4096,Buffer.byteLength(value)*4));}
+ try{return await windowsHelperRun(['ansi-encode'],Buffer.from(value,'utf8'));}
  catch{throw new Error('Java classpath cannot be encoded for the Windows launcher; no process was started. Inspect the retained run and the JDK system-code-page path restrictions.');}
 }
 

@@ -26,7 +26,7 @@ async function records(root:string){
 }
 async function followup(c:RunContext){
  const result=await runTool(c,{...spec,executable:process.execPath,arguments:['-e','process.stdout.write(Buffer.from([0,255,128,13,10]));process.stderr.write(process.env.FIXTURE_SECRET)'],environment:{FIXTURE_SECRET:'synthetic-startup-secret'},retainRawOutput:true,timeoutMs:10000});
- assert.equal(result.exitCode,0);assert.equal(result.truncated,false);assert.equal(result.stderr,'[redacted]');
+ assert.equal(result.exitCode,0);assert.equal(result.stderr,'[redacted]');
  assert.deepEqual(await readFile(result.rawStdout!),Buffer.from([0,255,128,13,10]));
  assert.equal(await readFile(result.rawStderr!,'utf8'),'synthetic-startup-secret');
  assert.equal(await readFile(join(result.diagnostics,'stderr.log'),'utf8'),'[redacted]');

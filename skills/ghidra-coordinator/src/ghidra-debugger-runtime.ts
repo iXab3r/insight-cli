@@ -17,7 +17,7 @@ export function ghidraDebuggerInstaller(c:CommandContext){return new ToolInstall
   if(!managedGhidraDebugger())fail('unsupported','The managed Ghidra LLDB/Python backend requires macOS 15+ ARM64.');
   return {lldb:catalogArtifact('0f9e88490490fb2f487ad6f02d7aea774629a2839a10497fdcbaad9c6481c839')};
  },launch:roots=>ghidraDebuggerLaunch(roots.lldb!),probe:async launch=>{
-  const result=await runTool(c,{tool:'ghidra-debugger',role:'doctor',executable:launch.executable,arguments:['--no-lldbinit','--batch','-o','script import lldb,sys; print("INSIGHT_LLDB_PYTHON_OK",lldb.SBDebugger.GetVersionString(),sys.version_info[:2])'],environment:{...launch.environment,PATH:'/usr/bin:/bin'},timeoutMs:30000,maxOutputBytes:65536,nativeDeadline:true});
+  const result=await runTool(c,{tool:'ghidra-debugger',role:'doctor',executable:launch.executable,arguments:['--no-lldbinit','--batch','-o','script import lldb,sys; print("INSIGHT_LLDB_PYTHON_OK",lldb.SBDebugger.GetVersionString(),sys.version_info[:2])'],environment:{...launch.environment,PATH:'/usr/bin:/bin'},nativeDeadline:true});
   if(!result.stdout.includes('INSIGHT_LLDB_PYTHON_OK lldb version 23.1.3 (3, 15)'))fail('configuration','The managed debugger must load LLDB 23.1.3 and its own Python 3.15.');
   return {version:'23.1.3',python:'3.15',backend:'managed-lldb',hostHomebrewRequired:false};
  }

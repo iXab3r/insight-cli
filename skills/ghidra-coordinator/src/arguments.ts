@@ -16,11 +16,10 @@ export function parsed(p:Parameter,value:unknown):unknown {
     const result=Number(value);
     if(!Number.isFinite(result)||p.type==='integer'&&!Number.isSafeInteger(result))fail('invalid',`${flag(p.name)} is outside numeric range.`);
     if(p.name==='offset'&&p.default!=='-1'&&result<0||p.name==='limit'&&(result<1||result>1000)||
-      p.name==='length'&&(result<(p.default==='0'?0:1)||result>65536)||p.name==='max_steps'&&(result<1||result>1000000)||
+      p.name==='length'&&(result<(p.default==='0'?0:1)||result>65536)||p.name==='max_steps'&&(result<1||result>2147483647)||
       /^(max_steps|max_functions|num_examples|context_instructions|call_context_limit|call_context_lines|depth)$/.test(p.name)&&result<0)
       fail('invalid',`${flag(p.name)} is outside its supported query range.`);
-    if(p.name==='timeout_seconds'&&(result<1||result>1800))fail('invalid','timeout-seconds must be between 1 and 1800.');
-    if(p.name==='max_scan'&&(result<1||result>200000))fail('invalid','max-scan must be between 1 and 200000 visited inputs; result offset does not advance scan coverage.');
+    if(p.name==='max_scan'&&(result<1||result>2147483647))fail('invalid','max-scan must be between 1 and 2147483647 visited inputs; result offset does not advance scan coverage.');
     if(p.name==='max_bytes'&&(result<1||result>16777216))fail('invalid','max-bytes must be between 1 and 16777216 bytes.');
     return result;
   }
@@ -40,7 +39,7 @@ export function option(p:Parameter):OptionDefinition {
   const value=p.default;
   const defaultValue=value===undefined||value===''&&!p.allowEmpty?undefined:parsed(p,value);
   return {flags:`--${flag(p.name)} <${p.type==='json'?'json':p.type}>`,
-    description:p.name==='max_scan'?'Maximum visited inputs, 1–200000; independent of result offset':
+    description:p.name==='max_scan'?'Maximum visited inputs (default: all); independent of result offset':
       p.name==='max_bytes'?'Maximum searched bytes, 1–16777216':
       p.name==='offset'&&p.default!=='-1'?'Skip matching result rows; does not continue an incomplete scan':
       p.semantic==='function_ref'?'Function name or explicit address':p.semantic==='address'?'Explicit hexadecimal address':

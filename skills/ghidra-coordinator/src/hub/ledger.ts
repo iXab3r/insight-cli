@@ -9,27 +9,26 @@ import type {HubExtension,HubExtensionContext} from './extensions.js';
 import {hubError} from './settings.js';
 import {targetTag} from './store.js';
 import {LedgerStore,ledgerDigest,ledgerSchema,ledgerTables,readRows,rowCounts,transaction,writeRows,type LedgerRows} from './ledger-store.js';
-import {type Attachment,type TaskKind,array,discoverLimits,discoverScope,fail,identifier,integer,object,passport,rva,sha,string} from '../work/model.js';
+import {type Attachment,type TaskKind,array,discoverScope,fail,identifier,integer,object,passport,rva,sha,string} from '../work/model.js';
 
 type Body=Record<string,unknown>;
 interface Call {s:LedgerStore;b:Body;dataRoot:string}
-const MiB=1024*1024;
 
 /** A hub blob named by the client; it must already be uploaded. Its size is the stored one (a client `size` is not compared). */
-async function present(dataRoot:string,value:unknown,max:number):Promise<Attachment>{
+async function present(dataRoot:string,value:unknown):Promise<Attachment>{
   const r=object(value),digest=sha(r.sha256),name=string(r.name,260);
   const size=await stat(hubPaths(dataRoot).blob(digest)).then(s=>s.isFile()?s.size:undefined,()=>undefined);
   if(size===undefined)fail('notFound',`Attachment ${name} (${digest}) is not on the hub; upload it first.`);
-  if(size<1||size>max)fail('limit',`An ordinary nonempty file of at most ${max} bytes is required.`);
+  if(size<1)fail('invalid',`Attachment ${name} is empty; a nonempty file is required.`);
   return {id:'input:'+digest,sha256:digest,size,name};
 }
-async function json(dataRoot:string,value:unknown,max=8*MiB){
-  const artifact=await present(dataRoot,value,max);
+async function json(dataRoot:string,value:unknown){
+  const artifact=await present(dataRoot,value);
   let parsed:unknown;try{parsed=JSON.parse(await readFile(hubPaths(dataRoot).blob(artifact.sha256),'utf8'));}catch{fail('invalid','Input must be valid UTF-8 JSON.');}
   return {value:parsed,artifact};
 }
 const epoch=(b:Body)=>b.epoch===undefined||b.epoch===null?undefined:identifier(b.epoch);
-const functions=(b:Body)=>b.functions===undefined||b.functions===null?undefined:array(b.functions,50).map(x=>string(x,256));
+const functions=(b:Body)=>b.functions===undefined||b.functions===null?undefined:array(b.functions).map(x=>string(x,256));
 const scope=(b:Body)=>b.discover===undefined||b.discover===null?undefined:discoverScope(object(b.discover));
 const lease=(b:Body)=>({task:identifier(b.task),worker:identifier(b.worker),fence:integer(b.fence,1,Number.MAX_SAFE_INTEGER),epoch:epoch(b)});
 const ttl=(b:Body)=>integer(b.ttl??600,30,3600);
@@ -58,7 +57,7 @@ const operations:Record<string,(c:Call)=>Promise<unknown>>={
     return s.graph(identifier(b.project),b.after===undefined||b.after===null?'':string(b.after,256),integer(b.limit??100,1,1000),b.kind);},
   events:async({s,b})=>s.events(identifier(b.project),integer(b.after??0,0,Number.MAX_SAFE_INTEGER),integer(b.limit??100,1,1000)),
   history:async({s,b})=>s.history(identifier(b.project),string(b.function,256),integer(b.afterVersion??0,0,Number.MAX_SAFE_INTEGER),integer(b.limit??100,1,1000)),
-  timing:async({s,b})=>s.timing(identifier(b.project),b.tasks===undefined||b.tasks===null?undefined:array(b.tasks,100).map(x=>string(x,128))),
+  timing:async({s,b})=>s.timing(identifier(b.project),b.tasks===undefined||b.tasks===null?undefined:array(b.tasks).map(x=>string(x,128))),
   handoff:async({s,b})=>s.handoff(identifier(b.task)),
   export:async({s,b})=>s.export(identifier(b.project)),
   certify:async({s})=>s.certify(),
@@ -70,46 +69,46 @@ const operations:Record<string,(c:Call)=>Promise<unknown>>={
   'revise-definition':async({s,b,dataRoot})=>{const input=await json(dataRoot,b.artifact);
     return s.tx(()=>s.reviseDefinition(identifier(b.project),string(b.function,256),integer(b.expectVersion,1,Number.MAX_SAFE_INTEGER),input.value,input.artifact,epoch(b)),true);},
   'reopen-review':async({s,b})=>s.tx(()=>s.reopenReview(identifier(b.project),string(b.function,256),sha(b.sourceSha256),
-    integer(b.expectVersion,1,Number.MAX_SAFE_INTEGER),string(b.reason,2000),epoch(b)),true),
-  plan:async({s,b})=>s.tx(()=>s.plan(identifier(b.project),integer(b.expectRevision,1,Number.MAX_SAFE_INTEGER),integer(b.count??10,1,50),string(b.kind??'reconstruct') as TaskKind,
+    integer(b.expectVersion,1,Number.MAX_SAFE_INTEGER),string(b.reason,Infinity),epoch(b)),true),
+  plan:async({s,b})=>s.tx(()=>s.plan(identifier(b.project),integer(b.expectRevision,1,Number.MAX_SAFE_INTEGER),integer(b.count??10,1,Number.MAX_SAFE_INTEGER),string(b.kind??'reconstruct') as TaskKind,
     functions(b),b.afterRva===undefined||b.afterRva===null?-1:rva(b.afterRva),epoch(b),undefined,scope(b)),true),
   claim:async({s,b})=>s.tx(()=>s.claim(identifier(b.task),identifier(b.worker),ttl(b)),true),
-  next:async({s,b})=>s.tx(()=>s.next(identifier(b.project),identifier(b.worker),integer(b.count??10,1,50),string(b.kind??'reconstruct') as TaskKind,ttl(b),epoch(b),functions(b),scope(b)),true),
+  next:async({s,b})=>s.tx(()=>s.next(identifier(b.project),identifier(b.worker),integer(b.count??10,1,Number.MAX_SAFE_INTEGER),string(b.kind??'reconstruct') as TaskKind,ttl(b),epoch(b),functions(b),scope(b)),true),
   heartbeat:async({s,b})=>{const l=lease(b);return s.tx(()=>s.heartbeat(l.task,l.worker,l.fence,ttl(b),l.epoch),true);},
   release:async({s,b})=>{const l=lease(b);return s.tx(()=>s.release(l.task,l.worker,l.fence,l.epoch),true);},
-  cancel:async({s,b})=>s.tx(()=>s.cancel(identifier(b.task),integer(b.expectRevision,1,Number.MAX_SAFE_INTEGER),string(b.reason,2000),epoch(b)),true),
+  cancel:async({s,b})=>s.tx(()=>s.cancel(identifier(b.task),integer(b.expectRevision,1,Number.MAX_SAFE_INTEGER),string(b.reason,Infinity),epoch(b)),true),
   submit:async({s,b,dataRoot})=>{
     const l=lease(b);
     if(b.report!==undefined){
-      const report=await json(dataRoot,b.report,discoverLimits.reportBytes);
+      const report=await json(dataRoot,b.report);
       return s.tx(()=>s.submitDiscovery(l.task,l.worker,l.fence,report.value,report.artifact,l.epoch),true);
     }
     const entries:Parameters<LedgerStore['submit']>[3]=[];
-    for(const [index,value] of array(b.entries,50).entries()){
-      const row=object(value),source=await present(dataRoot,row.source,16*MiB),contract=await json(dataRoot,row.contract);
+    for(const [index,value] of array(b.entries).entries()){
+      const row=object(value),source=await present(dataRoot,row.source),contract=await json(dataRoot,row.contract);
       entries.push({id:string(row.id,256),source,contract:contract.artifact,passport:passport(contract.value,`functions[${index}].contract`)});
     }
     return s.tx(()=>s.submit(l.task,l.worker,l.fence,entries,l.epoch),true);
   },
   review:async({s,b,dataRoot})=>{
     const l=lease(b),entries:Parameters<LedgerStore['review']>[3]=[];
-    for(const value of array(b.entries,50)){
+    for(const value of array(b.entries)){
       const row=object(value);
       if(typeof row.approved!=='boolean')fail('invalid','approved must be a JSON boolean (replace the null left by handoff --materialize).',{field:'functions[].approved',id:row.id});
-      entries.push({id:string(row.id,256),sourceSha256:sha(row.sourceSha256),approved:row.approved,note:await present(dataRoot,row.note,2*MiB)});
+      entries.push({id:string(row.id,256),sourceSha256:sha(row.sourceSha256),approved:row.approved,note:await present(dataRoot,row.note)});
     }
     return s.tx(()=>s.review(l.task,l.worker,l.fence,entries,l.epoch),true);
   },
   compare:async({s,b,dataRoot})=>{
     const original=await json(dataRoot,b.original),reconstruction=await json(dataRoot,b.reconstruction),layout=await json(dataRoot,b.layout),schema=object(layout.value);
     if(schema.schema!==1||schema.kind!=='observation-layout')fail('invalid','Layout needs schema 1 and kind observation-layout.');
-    string(schema.description,8000);
+    string(schema.description,Infinity);
     return s.tx(()=>s.compare(identifier(b.project),string(b.function,256),sha(b.sourceSha256),original.value,reconstruction.value,
       [original.artifact,reconstruction.artifact],layout.artifact,epoch(b)),true);
   },
   /** Ledger rows of a whole hub project (legacy migration): imported into an empty project, or converging with identical data. */
   'import-ledger':async({s,b,dataRoot})=>{
-    const input=await json(dataRoot,b.artifact,1024*MiB),bundle=object(input.value);
+    const input=await json(dataRoot,b.artifact),bundle=object(input.value);
     if(bundle.kind!=='insight-ledger'||bundle.schema!==1)fail('invalid','Ledger bundle needs schema 1 and kind insight-ledger.');
     return writeRows(s.db,s.scope,object(bundle.tables) as LedgerRows);
   },

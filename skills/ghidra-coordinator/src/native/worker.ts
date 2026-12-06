@@ -6,7 +6,7 @@ import {createServer} from 'node:net';
 import {join} from 'node:path';
 import type {NativeConflict,NativeWorker,RepositoryRef,WorkingCopy} from './contract.js';
 import {javaClasspathArguments} from '../tool-runtime/java-arguments.js';
-import {JVM_START_MS,type NativeHost} from './host.js';
+import type {NativeHost} from './host.js';
 import {send,type HttpReply} from '../http.js';
 import {jvmArguments,jvmEnvironment,nativeError,parseReply,repositoryRequest,Tail,versionResult,type NativeRuntime} from './jvm.js';
 
@@ -94,15 +94,9 @@ export class JvmWorker implements NativeWorker {
     const result=await this.request('GET','/save_program',{program:this.program}) as {success?:unknown;error?:unknown};
     if(!result||typeof result!=='object'||result.success!==true)throw nativeError('remote','Ghidra did not acknowledge saving the working copy'+(result&&typeof result==='object'&&result.error?': '+String(result.error):'.'));
   }
-  /** Asks the worker to save changed programs into the working copy and exit; kills it if it does not within 10 minutes. */
+  /** Asks the worker to save changed programs into the working copy and waits until it exits. */
   async stop(){
-    if(this.running){
-      this.child.stdin?.end('stop\n');
-      let timer:NodeJS.Timeout|undefined;
-      const exited=await Promise.race([this.exited.then(()=>true),new Promise<boolean>(r=>{timer=setTimeout(()=>r(false),600_000);})]);
-      clearTimeout(timer);
-      if(!exited){this.child.kill('SIGKILL');await this.exited;}
-    }
+    if(this.running)this.child.stdin?.end('stop\n');
     await this.exited;await rm(this.temp,{recursive:true,force:true}).catch(()=>{});
   }
 }
@@ -135,26 +129,26 @@ export async function startWorker(r:NativeRuntime,copy:WorkingCopy,mode:'headles
     proc.stdin.on('error',()=>{});
     proc.stderr.on('data',c=>stderr.push(c));
     const ready=await new Promise<Record<string,unknown>>((resolve,reject)=>{
-      let buffer='';const timer=setTimeout(()=>{proc.kill('SIGKILL');reject(nativeError('timeout',`The worker did not become ready in ${JVM_START_MS/60_000} minutes.`));},JVM_START_MS);
+      let buffer='';
       proc.stdout.on('data',chunk=>{
         stdout.push(chunk);buffer+=chunk.toString();
         const line=buffer.split(/\r?\n/).find(l=>l.startsWith('INSIGHT_WC_READY ')||l.startsWith('INSIGHT_WC '));
-        if(!line)return;clearTimeout(timer);
+        if(!line)return;
         try{resolve(line.startsWith('INSIGHT_WC_READY ')?JSON.parse(line.slice(17)):parseReply(line));}catch(error){reject(error);}
       });
-      proc.once('error',error=>{clearTimeout(timer);reject(error);});
-      proc.once('close',()=>{clearTimeout(timer);try{parseReply(stdout.text,stderr.text);reject(nativeError('failed','The worker exited during startup.'));}catch(error){reject(error);}});
+      proc.once('error',reject);
+      proc.once('close',()=>{try{parseReply(stdout.text,stderr.text);reject(nativeError('failed','The worker exited during startup.'));}catch(error){reject(error);}});
     });
     const worker=new JvmWorker(proc,proc.pid!,`http://127.0.0.1:${port}/`,copy.programPath,temp);
     if(mode==='gui'){
-      for(const deadline=Date.now()+120_000;;){
+      for(;;){
         try{await worker.request('GET','/mcp/instance_info',{});break;}
-        catch(error){if(Date.now()>deadline||!worker.running)throw error;await new Promise(r=>setTimeout(r,250));}
+        catch(error){if(!worker.running)throw error;await new Promise(r=>setTimeout(r,250));}
       }
       await worker.request('POST','/open_program',{path:copy.programPath});
     }else if(ready.readOnly===true){await worker.stop();throw nativeError('invalid','The worker opened the working copy read-only.');}
     return worker;
-  }catch(error){if(process.env.INSIGHT_NATIVE_DEBUG&&child)(error as Error).message+='\n'+stderr.text.slice(-4000);
+  }catch(error){if(process.env.INSIGHT_NATIVE_DEBUG&&child)(error as Error).message+='\n'+stderr.text;
     if(child&&child.exitCode===null&&child.signalCode===null){child.kill('SIGKILL');await new Promise(r=>child!.once('close',r));}
     await rm(temp,{recursive:true,force:true}).catch(()=>{});throw error;}
 }

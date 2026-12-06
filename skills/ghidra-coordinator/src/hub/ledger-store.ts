@@ -2,7 +2,7 @@
 // The hub clock measures leases and every changing call runs in one SQLite transaction (see LedgerStore.tx).
 import {createHash,randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
-import {type DiscoverScope,type TaskKind,discoverLimits,discoveryReport,taskKinds,type Attachment,type Project,type Snapshot,type Task,type WorkFunction,
+import {type DiscoverScope,type TaskKind,discoveryReport,taskKinds,type Attachment,type Project,type Snapshot,type Task,type WorkFunction,
   array,definition,digest,fail,leaseToken,identifier,integer,object,passport,sha,stable,string,reviewState} from '../work/model.js';
 import {timingReport} from '../work/timing.js';
 
@@ -178,10 +178,10 @@ export class LedgerStore {
     return Number(this.run('INSERT OR IGNORE INTO ledger_function_resources(scope,project,function_id,resource,evidence_edge) VALUES(?,?,?,?,?)',project,fn,resource,String(edge.id)).changes);
   }
   /** Exclusive keys from retained writer edges. */
-  private derivedResources(project:string,fn:string,limit:number):string[] {
+  private derivedResources(project:string,fn:string):string[] {
     return this.all(`SELECT DISTINCT r.resource FROM ledger_function_resources r JOIN ledger_graph_edges e ON e.scope=r.scope AND e.project=r.project AND e.id=r.evidence_edge
       WHERE r.scope=? AND r.project=? AND r.function_id=? AND json_extract(e.data,'$.source')=r.function_id AND json_extract(e.data,'$.confidence')<>'rejected'
-      AND json_extract(e.data,'$.kind') IN (${exclusiveEdgeKinds.map(()=>'?').join(',')}) LIMIT ?`,project,fn,...exclusiveEdgeKinds,limit).map(row=>String(row.resource));
+      AND json_extract(e.data,'$.kind') IN (${exclusiveEdgeKinds.map(()=>'?').join(',')})`,project,fn,...exclusiveEdgeKinds).map(row=>String(row.resource));
   }
   /** Retained packages (with source) of the given functions become invalid; packages without source are untouched. */
   private invalidatePackages(project:Project,reason:string,functionIds?:ReadonlySet<string>) {
@@ -201,7 +201,7 @@ export class LedgerStore {
     const current=this.function(project.id,functionId),manifest=object(input);
     if(manifest.schema!==1||manifest.kind!=='function-definition-revision'||manifest.binarySha256!==project.binarySha256)
       fail('binding','Revision requires the exact target hash and function-definition-revision kind.');
-    const next=definition(manifest.definition,project.binarySha256),reason=string(manifest.reason,2000);
+    const next=definition(manifest.definition,project.binarySha256),reason=string(manifest.reason,Infinity);
     if(next.id!==current.id)fail('binding','An entry change creates another anchor; it cannot revise this function.');
     // The current definition already equals the revision: a repeat converges without a new version.
     if(stable(next.definition)===stable(current.definition))
@@ -229,7 +229,7 @@ export class LedgerStore {
   /** Explicitly withdraw a current approval without inventing a definition/source change. */
   reopenReview(projectId:string,functionId:string,sourceSha256:string,expectedVersion:number,reason:string,epoch?:string) {
     const project=this.project(projectId);this.checkEpoch(project,epoch);
-    const fn=this.function(project.id,functionId),why=string(reason,2000);
+    const fn=this.function(project.id,functionId),why=string(reason,Infinity);
     const result=()=>({function:fn.id,sourceSha256:fn.source!.sha256,contractSha256:fn.contract!.sha256,version:fn.version,
       reviewState:reviewState(fn),revision:project.revision,accepted1to1:false});
     // The same reopening already happened and nothing changed since: return it.
@@ -328,7 +328,7 @@ export class LedgerStore {
     if(manifest.schema!==1||manifest.binarySha256!==project.binarySha256)
       fail('binding','Inventory schema/target SHA does not match this project.');
     if(manifest.kind!=='function-definitions')fail('invalid','Only function definitions are admitted; unwind regions are not functions.');
-    const functions=array(manifest.functions,5000).map(x=>definition(x,project.binarySha256));
+    const functions=array(manifest.functions).map(x=>definition(x,project.binarySha256));
     if(!functions.length||new Set(functions.map(f=>f.id)).size!==functions.length)
       fail('invalid','Inventory needs unique function entries.');
     let added=0;
@@ -344,7 +344,7 @@ export class LedgerStore {
       }
     }
     const total=Number(this.get('SELECT count(*) n FROM ledger_functions WHERE scope=? AND project=?',project.id)!.n);
-    const reportedTotal=manifest.reportedTotal===undefined?project.inventory.reportedTotal:integer(manifest.reportedTotal,total,100_000_000);
+    const reportedTotal=manifest.reportedTotal===undefined?project.inventory.reportedTotal:integer(manifest.reportedTotal,total,Number.MAX_SAFE_INTEGER);
     // The same inventory again changes nothing.
     if(!added&&reportedTotal===project.inventory.reportedTotal&&project.inventory.sources.some(s=>s.sha256===artifact.sha256))
       return {project:project.id,revision:project.revision,added,inventoryComplete:false};
@@ -373,7 +373,7 @@ export class LedgerStore {
   plan(projectId:string,expectedRevision:number,count:number,kind:TaskKind,selected?:string[],afterRva=-1,epoch?:string,excludeAuthor?:string,discover?:DiscoverScope) {
     const project=this.project(projectId);
     this.planning(project,expectedRevision,epoch);
-    count=integer(count,1,50);
+    count=integer(count,1,Number.MAX_SAFE_INTEGER);
     if(!taskKinds.includes(kind))fail('invalid','Task kind is reconstruct, review or discover.');
     if(selected&&(!selected.length||selected.length>count||new Set(selected).size!==selected.length))
       fail('scope','Explicit function selection must contain 1..count unique IDs.');
@@ -385,13 +385,13 @@ export class LedgerStore {
       :selected?['discovered','partial','mismatch'].includes(fn.stage):LedgerStore.needsRework(fn);
     const lanes=kind==='review'?[LedgerStore.reviewSql]:["stage='discovered'",`stage<>'discovered' AND ${LedgerStore.reworkSql}`];
     const start=integer(afterRva,-1,0xffffffff),own=kind==='review'&&excludeAuthor!==undefined;
-    const accepted:WorkFunction[]=[],resources=new Set<string>(),holders=new Set<string>();let scanned=0,skippedHubs=0,reserved=0,ownWork=0,lane=0,cursor=start;
+    const accepted:WorkFunction[]=[],resources=new Set<string>(),holders=new Set<string>();let scanned=0,reserved=0,ownWork=0,lane=0,cursor=start;
     // Automatic selection reads only eligible functions not reserved themselves (lock primary key), lane by lane in rva order.
     const free=`NOT EXISTS(SELECT 1 FROM ledger_locks l WHERE l.scope=f.scope AND l.project=f.project AND l.resource=f.id)`;
     const page=()=>selected?selected.map(id=>this.function(project.id,id)):
       this.all(`SELECT data FROM ledger_functions f WHERE scope=? AND project=? AND rva>? AND ${lanes[lane]} AND ${free}${own?" AND json_extract(data,'$.author') IS NOT ?":''}
         ORDER BY rva LIMIT 256`,project.id,cursor,...(own?[excludeAuthor!]:[])).map(row=>JSON.parse(String(row.data)) as WorkFunction);
-    scan:while(accepted.length<count){
+    while(accepted.length<count){
       const candidates=page();
       if(!candidates.length){if(selected||++lane>=lanes.length)break;cursor=start;continue;}
       scanned+=candidates.length;
@@ -401,15 +401,7 @@ export class LedgerStore {
           if(eligible(fn))ownWork++;
           if(selected)fail('conflict','Function is not eligible for the requested work kind.');continue;
         }
-        const derived=this.derivedResources(project.id,fn.id,10001);
-        if(derived.length>10000){
-          if(selected)fail('limit','Exclusive resource frontier exceeds 10000; use a smaller investigated scope.');
-          skippedHubs++;continue;
-        }
-        const keys=[...new Set([fn.id,...fn.resources,...derived])];
-        if(new Set([...resources,...keys]).size>10000){
-          if(selected||!accepted.length)fail('limit','Assignment resource set exceeds 10000; reduce the function count.');break scan;
-        }
+        const keys=[...new Set([fn.id,...fn.resources,...this.derivedResources(project.id,fn.id)])];
         const holder=keys.map(key=>this.holder(project.id,key)).find(Boolean);
         if(holder){
           if(selected)fail('conflict','Explicitly selected function/resource is already reserved.');
@@ -425,22 +417,21 @@ export class LedgerStore {
         const any=`(${lanes.join(' OR ')})`,locked=`SELECT l.task FROM ledger_functions f JOIN ledger_locks l ON l.scope=f.scope AND l.project=f.project AND l.resource=f.id
           WHERE f.scope=? AND f.project=? AND ${any}`;
         reserved+=Number(this.get(`SELECT count(*) n FROM (${locked})`,project.id)!.n);
-        for(const row of this.all(`SELECT DISTINCT task FROM (${locked}) LIMIT 20`,project.id))holders.add(String(row.task));
+        for(const row of this.all(`SELECT DISTINCT task FROM (${locked})`,project.id))holders.add(String(row.task));
         if(own)ownWork+=Number(this.get(`SELECT count(*) n FROM ledger_functions f WHERE scope=? AND project=? AND ${any} AND ${free} AND json_extract(data,'$.author')=?`,project.id,excludeAuthor!)!.n);
       }
       const waiting=Number(this.get(`SELECT count(*) n FROM ledger_functions WHERE scope=? AND project=? AND ${LedgerStore.reworkSql}`,project.id)!.n);
-      const waitingIds=this.all(`SELECT id FROM ledger_functions WHERE scope=? AND project=? AND ${LedgerStore.reworkSql} ORDER BY rva LIMIT 20`,project.id).map(row=>String(row.id));
+      const waitingIds=this.all(`SELECT id FROM ledger_functions WHERE scope=? AND project=? AND ${LedgerStore.reworkSql} ORDER BY rva`,project.id).map(row=>String(row.id));
       // Name who holds the reservations: a released lease keeps its scope until claimed again or cancelled.
-      const reservedBy=[...holders].slice(0,20).map(id=>{const t=this.task(id);
+      const reservedBy=[...holders].map(id=>{const t=this.task(id);
         return {task:t.id,status:t.status,worker:t.worker??null,leaseUntil:t.leaseUntil||null,functions:t.functions.length};});
       const hint=reserved?'Eligible functions are reserved by tasks in progress (reservedBy); a released or expired task is handed out by the '
         +'next work next. Retry after they are submitted, released or expire.'
         :ownWork?'Remaining review candidates are your own reconstructions; another worker must review them.'
         :kind==='review'&&waiting?`${waiting} functions need (re)construction before review; take --kind reconstruct work.`
         :'No eligible function remains for this work kind.';
-      fail('noWork','No unreserved eligible function was found. '+hint,{scanned,reserved,ownWork,skippedHubs,awaitingReconstruction:waiting,awaitingReconstructionIds:waitingIds,reservedBy});
+      fail('noWork','No unreserved eligible function was found. '+hint,{scanned,reserved,ownWork,awaitingReconstruction:waiting,awaitingReconstructionIds:waitingIds,reservedBy});
     }
-    if(Buffer.byteLength(stable([...resources]))>512*1024)fail('limit','Assignment resource bytes exceed 512 KiB; reduce the function count.');
     const task:Task={id:'w_'+randomUUID(),project:project.id,kind,status:'queued',
       functions:accepted.map(f=>f.id),versions:Object.fromEntries(accepted.map(f=>[f.id,f.version])),
       resources:[...resources].sort(),fence:0,leaseUntil:0,createdAt:this.clock(),epoch:project.epoch};
@@ -527,7 +518,7 @@ export class LedgerStore {
     this.event(project,'task.released',{task:task.id,worker,fence},false);return {task,revision:project.revision};
   }
   cancel(taskId:string,expectedRevision:number,reason:string,epoch?:string) {
-    const task=this.task(taskId),project=this.project(task.project),why=string(reason,2000);
+    const task=this.task(taskId),project=this.project(task.project),why=string(reason,Infinity);
     if(task.status==='cancelled'&&(task.result as {reason?:unknown}|undefined)?.reason===why)return {task,revision:project.revision};
     this.planning(project,expectedRevision,epoch);
     if(!['queued','leased'].includes(task.status))fail('conflict','Only an outstanding task can be cancelled.');
@@ -568,7 +559,6 @@ export class LedgerStore {
     const repeat=this.resubmitted(taskId,worker,fence,r=>(r.report as Attachment|undefined)?.sha256===artifact.sha256);if(repeat)return repeat;
     const {task,project}=this.lease(taskId,worker,fence,epoch);
     if(task.kind!=='discover'||!task.discover)fail('invalid','Only a discover assignment takes a discovery report.');
-    if(integer(artifact.size,1,Number.MAX_SAFE_INTEGER)>discoverLimits.reportBytes)fail('limit',`A discovery report is at most ${discoverLimits.reportBytes} bytes.`);
     const summary=discoveryReport(report,{task:task.id,binarySha256:project.binarySha256,roots:task.functions,scope:task.discover});
     task.status='submitted';task.leaseUntil=0;task.result={report:artifact,...summary,submittedAt:this.clock(),accepted1to1:false};this.putTask(task);
     this.event(project,'discovery.submitted',{task:task.id,worker,report:artifact.sha256,visited:summary.visited,edges:summary.edges,frontier:summary.frontier});
@@ -605,9 +595,9 @@ export class LedgerStore {
     for(const value of [a,b])if(value.schema!==1||value.binarySha256!==project.binarySha256||value.function!==fn.id)
       fail('binding','Observation corpus belongs to another target or function.');
     if(b.sourceSha256!==sourceSha)fail('binding','Reconstruction observations name another source.');
-    const cases=(value:unknown)=>array(value,10000).map(row=>{
-      const c=object(row),outcome=object(c.outcome);string(c.input,65536);
-      if(outcome.encoding!=='hex-bytes-v1'||typeof outcome.bytes!=='string'||outcome.bytes.length>131072||!/^(?:[0-9a-f]{2})*$/.test(outcome.bytes))
+    const cases=(value:unknown)=>array(value).map(row=>{
+      const c=object(row),outcome=object(c.outcome);string(c.input,Infinity);
+      if(outcome.encoding!=='hex-bytes-v1'||typeof outcome.bytes!=='string'||!/^(?:[0-9a-f]{2})*$/.test(outcome.bytes))
         fail('invalid','Outcomes need lossless lowercase hex-bytes-v1 bytes, not JSON numeric approximations.');
       if(sha(outcome.layoutSha256)!==layout.sha256)fail('binding','Outcome layout hash must match the retained layout artifact.');return c;
     });
@@ -635,7 +625,7 @@ export class LedgerStore {
     this.checkEpoch(project,epoch);let changed=0;
     if(manifest.schema!==1||manifest.binarySha256!==project.binarySha256||manifest.kind!=='dependency-graph')
       fail('binding','Graph schema, kind and full target hash are required.');
-    const nodes=array(manifest.nodes,5000).map(object),edges=array(manifest.edges,10000).map(object);
+    const nodes=array(manifest.nodes).map(object),edges=array(manifest.edges).map(object);
     const kinds=['global','type','vtable','dispatch-site','packet','asset-package','subsystem','source-declaration'];
     const affected=new Set<string>();
     const expanded=new Set<string>();
@@ -646,7 +636,7 @@ export class LedgerStore {
       return !prior;
     };
     for(const node of nodes){
-      const kind=string(node.kind);string(node.label);string(node.evidence,4000);
+      const kind=string(node.kind);string(node.label);string(node.evidence,Infinity);
       if(!kinds.includes(kind)||!string(node.id,256).startsWith(`${kind}:${project.binarySha256}:`))
         fail('binding','Graph node ID must include its kind and full target hash. Function definitions use inventory import.');
       if(!['observed','reported','hypothesis','rejected'].includes(String(node.confidence)))fail('invalid','Node confidence is explicit.');
@@ -657,7 +647,7 @@ export class LedgerStore {
       if(!isFunction(id)&&!this.get('SELECT 1 FROM ledger_graph_nodes WHERE scope=? AND project=? AND id=?',project.id,id))
         fail('notFound','Graph endpoint has no explicit inventory node.');return id;};
     for(const edge of edges){
-      endpoint(edge.source);endpoint(edge.target);string(edge.kind,128);string(edge.evidence,4000);
+      endpoint(edge.source);endpoint(edge.target);string(edge.kind,128);string(edge.evidence,Infinity);
       if(!['observed','reported','hypothesis','rejected'].includes(String(edge.confidence)))fail('invalid','Edge confidence is explicit.');
       if(put('graph_edges',edge)&&edge.confidence!=='rejected')for(const end of [edge.source,edge.target])
         if(isFunction(String(end)))affected.add(String(end));
@@ -672,8 +662,7 @@ export class LedgerStore {
     const invalidated=affected.size?this.invalidatePackages(project,'Dependency graph changed at this function',affected):new Set<string>();
     const replan=new Set([...invalidated,...expanded]);
     const cancelled=replan.size?this.invalidateTasks(project,'Dependency evidence changed the package or its exclusive reservations',replan,true):[];
-    // Counts are exact; ID lists are bounded to the first 100 and say so.
-    const ids=(values:Iterable<string>)=>{const all=[...values].sort();return {ids:all.slice(0,100),truncated:all.length>100};};
+    const ids=(values:Iterable<string>)=>[...values].sort();
     const impact={affectedFunctionIds:ids(affected),invalidatedPackageIds:ids(invalidated),cancelledTaskIds:ids(cancelled)};
     const known=project.inventory.sources.some(s=>s.sha256===artifact.sha256);
     // The same graph again changes nothing.

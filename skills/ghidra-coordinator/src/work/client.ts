@@ -53,9 +53,9 @@ export class LedgerClient {
     });
   }
   /** Uploads one ordinary file as a hub blob and returns its attachment. */
-  async upload(path:string,max=8*1024*1024):Promise<Attachment>{
+  async upload(path:string):Promise<Attachment>{
     const info=await lstat(path).catch(()=>fail('notFound','Input file does not exist: '+path));
-    if(!info.isFile()||info.isSymbolicLink()||info.size<1||info.size>max)fail('limit',`An ordinary nonempty file of at most ${max} bytes is required.`);
+    if(!info.isFile()||info.isSymbolicLink()||info.size<1)fail('invalid','An ordinary nonempty file is required: '+path);
     const sha256=await fileSha256(path);
     await this.reached(()=>this.hub.putBlob(sha256,path));
     return {id:'input:'+sha256,sha256,size:info.size,name:basename(path)};

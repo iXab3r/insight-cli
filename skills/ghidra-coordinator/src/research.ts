@@ -74,16 +74,16 @@ export async function helperScript(worker:NativeWorker,base:string,args?:string)
 export async function nativeQuery(worker:NativeWorker,operation:string,parameters:Record<string,unknown>,write=false) {
   const base=operation==='/code_references'?'InsightCodeReferences':operation.startsWith('/sdk/')?'InsightSdkScript':operation.startsWith('/emulate_')?'InsightEmulation':'InsightResearchQueries';
   const response=await helperScript(worker,base,Buffer.from(JSON.stringify({operation,parameters,...(write?{write:true}:{})}),'utf8').toString('base64'));
-  if(response.success!==true||typeof response.console_output!=='string')fail('partial','Native research helper did not complete'+(typeof response.error==='string'?': '+response.error.slice(0,500):'.'));
+  if(response.success!==true||typeof response.console_output!=='string')fail('partial','Native research helper did not complete'+(typeof response.error==='string'?': '+response.error:'.'));
   const result=markedLine(response,'INSIGHT_QUERY:');
   if(result.error){const error=object(result.error),code=String(error.code);fail(['invalid','unsupported','limit',...(operation.startsWith('/sdk/')?['rejected']:[])].includes(code)?code:'partial',
-    typeof error.message==='string'?error.message.slice(0,500):'Native research failed.');}
+    typeof error.message==='string'?error.message:'Native research failed.');}
   return result.value;
 }
 /** The `<marker><json>` line a helper script prints. */
 export function markedLine(response:Record<string,unknown>,marker:string):Record<string,unknown> {
   const output=typeof response.console_output==='string'?response.console_output:'',at=output.indexOf(marker);
-  if(response.success!==true||at<0)fail('partial','Native helper '+marker.replace(/[: ]+$/,'')+' did not complete'+(typeof response.error==='string'?': '+response.error.slice(0,500):'.'));
+  if(response.success!==true||at<0)fail('partial','Native helper '+marker.replace(/[: ]+$/,'')+' did not complete'+(typeof response.error==='string'?': '+response.error:'.'));
   const end=output.indexOf('\n',at);
   return object(JSON.parse(output.slice(at+marker.length,end<0?undefined:end)));
 }
@@ -221,8 +221,8 @@ export class Research {
   async codeReferences(selected:Scope,request:ReferenceRequest){
     return this.using(selected,async backend=>inspectCodeReferences(backend,selected,request,await this.view(selected,backend)));
   }
-  async navigation(selected:Scope,maximum:number){
-    return {...selected,value:await this.read(selected,'/navigation_diagnostic',{max_scan:maximum})};
+  async navigation(selected:Scope,maximum?:number){
+    return {...selected,value:await this.read(selected,'/navigation_diagnostic',maximum===undefined?{}:{max_scan:maximum})};
   }
   async xrefs(selected: Scope, at: string, limit: number, offset: number) {
     return this.using(selected,async backend=>{
@@ -255,7 +255,7 @@ export class Research {
     return this.using(selected,async(_backend,worker)=>{
       const changed=object(await worker.request('POST',field==='function.name'?'/rename_function':'/set_comment',
         field==='function.name'?{old_name:at,new_name:value,strict_mode:'off'}:{address:at,type:field.slice(8),comment:value??''}));
-      if(changed.status!=='success'&&changed.success!==true)fail('partial','Editing operation was not acknowledged'+(typeof changed.error==='string'?': '+changed.error.slice(0,500):'.'));
+      if(changed.status!=='success'&&changed.success!==true)fail('partial','Editing operation was not acknowledged'+(typeof changed.error==='string'?': '+changed.error:'.'));
       return {...selected,address:publicAddress(at),field,value,state:'applied',sharedState:'pending'};
     });
   }

@@ -25,9 +25,8 @@ public final class InsightStringAnchors {
       @Param(value="max_string_bytes",source=ParamSource.QUERY,allowEmpty=false) int cap,
       @Param(value="max_bytes",source=ParamSource.QUERY,allowEmpty=false) int bytes,
       @Param(value="max_candidates",source=ParamSource.QUERY,allowEmpty=false) int candidates,
-      @Param(value="timeout_seconds",source=ParamSource.QUERY,allowEmpty=false) int seconds,
       @Param(value="limit",source=ParamSource.QUERY,allowEmpty=false) int limit)throws Exception{
-    var config=new InsightAnchorScan.Config(text,Arrays.asList(encodings.split(",",-1)),address(start),address(end),address(resume),encoding,cap,bytes,candidates,seconds,limit);
+    var config=new InsightAnchorScan.Config(text,Arrays.asList(encodings.split(",",-1)),address(start),address(end),address(resume),encoding,cap,bytes,candidates,limit);
     return threading.executeRead(()->{
       Program program=programs.resolveProgram(path);
       if(program==null)throw new IllegalArgumentException("Program is not open");

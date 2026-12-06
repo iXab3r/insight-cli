@@ -37,7 +37,7 @@ export interface InsightConnection {
 /** A thin client of Factory's existing stream, with no reconnect or command replay. */
 export async function connectInsight(options:InsightConnectionOptions):Promise<InsightConnection> {
   const child:ChildProcessWithoutNullStreams=spawn(options.executable,[...(options.arguments??[]),'--json-rpc'],{cwd:options.cwd,env:options.env,stdio:['pipe','pipe','pipe'],shell:false});
-  const maximum=4*1024**2,decoder=new StringDecoder('utf8');let buffer='',bytes=0,sequence=0,accepting=true,failed=false,ended=false,discarding=false;
+  const decoder=new StringDecoder('utf8');let buffer='',sequence=0,accepting=true,failed=false,ended=false;
   let closePromise:Promise<void>|undefined;
   const pending=new Map<number,{resolve:(v:unknown)=>void;reject:(e:unknown)=>void}>(),inflight=new Set<Promise<void>>();
   // Classify fixed transport diagnostics through a bounded window; never expose raw stderr.
@@ -69,19 +69,10 @@ export async function connectInsight(options:InsightConnectionOptions):Promise<I
       else if(failed)reject(transportError('Persistent CLI transport failed.',false));else resolve();
     });
   });void exited.catch(()=>{});
-  // Factory writes the id first, so a reply over the cap fails only its own request.
-  const oversized=(line:string)=>{
-    const id=Number(/^\{"jsonrpc":"2\.0","id":(\d+),/.exec(line)?.[1]),p=pending.get(id);
-    if(!p){fail('Persistent CLI response exceeded the bounded transport limit.');return;}
-    pending.delete(id);p.reject(transportError('Persistent CLI response exceeded the bounded reply limit.',true));
-  };
   child.stdout.on('data',(chunk:Buffer)=>{
-    if(failed)return;let text=decoder.write(chunk);
-    if(discarding){const newline=text.indexOf('\n');if(newline<0)return;discarding=false;text=text.slice(newline+1);}
-    buffer+=text;let framed=false;
-    for(;;){const newline=buffer.indexOf('\n');if(newline<0)break;framed=true;const line=buffer.slice(0,newline);buffer=buffer.slice(newline+1);
+    if(failed)return;buffer+=decoder.write(chunk);
+    for(;;){const newline=buffer.indexOf('\n');if(newline<0)break;const line=buffer.slice(0,newline);buffer=buffer.slice(newline+1);
       if(!line.trim())continue;
-      if(line.length>maximum/4&&Buffer.byteLength(line)>maximum){oversized(line);if(failed)return;continue;}
       try{
         const r=JSON.parse(line) as {jsonrpc?:unknown;id?:unknown;result?:unknown;error?:{code:number;message:string;data?:unknown}};
         if(!r||r.jsonrpc!=='2.0'||typeof r.id!=='number'||!pending.has(r.id)||Object.hasOwn(r,'result')===Object.hasOwn(r,'error'))throw Error();
@@ -91,9 +82,6 @@ export async function connectInsight(options:InsightConnectionOptions):Promise<I
         if(r.error)p.reject(new InsightCommandError(r.error));else p.resolve(r.result);
       }catch{fail('Persistent CLI returned a malformed or uncorrelated response.');return;}
     }
-    bytes=framed?Buffer.byteLength(buffer):bytes+chunk.length;
-    // An unfinished reply over the cap is settled now and the rest of its line is skipped.
-    if(bytes>maximum){oversized(buffer);if(failed)return;buffer='';bytes=0;discarding=true;}
   });
   await new Promise<void>((resolve,reject)=>{child.once('spawn',resolve);child.once('error',()=>reject(new InsightTransportError('Could not start persistent CLI.',false)));});
   return {

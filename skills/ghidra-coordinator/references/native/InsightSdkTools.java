@@ -14,7 +14,6 @@ import ghidra.util.task.*;
 import java.math.BigInteger;
 import java.security.MessageDigest;
 import java.util.*;
-import java.util.concurrent.TimeUnit;
 
 /** Selected typed SDK workflows. Each edit runs in one transaction; Ghidra's result is its outcome. */
 public class InsightSdkTools {
@@ -41,7 +40,7 @@ public class InsightSdkTools {
         return bytes;
     }
     static String hash(Program program, Address start, long size) throws Exception {
-        if(size<1||size>16777216)throw new IllegalArgumentException("Memory verification bound is 16 MiB");
+        if(size<1)throw new IllegalArgumentException("Memory verification size must be positive");
         MessageDigest hash=MessageDigest.getInstance("SHA-256");
         for(long offset=0;offset<size;){int count=(int)Math.min(65536,size-offset);hash.update(bytes(program,start.add(offset),count));offset+=count;}
         return HexFormat.of().formatHex(hash.digest());
@@ -108,27 +107,26 @@ public class InsightSdkTools {
                 Address start=at(program,text(p,"address")),end=p.has("end_address")?at(program,text(p,"end_address")):start;
                 if(!start.getAddressSpace().equals(end.getAddressSpace())||start.compareTo(end)>0)throw new IllegalArgumentException("Invalid context range");
                 List<Object> rows=new ArrayList<>();var ranges=program.getProgramContext().getRegisterValueAddressRanges(register,start,end);
-                int limit=integer(p,"limit",100,1000);
-                while(ranges.hasNext()&&rows.size()<limit){AddressRange range=ranges.next();var value=program.getProgramContext().getRegisterValue(register,range.getMinAddress());
+                while(ranges.hasNext()){AddressRange range=ranges.next();var value=program.getProgramContext().getRegisterValue(register,range.getMinAddress());
                     var explicit=program.getProgramContext().getNonDefaultValue(register,range.getMinAddress());
                     rows.add(Map.of("start",range.getMinAddress().toString(),"end",range.getMaxAddress().toString(),"known",value.hasValue(),"explicit",explicit!=null&&explicit.hasAnyValue(),
                         "value","0x"+value.getUnsignedValueIgnoreMask().toString(16),"mask","0x"+value.getValueMask().toString(16)));}
-                return Map.of("register",register.getName(),"bits",register.getBitLength(),"ranges",rows,"complete",!ranges.hasNext());
+                return Map.of("register",register.getName(),"bits",register.getBitLength(),"ranges",rows,"complete",true);
             }
             case "namespace-list": {
                 Namespace parent=namespace(program,text(p,"parent"));var iter=program.getSymbolTable().getSymbols(parent);
-                int limit=integer(p,"limit",100,1000),visited=0,budget=integer(p,"max_scan",10000,200000);List<Object> rows=new ArrayList<>();
-                while(iter.hasNext()&&rows.size()<limit&&visited<budget){monitor.checkCancelled();Symbol symbol=iter.next();visited++;
+                int visited=0;List<Object> rows=new ArrayList<>();
+                while(iter.hasNext()){monitor.checkCancelled();Symbol symbol=iter.next();visited++;
                     if(symbol.getSymbolType()==SymbolType.NAMESPACE||symbol.getSymbolType()==SymbolType.CLASS)rows.add(namespaceState((Namespace)symbol.getObject()));}
                 return Map.of("items",rows,"visited",visited,"complete",!iter.hasNext());
             }
             case "external-list": {
-                var manager=program.getExternalManager();List<Object> rows=new ArrayList<>();int limit=integer(p,"limit",100,1000);
+                var manager=program.getExternalManager();List<Object> rows=new ArrayList<>();
                 String library=text(p,"library");
-                if(library.isEmpty()){String[] names=manager.getExternalLibraryNames();for(int i=0;i<Math.min(names.length,limit);i++){
+                if(library.isEmpty()){String[] names=manager.getExternalLibraryNames();for(int i=0;i<names.length;i++){
                     Map<String,Object> row=new LinkedHashMap<>();row.put("name",names[i]);row.put("path",manager.getExternalLibraryPath(names[i]));rows.add(row);}
-                    return Map.of("items",rows,"complete",names.length<=limit);}
-                var iter=manager.getExternalLocations(library);while(iter.hasNext()&&rows.size()<limit){monitor.checkCancelled();rows.add(externalState(iter.next()));}
+                    return Map.of("items",rows,"complete",true);}
+                var iter=manager.getExternalLocations(library);while(iter.hasNext()){monitor.checkCancelled();rows.add(externalState(iter.next()));}
                 return Map.of("items",rows,"complete",!iter.hasNext());
             }
             case "decompiler-ir": return decompile(program,p,monitor);
@@ -230,10 +228,9 @@ public class InsightSdkTools {
         if(function==null)throw new IllegalArgumentException("No function starts at this address");
         String style=p.has("simplification")?text(p,"simplification"):"decompile";
         if(!List.of("decompile","normalize","firstpass","register","paramid").contains(style))throw new IllegalArgumentException("Unknown simplification style");
-        int limit=integer(p,"max_ops",1000,10000),seconds=integer(p,"timeout_seconds",30,120);
         DecompInterface decompiler=new DecompInterface();
         try {
-            DecompileOptions options=new DecompileOptions();options.grabFromProgram(program);options.setMaxPayloadMBytes(8);options.setMaxInstructions(200000);
+            DecompileOptions options=new DecompileOptions();options.grabFromProgram(program);
             if(p.has("options")){JsonObject values=p.getAsJsonObject("options");for(String key:values.keySet()){
                 switch(key){case "eliminate_unreachable":options.setEliminateUnreachable(values.get(key).getAsBoolean());break;
                     case "respect_read_only":options.setRespectReadOnly(values.get(key).getAsBoolean());break;
@@ -244,15 +241,15 @@ public class InsightSdkTools {
             decompiler.setOptions(options);decompiler.setSimplificationStyle(style);decompiler.toggleSyntaxTree(true);
             decompiler.toggleCCode(p.has("c_code")&&p.get("c_code").getAsBoolean());
             require(decompiler.openProgram(program),"Decompiler could not open the program");
-            DecompileResults result=decompiler.decompileFunction(function,seconds,monitor);
+            DecompileResults result=decompiler.decompileFunction(function,0,monitor);
             if(!result.decompileCompleted())return Map.of("completed",false,"timed_out",result.isTimedOut(),"diagnostic",result.getErrorMessage(),"operations",List.of());
             HighFunction high=result.getHighFunction();List<Object> rows=new ArrayList<>();var iter=high.getPcodeOps();
-            while(iter.hasNext()&&rows.size()<limit){monitor.checkCancelled();PcodeOpAST op=iter.next();List<Object> inputs=new ArrayList<>();for(Varnode input:op.getInputs())inputs.add(varnode(input));
+            while(iter.hasNext()){monitor.checkCancelled();PcodeOpAST op=iter.next();List<Object> inputs=new ArrayList<>();for(Varnode input:op.getInputs())inputs.add(varnode(input));
                 Map<String,Object> row=new LinkedHashMap<>();row.put("opcode",op.getMnemonic());row.put("address",op.getSeqnum().getTarget().toString());row.put("order",op.getSeqnum().getTime());
                 row.put("block",op.getParent().getIndex());row.put("inputs",inputs);row.put("output",op.getOutput()==null?null:varnode(op.getOutput()));rows.add(row);}
-            Map<String,Object> out=new LinkedHashMap<>();out.put("completed",true);out.put("operations",rows);out.put("ir_complete",!iter.hasNext());out.put("simplification",style);
+            Map<String,Object> out=new LinkedHashMap<>();out.put("completed",true);out.put("operations",rows);out.put("ir_complete",true);out.put("simplification",style);
             out.put("language",program.getLanguageID().toString());out.put("address",function.getEntryPoint().toString());out.put("diagnostic",result.getErrorMessage());
-            if(p.has("c_code")&&p.get("c_code").getAsBoolean()){String c=result.getDecompiledFunction().getC();out.put("c_code",c.substring(0,Math.min(c.length(),131072)));out.put("c_complete",c.length()<=131072);}
+            if(p.has("c_code")&&p.get("c_code").getAsBoolean()){out.put("c_code",result.getDecompiledFunction().getC());out.put("c_complete",true);}
             return out;
         } finally {decompiler.dispose();}
     }
@@ -262,16 +259,13 @@ public class InsightSdkTools {
         categories.put("references",ProgramDiffFilter.REFERENCE_DIFFS);categories.put("context",ProgramDiffFilter.PROGRAM_CONTEXT_DIFFS);categories.put("properties",ProgramDiffFilter.USER_DEFINED_DIFFS);
         JsonArray requested=p.has("categories")?p.getAsJsonArray("categories"):new Gson().toJsonTree(List.copyOf(categories.keySet())).getAsJsonArray();
         if(requested.isEmpty()||requested.size()>categories.size())throw new IllegalArgumentException("Select 1–8 diff categories");
-        int limit=integer(p,"max_ranges",100,1000),seconds=integer(p,"timeout_seconds",30,120);List<Object> rows=new ArrayList<>();boolean complete=true;
-        TimeoutTaskMonitor bounded=TimeoutTaskMonitor.timeoutIn(seconds,TimeUnit.SECONDS,monitor);
-        try {
-            ProgramDiff diff=new ProgramDiff(first,second);
-            for(JsonElement item:requested){String category=item.getAsString();Integer filter=categories.get(category);if(filter==null)throw new IllegalArgumentException("Unknown diff category");
-                AddressSetView differences=diff.getDifferences(new ProgramDiffFilter(filter),bounded);List<Object> ranges=new ArrayList<>();var iterator=differences.getAddressRanges();
-                while(iterator.hasNext()&&ranges.size()<limit){AddressRange range=iterator.next();ranges.add(Map.of("start",range.getMinAddress().toString(),"end",range.getMaxAddress().toString(),"length",Long.toUnsignedString(range.getLength())));}
-                boolean categoryComplete=!iterator.hasNext();complete&=categoryComplete;rows.add(Map.of("category",category,"ranges",ranges,"complete",categoryComplete));}
-        } finally {bounded.finished();}
-        return Map.of("algorithm","ghidra.ProgramDiff","categories",rows,"complete",complete,"read_only",true,
+        List<Object> rows=new ArrayList<>();
+        ProgramDiff diff=new ProgramDiff(first,second);
+        for(JsonElement item:requested){String category=item.getAsString();Integer filter=categories.get(category);if(filter==null)throw new IllegalArgumentException("Unknown diff category");
+            AddressSetView differences=diff.getDifferences(new ProgramDiffFilter(filter),monitor);List<Object> ranges=new ArrayList<>();
+            for(AddressRange range:differences.getAddressRanges())ranges.add(Map.of("start",range.getMinAddress().toString(),"end",range.getMaxAddress().toString(),"length",Long.toUnsignedString(range.getLength())));
+            rows.add(Map.of("category",category,"ranges",ranges,"complete",true));}
+        return Map.of("algorithm","ghidra.ProgramDiff","categories",rows,"complete",true,"read_only",true,
             "memory_only_first",first.getMemory().subtract(second.getMemory()).toString(),"memory_only_second",second.getMemory().subtract(first.getMemory()).toString());
     }
 }

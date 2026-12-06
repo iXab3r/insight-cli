@@ -163,7 +163,7 @@ export async function removeProject(hub:Hub,body:Record<string,unknown>){
   const checkouts=present?(await scanRepository(directory)).flatMap(item=>item.checkouts.map(c=>({path:item.path,checkout:c.id,user:c.user,host:c.host}))):[];
   if(!force&&(plans.length||checkouts.length))
     invalid(`Project ${p.name} still has ${plans.length} Work plan(s)${plans.length?' ('+plans.join(', ')+')':''} and ${checkouts.length} Ghidra checkout(s)`+
-      `${checkouts.length?' ('+checkouts.slice(0,20).map(c=>c.user+'@'+c.host+' '+c.path).join(', ')+(checkouts.length>20?', …':'')+')':''}; remove them first, or pass --force to delete everything.`);
+      `${checkouts.length?' ('+checkouts.map(c=>c.user+'@'+c.host+' '+c.path).join(', ')+')':''}; remove them first, or pass --force to delete everything.`);
   if(present){await hub.ghidra.call('drop',{repository:p.repository});await rm(directory,{recursive:true,force:true});}
   for(const e of hub.extensions)if(e.purgeProject)await e.purgeProject(p.id);
   const targets=hub.store.targets(p.id).length;hub.store.removeProject(p.id);

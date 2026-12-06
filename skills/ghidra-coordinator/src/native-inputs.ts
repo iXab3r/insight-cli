@@ -89,8 +89,8 @@ export async function nativeHelpers(directory: string, inputs: NativeInputs,c?:R
     const packaged:string[]=[];await mkdir(join(temporary,'package-sources'),{mode:0o700});
     for(const [index,name] of names.entries()){const path=join(temporary,'package-sources',basename(name));await writeFile(path,contents[index]!,{flag:'wx'});packaged.push(path);}
     const executable=join(dirname(inputs.java),'javac'+(process.platform==='win32'?'.exe':'')),args=['-proc:none','-cp',inputs.classpath,'-d',temporary,...packaged,...patched];
-    if(c)await runTool(c,{tool:'ghidra',role:'compile-helpers',installation:inputs.fingerprint,executable,arguments:args,timeoutMs:60000,maxOutputBytes:262144});
-    else await run(executable,await javaClasspathArguments(temporary,'ghidra',executable,args),{timeout:60000,maxBuffer:262144});
+    if(c)await runTool(c,{tool:'ghidra',role:'compile-helpers',installation:inputs.fingerprint,executable,arguments:args});
+    else await run(executable,await javaClasspathArguments(temporary,'ghidra',executable,args),{maxBuffer:Infinity});
     const complete = await open(join(temporary, 'complete'), 'wx', 0o600);
     try { await complete.writeFile(key); await complete.sync(); } finally { await complete.close(); }
     try { await rename(temporary, classes); }

@@ -320,11 +320,9 @@ public final class InsightWcOps {
                 Program program=(Program)loaded.getPrimaryDomainObject();
                 if(q.has("imageBase"))imageBase(program,text(q,"imageBase"));
                 if(q.get("analysis").getAsBoolean()){
-                    // Like Ghidra's headless analyzer: a timeout stops analysis and keeps what was analysed.
-                    TaskMonitor monitor=q.has("timeoutSeconds")?TimeoutTaskMonitor.timeoutIn(q.get("timeoutSeconds").getAsLong(),TimeUnit.SECONDS):MONITOR;
                     ghidra.app.script.GhidraScriptUtil.acquireBundleHostReference();int tx=program.startTransaction("Initial analysis");
                     try{AutoAnalysisManager analysis=AutoAnalysisManager.getAnalysisManager(program);analysis.initializeOptions();analysis.reAnalyzeAll(null);
-                        analysis.startAnalysis(monitor);if(monitor.isCancelled())analysis.cancelQueuedTasks();}
+                        analysis.startAnalysis(MONITOR);}
                     finally{program.endTransaction(tx,true);ghidra.app.script.GhidraScriptUtil.releaseBundleHostReference();}
                 }
                 // The project owns its repository connection and ends it on close: it stays open until the move.

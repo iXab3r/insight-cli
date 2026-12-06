@@ -12,14 +12,15 @@ import {windowsJobLaunch,windowsJobResult} from './windows-job.js';
 export interface RunSpec {
  tool:string;role:string;installation?:string;executable:string;arguments?:string[];
  environment?:Record<string,string|undefined>;cwd?:string;input?:string|Uint8Array;
- timeoutMs?:number;maxOutputBytes?:number;outputFile?:string;acceptedCodes?:number[];session?:string;target?:string;
- /** Adapter opt-in only after verifying its native signal/child cleanup contract. */
+ /** The run time the caller requested (e.g. how long a subject program runs); absent: the tool runs until it exits. */
+ timeoutMs?:number;outputFile?:string;acceptedCodes?:number[];session?:string;target?:string;
+ /** Adapter opt-in only after verifying its native signal/child cleanup contract; the wrapper enforces a requested timeoutMs. */
  nativeDeadline?:boolean;
- /** Adapter opt-in for exact bounded stdout/stderr bytes, including failure prefixes. */
+ /** Adapter opt-in for exact stdout/stderr bytes, including failure prefixes. */
  retainRawOutput?:boolean;
  /** Adapter's native helper constructor persists per-exec deadline receipts in the run root. */
  nativeChildDeadlines?:boolean;
- /** Ask the tool to finish (SIGTERM) after this window; its own exit then completes the run. timeoutMs still bounds it. */
+ /** Ask the tool to finish (SIGTERM) after this window; its own exit then completes the run. A requested timeoutMs still applies. */
  stopAfterMs?:number;
  /** Hold an authenticated borrowed Windows subject handle; never assign it to the owned job. */
  observedSubject?:{pid:number;birth:string};
@@ -29,7 +30,7 @@ export interface RunSpec {
  nativeRegistry?:'procmon';
  metadata?:Record<string,unknown>;
 }
-export interface RunResult {process:string;stdout:string;stderr:string;exitCode:number|null;signal:string|null;elapsedMs:number;truncated:boolean;diagnostics:string;rawStdout?:string;rawStderr?:string}
+export interface RunResult {process:string;stdout:string;stderr:string;exitCode:number|null;signal:string|null;elapsedMs:number;diagnostics:string;rawStdout?:string;rawStderr?:string}
 export interface RunContext {appArguments:Pick<CommandContext['appArguments'],'AppDataDirectory'>;signal:AbortSignal;environment:CommandContext['environment']}
 export async function runTool(c:RunContext,spec:RunSpec):Promise<RunResult>{
  c.signal.throwIfAborted();const directory=c.appArguments.AppDataDirectory;toolRoot(directory,spec.tool);
@@ -38,7 +39,7 @@ export async function runTool(c:RunContext,spec:RunSpec):Promise<RunResult>{
  if(spec.nativeChildDeadlines&&!spec.nativeDeadline)throw new CliError('Native child deadlines require the native collector deadline.',{code:'tool.configuration'});
  let launch={executable:spec.executable,arguments:spec.arguments??[]};
  const id=randomUUID(),root=join(directory,'runtime/runs',id),path=join(directory,'runtime/processes',id+'.json');
- const started=performance.now(),limit=spec.maxOutputBytes??4*1024**2;let child:ChildProcess|undefined,outcome:string|undefined,truncated=false,bytes=0;
+ const started=performance.now();let child:ChildProcess|undefined,outcome:string|undefined;
  const stdout:Buffer[]=[],stderr:Buffer[]=[],record:ProcessRecord&{terminationError?:string}={schema:1,id,tool:spec.tool,role:spec.role,installation:spec.installation??'probe',state:'starting',executable:spec.executable,createdAt:new Date().toISOString(),root,ownerPid:process.pid,gated:process.platform!=='win32'&&typeof process.execve==='function',phase:'reserved',...(spec.session?{session:spec.session}:{}),...(spec.target?{target:spec.target}:{})};
  const release=holdToolUse(directory,spec.tool);try{await prepareRunRoot(directory,id);}catch(error){release();throw error;}
  const environment={PATH:c.environment.PATH??process.env.PATH,HOME:root,TMPDIR:root,...(process.platform==='win32'?{SystemRoot:process.env.SystemRoot,WINDIR:process.env.WINDIR,ComSpec:process.env.ComSpec,TEMP:root,TMP:root,USERPROFILE:root,LOCALAPPDATA:root,APPDATA:root}:{}),...spec.environment};
@@ -47,7 +48,7 @@ export async function runTool(c:RunContext,spec:RunSpec):Promise<RunResult>{
  let retained:RunResult|undefined;
  const retainOutput=async(exitCode=child?.exitCode??null)=>{
   if(retained)return retained;
-  const result:RunResult={process:id,stdout:redact(Buffer.concat(stdout).toString('utf8')),stderr:redact(Buffer.concat(stderr).toString('utf8')),exitCode,signal:child?.signalCode??null,elapsedMs:Math.round(performance.now()-started),truncated,diagnostics:root};
+  const result:RunResult={process:id,stdout:redact(Buffer.concat(stdout).toString('utf8')),stderr:redact(Buffer.concat(stderr).toString('utf8')),exitCode,signal:child?.signalCode??null,elapsedMs:Math.round(performance.now()-started),diagnostics:root};
   if(spec.retainRawOutput){result.rawStdout=join(root,'stdout.bin');result.rawStderr=join(root,'stderr.bin');await writeFile(result.rawStdout,Buffer.concat(stdout),{mode:0o600});await writeFile(result.rawStderr,Buffer.concat(stderr),{mode:0o600});}
   await writeFile(join(root,'stdout.log'),result.stdout,{mode:0o600});await writeFile(join(root,'stderr.log'),result.stderr,{mode:0o600});retained=result;return result;
  };
@@ -60,26 +61,28 @@ export async function runTool(c:RunContext,spec:RunSpec):Promise<RunResult>{
  const aborted=()=>stop('cancelled');
  try{
   c.signal.throwIfAborted();
-  if(spec.nativeDeadline)launch=process.platform==='win32'?await windowsJobLaunch(root,id,spec.executable,spec.arguments??[],spec.cwd??root,spec.timeoutMs??120000,{observedSubject:spec.observedSubject,nativeMutex:spec.nativeMutex,nativeRegistry:spec.nativeRegistry}):await deadlineLaunch(spec.executable,spec.arguments??[],spec.timeoutMs??120000);
-  child=await launchProcess(directory,{tool:spec.tool,role:spec.role,installation:spec.installation??'probe',session:spec.session,target:spec.target,...(spec.metadata||spec.nativeDeadline?{metadata:{...spec.metadata,...(spec.observedSubject?{observedSubject:spec.observedSubject}:{}),...(spec.nativeMutex?{nativeMutex:spec.nativeMutex}:{}),...(spec.nativeRegistry?{nativeRegistry:spec.nativeRegistry}:{}),...(spec.nativeDeadline?{nativeDeadlineSeconds:Math.ceil((spec.timeoutMs??120000)/1000),nativeExecutable:spec.executable,...(spec.nativeChildDeadlines?{nativeChildDeadlines:true}:{})}:{})}}:{})},launch.executable,launch.arguments,
+  // The packaged native wrappers enforce a requested run time of up to 600 s even if this process is lost; a longer one is
+  // enforced by the timer below. On Windows the owned job also carries the subject/mutex/registry bindings.
+  const wrapped=spec.nativeDeadline&&spec.timeoutMs!==undefined&&(spec.timeoutMs<=600000||Boolean(spec.observedSubject||spec.nativeMutex||spec.nativeRegistry));
+  if(wrapped)launch=process.platform==='win32'?await windowsJobLaunch(root,id,spec.executable,spec.arguments??[],spec.cwd??root,spec.timeoutMs!,{observedSubject:spec.observedSubject,nativeMutex:spec.nativeMutex,nativeRegistry:spec.nativeRegistry}):await deadlineLaunch(spec.executable,spec.arguments??[],spec.timeoutMs!);
+  child=await launchProcess(directory,{tool:spec.tool,role:spec.role,installation:spec.installation??'probe',session:spec.session,target:spec.target,...(spec.metadata||wrapped?{metadata:{...spec.metadata,...(spec.observedSubject?{observedSubject:spec.observedSubject}:{}),...(spec.nativeMutex?{nativeMutex:spec.nativeMutex}:{}),...(spec.nativeRegistry?{nativeRegistry:spec.nativeRegistry}:{}),...(wrapped?{...(spec.timeoutMs===undefined?{}:{nativeDeadlineSeconds:Math.ceil(spec.timeoutMs/1000)}),nativeExecutable:spec.executable,...(spec.nativeChildDeadlines?{nativeChildDeadlines:true}:{})}:{})}}:{})},launch.executable,launch.arguments,
    {cwd:spec.cwd??root,env:environment,windowsHide:true,detached:process.platform!=='win32',stdio:['pipe','pipe','pipe']},
    {id,finalize:false,signal:c.signal,onSpawn:launched=>{
     child=launched;child.once('close',()=>{settled=true;});
     child.on('error',()=>stop('launch_failed'));
     child.once('exit',()=>{drain=setTimeout(()=>stop('background_output'),300);drain.unref();});
-    const capture=(chunks:Buffer[],b:Buffer)=>{const available=Math.max(0,limit-bytes);if(available)chunks.push(Buffer.from(b.subarray(0,available)));bytes+=b.length;if(bytes>limit){truncated=true;stop('output_limit');}};
     child.stdout!.on('error',()=>stop('launch_failed'));child.stderr!.on('error',()=>stop('launch_failed'));
-    child.stdout!.on('data',b=>capture(stdout,b));child.stderr!.on('data',b=>capture(stderr,b));child.stdin!.end(spec.input);
+    child.stdout!.on('data',(b:Buffer)=>stdout.push(b));child.stderr!.on('data',(b:Buffer)=>stderr.push(b));child.stdin!.end(spec.input);
     c.signal.addEventListener('abort',aborted,{once:true});if(c.signal.aborted)aborted();
-    timer=setTimeout(()=>stop('timeout'),spec.timeoutMs??120000);timer.unref();if(spec.stopAfterMs){finish=setTimeout(()=>signal('SIGTERM'),spec.stopAfterMs);finish.unref();}
+    if(spec.timeoutMs!==undefined){timer=setTimeout(()=>stop('timeout'),spec.timeoutMs);timer.unref();}if(spec.stopAfterMs){finish=setTimeout(()=>signal('SIGTERM'),spec.stopAfterMs);finish.unref();}
    }});
   await Promise.race([(child as TrackedChild).toolClosed,new Promise<never>((_ok,bad)=>{abandon=bad;})]);settled=true;Object.assign(record,await readJson(path));
   if((record as ToolProcess&{launchError?:string}).launchError)outcome='launch_failed';
   let exitCode=child.exitCode;
-  if(spec.nativeDeadline&&process.platform==='win32'&&!outcome){
+  if(wrapped&&process.platform==='win32'&&!outcome){
    try{const job=await windowsJobResult(root);exitCode=job.childExitCode;Object.assign(record,{windowsJob:job});if(job.phase!=='completed')outcome=job.phase;}catch{outcome='job_result_unverified';}
   }
-  if(!outcome&&spec.nativeDeadline&&child.signalCode==='SIGALRM')outcome='timeout';
+  if(!outcome&&wrapped&&child.signalCode==='SIGALRM')outcome='timeout';
   if(!outcome&&(exitCode===null||!(spec.acceptedCodes??[0]).includes(exitCode)))outcome='exit_code';
   const result=await retainOutput(exitCode);
   Object.assign(record,{state:outcome?'failed':'exited',outcome:outcome??'completed',exitCode:result.exitCode,signal:result.signal,elapsedMs:result.elapsedMs,endedAt:new Date().toISOString()});await atomicWrite(path,record);

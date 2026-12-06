@@ -88,7 +88,7 @@ export async function launchProcess(directory:string,spec:ProcessSpec,executable
   if(gated){
    const channel=child.stdio[fd] as Writable;channel.on('error',()=>{});channel.end(JSON.stringify({executable,arguments:args,environment:Object.fromEntries(Object.entries(environment).filter(([,v])=>v!==undefined)),nonce}));
    let armed=false;
-   for(let i=0;i<400;i++){
+   for(;;){
     control.signal?.throwIfAborted();if(failure())throw failure();const ready=await readJson<{pid:number;nonce:string}>(join(root,'armed.json'));
     if(ready&&ready.pid===child.pid&&ready.nonce===nonce){armed=true;break;}
     if(child.exitCode!==null||child.signalCode!==null)break;await delay(25);
@@ -167,9 +167,8 @@ export async function terminateProcess(directory:string,id:string,force:boolean,
   current.requestedStop=force?'kill':'stop';await atomicWrite(path,current);
   try{if(process.platform!=='win32'&&record.processGroup===record.pid)process.kill(-record.pid,force?'SIGKILL':'SIGTERM');else process.kill(record.pid,force?'SIGKILL':'SIGTERM');}
   catch(error){if((error as NodeJS.ErrnoException).code!=='ESRCH')throw error;}
-  // Time-bounded: termination latency, not probe latency, decides how long a signalled process may take to exit.
-  let stopped=false;for(const deadline=Date.now()+30000;Date.now()<deadline;await delay(50))if(!await processIdentity(record.pid)){stopped=true;break;}
-  if(!stopped)throw new CliError('Owned process did not stop; its record is retained.',{code:'tool.process.busy'});
+  // A signalled process takes as long as it takes to exit.
+  while(await processIdentity(record.pid))await delay(50);
  }
  await owned.get(ownedKey(directory,id))?.closed;
  current={...(await readJson<ProcessRecord>(path)??record),state:'exited',outcome:force?'killed':'stopped',endedAt:new Date().toISOString()};await atomicWrite(path,current);

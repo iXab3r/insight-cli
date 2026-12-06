@@ -4,7 +4,7 @@ import type {Scope} from './core/coordinator.js';
 /** Shapes a GUI bridge answer; the worker serves one program, so program routing names map to the selected context. */
 export function uiResult(operation:string,raw:unknown,selected:Scope,label:string){
   const value=object(raw);
-  if(value.error!==undefined||value.success===false)fail('partial','GUI operation failed'+(typeof value.error==='string'?': '+value.error.slice(0,500):'.'));
+  if(value.error!==undefined||value.success===false)fail('partial','GUI operation failed'+(typeof value.error==='string'?': '+value.error:'.'));
   if(operation==='tools'){
     const tools=(value.tools as unknown[]).map(raw=>{const row=object(raw);
       const open=Array.isArray(row.open_programs)?row.open_programs.map(()=>selected):[];

@@ -10,8 +10,6 @@ import {jvmArguments,jvmEnvironment,nativeError,Tail,type NativeCode,type Native
 export const NATIVE_HOST_IDLE_MS=10*60_000;
 /** Hosts per native layer unless the profile says otherwise (`nativeHosts`). */
 export const NATIVE_HOSTS=2;
-/** A JVM that has not reported ready by then is stopped. */
-export const JVM_START_MS=15*60_000;
 
 export type HostRequest={kind:'op';request:Record<string,unknown>}|{kind:'helper';main:string;request:Record<string,unknown>}|{kind:'wheels';args:string[]};
 interface Pending {resolve:(value:unknown)=>void;reject:(error:Error)=>void}
@@ -82,11 +80,10 @@ export class NativeHost {
       proc.stdin!.on('error',()=>{});proc.stderr!.on('data',c=>stderr.push(c));
       const exited=new Promise<void>(resolve=>proc.once('close',()=>resolve()));
       const host:Running={child:proc,temp,stderr,pending,exited};
-      let lines='',ready:(()=>void)|undefined,timer:NodeJS.Timeout|undefined;
+      let lines='',ready:(()=>void)|undefined;
       const readyLine=new Promise<void>((resolve,reject)=>{
-        ready=()=>{clearTimeout(timer);resolve();};
-        timer=setTimeout(()=>reject(nativeError('timeout',`The Ghidra native host did not start in ${JVM_START_MS/60_000} minutes.`)),JVM_START_MS);
-        void exited.then(()=>{clearTimeout(timer);reject(this.died(host,'The Ghidra native host exited during startup'));});
+        ready=resolve;
+        void exited.then(()=>{reject(this.died(host,'The Ghidra native host exited during startup'));});
       });
       proc.stdout!.on('data',(chunk:Buffer)=>{
         const parts=(lines+chunk.toString()).split(/\r?\n/);lines=parts.pop()??'';
@@ -97,7 +94,7 @@ export class NativeHost {
           try{reply=JSON.parse(line.slice(13));}catch{continue;}
           const waiting=pending.get(Number(reply.id));if(!waiting)continue;
           pending.delete(Number(reply.id));
-          if(reply.error!==undefined){const error=hostError(reply);if(process.env.INSIGHT_NATIVE_DEBUG)error.message+='\n'+host.stderr.text.slice(-4000);waiting.reject(error);}
+          if(reply.error!==undefined){const error=hostError(reply);if(process.env.INSIGHT_NATIVE_DEBUG)error.message+='\n'+host.stderr.text;waiting.reject(error);}
           else waiting.resolve(reply.value);
           if(reply.recycle===true)this.retire(host);
           this.settled(host);
@@ -118,10 +115,8 @@ export class NativeHost {
     }
   }
   private died(host:Running,what:string){
-    const tail=host.stderr.text.split(/\r?\n/).map(l=>l.trim()).filter(Boolean).slice(-6).join(' | ');
-    const error=nativeError('failed',what+(tail?': '+tail.slice(-1500):'.'));
-    if(process.env.INSIGHT_NATIVE_DEBUG)error.message+='\n'+host.stderr.text.slice(-4000);
-    return error;
+    const tail=host.stderr.text.trim();
+    return nativeError('failed',what+(tail?': '+tail:'.'));
   }
   /** A host in doubt takes no new requests and exits once its running requests are done; they are never cut off. */
   private retire(host:Running){

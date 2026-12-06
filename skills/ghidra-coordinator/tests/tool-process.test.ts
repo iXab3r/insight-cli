@@ -14,10 +14,10 @@ test('one-shot preserves argv/cwd, records timing and redacts secrets across out
  assert.match(result.stdout,/literal;\$\(\)/);assert.ok(result.stdout.includes(c.appArguments.AppDataDirectory));assert.ok(!result.stdout.includes(secret));assert.match(result.stdout,/redacted/);assert.equal(result.exitCode,0);assert.ok(result.elapsedMs>0);
  const record=JSON.parse(await readFile(join(c.appArguments.AppDataDirectory,'runtime/processes',result.process+'.json'),'utf8'));assert.equal(record.state,'exited');assert.ok(!JSON.stringify(record).includes(secret));assert.ok(!(await readFile(join(result.diagnostics,'stdout.log'),'utf8')).includes(secret));
 });
-test('timeout, cancellation, output overflow and launch failure retain terminal process outcomes',async t=>{
- for(const kind of ['timeout','cancelled','output_limit','launch'] as const){
+test('requested timeout, cancellation and launch failure retain terminal process outcomes',async t=>{
+ for(const kind of ['timeout','cancelled','launch'] as const){
   const controller=new AbortController(),c=await fixture(t,controller);
-  const promise=runTool(c,{tool:'fixture',role:'fault',executable:kind==='launch'?join(c.appArguments.AppDataDirectory,'missing'):process.execPath,arguments:['-e',kind==='output_limit'?'process.stdout.write("x".repeat(100000));setInterval(()=>{},1000)':'setInterval(()=>{},1000)'],timeoutMs:kind==='timeout'?80:10000,maxOutputBytes:1024});
+  const promise=runTool(c,{tool:'fixture',role:'fault',executable:kind==='launch'?join(c.appArguments.AppDataDirectory,'missing'):process.execPath,arguments:['-e','setInterval(()=>{},1000)'],...(kind==='timeout'?{timeoutMs:80}:{})});
   if(kind==='cancelled')setTimeout(()=>controller.abort(),100);
   await assert.rejects(promise,error=>{assert.match((error as {code:string}).code,new RegExp(kind.replaceAll('_','.')));return true;});
   const names=await readdir(join(c.appArguments.AppDataDirectory,'runtime/processes'));const record=JSON.parse(await readFile(join(c.appArguments.AppDataDirectory,'runtime/processes',names[0]!),'utf8'));assert.equal(record.state,'failed');
@@ -38,4 +38,9 @@ test('binary stdout export preserves exact bytes, refuses overwrite and leaves n
  const failed=join(c.appArguments.AppDataDirectory,'failed.bin');
  await assert.rejects(runTool(c,{tool:'fixture',role:'binary',executable:process.execPath,arguments:['-e','process.stdout.write("partial");process.exitCode=3'],outputFile:failed}));
  await assert.rejects(readFile(failed));
+});
+test('output comes back whole and a run without a requested timeout runs until it exits',async t=>{
+ const c=await fixture(t);
+ const result=await runTool(c,{tool:'fixture',role:'large',executable:process.execPath,arguments:['-e','process.stdout.write("x".repeat(6*1024*1024))']});
+ assert.equal(result.stdout.length,6*1024*1024);assert.equal(result.exitCode,0);
 });

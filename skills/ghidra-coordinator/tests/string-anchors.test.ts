@@ -14,7 +14,7 @@ function result(complete=false){return {algorithm:anchorAlgorithm,encodings:['as
 test('literal validation, explicit encodings, numeric range/cap and bounded page controls',()=>{
  const normalized=anchorRequest({...options,encodings:'utf16le, ascii',scanFrom:'0x001000'},who);
  assert.deepEqual(normalized.query.encodings,['ascii','utf16le']);assert.equal(normalized.query.start,'1000');
- for(const change of [{text:''},{text:'\0'},{text:'x'.repeat(257)},{text:'\ud800'},{text:'\udc00'},{text:'Ω'},{encodings:'utf8'},{encodings:'ascii,ascii'},{encodings:''},{scanThrough:'fff'},{scanFrom:'ram:1000'},{maxStringBytes:17},{maxStringBytes:14},{maxBytes:32767},{maxCandidates:0},{timeoutSeconds:31},{limit:1001}])assert.throws(()=>anchorRequest({...options,...change},who));
+ for(const change of [{text:''},{text:'\0'},{text:'x'.repeat(257)},{text:'\ud800'},{text:'\udc00'},{text:'Ω'},{encodings:'utf8'},{encodings:'ascii,ascii'},{encodings:''},{scanThrough:'fff'},{scanFrom:'ram:1000'},{maxStringBytes:17},{maxStringBytes:14},{maxBytes:32767},{maxCandidates:0},{limit:1001}])assert.throws(()=>anchorRequest({...options,...change},who));
  assert.equal(anchorRequest({...options,text:'😀',encodings:'utf16le'},who).query.text,'😀');
 });
 test('stateless cursor binds scope/view/query, retains budgets, permits only page-control overrides',async()=>{

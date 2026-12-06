@@ -116,8 +116,8 @@ public final class InsightWcWorker {
                     catch(Throwable failure){failure.printStackTrace(System.err);System.exit(1);}
                 },"insight-wc-bridge");
                 bridge.start();
-                for(long deadline=System.nanoTime()+180_000_000_000L;!(field(server,"programProvider")!=null&&Boolean.TRUE.equals(field(server,"running")));Thread.sleep(50))
-                    if(System.nanoTime()>deadline||!bridge.isAlive())throw new IllegalStateException("The GhidraMCP bridge did not start");
+                while(!(field(server,"programProvider")!=null&&Boolean.TRUE.equals(field(server,"running")))){
+                    if(!bridge.isAlive())throw new IllegalStateException("The GhidraMCP bridge did not start");Thread.sleep(50);}
                 HeadlessProgramProvider provider=(HeadlessProgramProvider)field(server,"programProvider");
                 if(!provider.openProject(InsightWcOps.locator(q).getMarkerFile().getAbsolutePath()))throw new IllegalStateException("The working copy could not be opened");
                 DomainFile file=recovered(provider.getProject(),path);

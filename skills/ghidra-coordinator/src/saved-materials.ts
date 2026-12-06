@@ -10,7 +10,6 @@ export interface SavedMaterials {
 }
 interface Entry { path: string; kind: 'file' | 'directory' }
 interface ManifestEntry { path: string; kind: 'file' | 'directory'; bytes?: number; sha256?: string }
-const maximumEntries = 100_000, maximumDepth = 128;
 function fail(code: string, message: string): never { throw new CliError(message, {code: 'artifacts.' + code}); }
 function check(signal?: AbortSignal) { if (signal?.aborted) fail('cancelled', 'Saving materials was cancelled; no snapshot was published.'); }
 async function syncDirectory(path: string) {
@@ -20,10 +19,8 @@ async function syncDirectory(path: string) {
 }
 async function inventory(source: string, signal?: AbortSignal): Promise<Entry[]> {
   const entries: Entry[] = [];
-  async function visit(path: string, name: string, depth: number) {
+  async function visit(path: string, name: string) {
     check(signal);
-    if (depth > maximumDepth || entries.length >= maximumEntries)
-      fail('limit', 'Materials exceed the traversal bound of 100000 entries or 128 directory levels; save a smaller selection.');
     const info = await lstat(path);
     if (!info.isFile() && !info.isDirectory()) fail('unsupported', 'Materials must contain only ordinary files and directories; symbolic links and special files are unsupported.');
     entries.push({path: name, kind: info.isFile() ? 'file' : 'directory'});
@@ -32,15 +29,13 @@ async function inventory(source: string, signal?: AbortSignal): Promise<Entry[]>
       const names: string[] = [];
       for await (const child of await opendir(path)) {
         check(signal);
-        if (names.length + entries.length >= maximumEntries)
-          fail('limit', 'Materials exceed the traversal bound of 100000 entries; save a smaller selection.');
         names.push(child.name);
       }
       names.sort();
-      for (const child of names) await visit(join(path, child), name ? name + '/' + child : child, depth + 1);
+      for (const child of names) await visit(join(path, child), name ? name + '/' + child : child);
     }
   }
-  await visit(source, '', 0); return entries;
+  await visit(source, ''); return entries;
 }
 
 /** Copy user materials without initializing Ghidra, targets, sessions or Workspace. */

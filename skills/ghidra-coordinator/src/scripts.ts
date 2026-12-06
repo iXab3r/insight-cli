@@ -23,11 +23,10 @@ export async function scriptInventory(home:string,contextRoot:string,filter:stri
     let entries;try{entries=await readdir(folder,{withFileTypes:true});}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}
     for(const entry of entries.sort((a,b)=>a.name.localeCompare(b.name))) {
       if(!entry.isFile()||!entry.name.endsWith('.java')&&!entry.name.endsWith('.py'))continue;
-      if(items.length>=20000)fail('limit','Script inventory exceeds 20000 entries.');
       const name=entry.name,script=origin+':'+(module?module+'/':'')+name;
       const handle=await open(join(folder,name),constants.O_RDONLY|(constants.O_NOFOLLOW??0));let category:string|undefined;
       try{const data=Buffer.alloc(4096),read=await handle.read(data,0,data.length,0);
-        category=/^\s*(?:\/\/|#)\s*@category\s+([^\r\n]+)/m.exec(data.subarray(0,read.bytesRead).toString('utf8'))?.[1]?.trim().slice(0,256);
+        category=/^\s*(?:\/\/|#)\s*@category\s+([^\r\n]+)/m.exec(data.subarray(0,read.bytesRead).toString('utf8'))?.[1]?.trim();
       }finally{await handle.close();}
       items.push({script,name,language:name.endsWith('.java')?'Java':'Python',origin,...(category?{category}:{})});
     }
