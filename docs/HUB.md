@@ -146,7 +146,7 @@ GC runs on both sides and only removes what nothing references:
 
 | Command | Removes |
 |---|---|
-| `hub gc` | Ghidra items of deleted targets; binaries that no target and no extension data (Work ledger attachments) references; tombstones older than their notice period |
+| `hub gc` | Ghidra items of deleted targets; binaries and files that no target, no `hub s3` object and no extension data (Work ledger attachments) references; tombstones older than their notice period |
 | `hub gc --versions <keep>` | Older Ghidra versions of each program beyond `<keep>` (explicit only) |
 | `gc` (machine) | Unmodified working copies of closed contexts and of contexts without a running worker not used for a day (released on the server and deleted; `open` runs it at most hourly per profile in the background); cached binaries that no open context of this profile uses and that were not used for a day (the cache is shared by the installation's profiles; files in use are skipped) |
 
@@ -224,6 +224,18 @@ have all the tags and exactly that label. Rules:
   stay. Targets registered before this feature have `versionLabel: null` and `tags: []`.
 - API: `PATCH /projects/:id/targets/:target {versionLabel?, addTags?, removeTags?}` returns the
   target; project export and import carry both fields.
+
+**Files of a project: `hub s3`** (#189). The hub keeps files for a project, S3-style: the bucket is
+the project, a key is a `/`-separated path. Agents use the CLI only:
+`hub s3 put <file|dir> [--key <key or prefix/>]` (a folder goes up whole, key = prefix + relative
+path; a file whose content is already under that key is not sent again), `hub s3 list [--prefix]`,
+`hub s3 get --key <k> | --prefix <p> [--output]` (a prefix comes back as a folder) and
+`hub s3 remove --key | --prefix`; `--project` defaults to the profile hub project. An object lives
+as long as its project: it is removed by `remove` or with the project (`hub purge`), and it moves
+with `hub export`/`import`; `hub gc` deletes content no object, target or plan refers to. Under the
+hood: a subset of the S3 REST API (`PUT`/`GET`/`HEAD`/`DELETE /s3/<project id>/<key>`, ListObjectsV2
+`GET /s3/<project id>?list-type=2&prefix=&continuation-token=`), JSON bodies, no multipart or tags;
+content lives in the hub's content store, identical files once.
 
 **Navigation: projects, targets, plans** (#186). A *project* is what is researched: one Ghidra
 repository with its targets (builds) and plans (Work ledgers, each over one target). The three are

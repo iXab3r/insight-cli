@@ -52,6 +52,9 @@ test('export freezes a project, import preserves ids, the source keeps a tombsto
     const repository=repositoryDirectory(a.dataRoot,project.repository);
     await writeItem(repository,0,'/'+target.id+'.bin','fid-1',[1,2,3],[{id:'5',user:'alice.HOSTA',version:3,project:'HOSTA::C:/w/wc'}]);
 
+    // S3 objects (#189) travel with the project.
+    const note=await fakeFile(join(root,'in'),'note.txt','kept note');
+    assert.equal((await a.client.putObject(project.id,'notes/note.txt',note.path,note.sha256)).state,'uploaded');
     const output=join(root,'bundle');
     const exported=await a.client.admin('export',{project:'demo',output});
     assert.equal(exported.state,'exported');
@@ -59,7 +62,8 @@ test('export freezes a project, import preserves ids, the source keeps a tombsto
     assert.ok(a.ghidra.frozen.has(project.repository),'Ghidra makes every user read-only');
     const bundle=await readBundle(output);
     assert.deepEqual([bundle.project,bundle.targets,bundle.runtimeFingerprint],[project,[target],'fp-1']);
-    assert.deepEqual(bundle.blobs,[{sha256:file.sha256}]);
+    assert.deepEqual(bundle.blobs,[{sha256:file.sha256},{sha256:note.sha256}]);
+    assert.deepEqual(bundle.objects?.map(o=>[o.key,o.sha256]),[['notes/note.txt',note.sha256]]);
     assert.equal((await a.client.admin('export',{project:'demo',output})).state,'present','repeating an export keeps the existing bundle');
 
     // Frozen: reads work, target registration is refused with a clear reason.
@@ -67,6 +71,8 @@ test('export freezes a project, import preserves ids, the source keeps a tombsto
     assert.equal((await a.client.targets(project.id)).length,1);
     const frozen=await failure(a.client.registerTarget(project.id,{sha256:file.sha256,name:'again.exe',size:file.size}));
     assert.equal(frozen.code,'hub.frozen');assert.match(frozen.message,/frozen for a move/);
+    assert.equal((await failure(a.client.deleteObject(project.id,'notes/note.txt'))).code,'hub.frozen');
+    assert.equal((await a.client.allObjects(project.id,'')).length,1,'objects of a frozen project are still read');
 
     assert.deepEqual(await b.client.projects(),[]);
     assert.equal((await failure(c.client.admin('import',{input:output}))).code,'hub.runtime_mismatch');
@@ -77,6 +83,8 @@ test('export freezes a project, import preserves ids, the source keeps a tombsto
     assert.deepEqual(await b.client.projects(),[project]);
     assert.deepEqual(await b.client.targets(project.id),[target]);
     assert.equal(await b.client.hasBlob(file.sha256),true);
+    const moved=join(root,'moved-note.txt');await b.client.getObject(project.id,'notes/note.txt',moved);
+    assert.equal(await readFile(moved,'utf8'),'kept note');
     assert.ok(b.ghidra.history.includes('adopt '+project.repository));
     assert.deepEqual(await hashTree(repositoryDirectory(b.dataRoot,project.repository)),await hashTree(join(output,'repository')),'the repository arrives as exported');
     assert.equal((await b.client.admin('import',{input:output})).state,'present','repeating an import converges');
@@ -91,7 +99,8 @@ test('export freezes a project, import preserves ids, the source keeps a tombsto
     assert.ok((await scanRepository(repository)).length);
     assert.deepEqual(await a.client.admin('purge',{project:'demo'}),{project:'demo',projectId:project.id,repositoryDeleted:true,targetsRemoved:1,movedTo:'127.0.0.1:24102'});
     assert.deepEqual((await collectGarbage(a.hub,{},Date.now())).blobs,[],'a fresh binary is kept for a grace period');
-    assert.deepEqual((await collectGarbage(a.hub,{dryRun:true},Date.now()+HOURS)).blobs,[{sha256:file.sha256,size:file.size}]);
+    // Purge drops the objects too, so their content goes with the binary.
+    assert.deepEqual((await collectGarbage(a.hub,{dryRun:true},Date.now()+HOURS)).blobs.map(b=>b.sha256).sort(),[file.sha256,note.sha256].sort());
     assert.equal(await a.client.hasBlob(file.sha256),true,'a dry run deletes nothing');
     await collectGarbage(a.hub,{},Date.now()+HOURS);
     assert.equal(await a.client.hasBlob(file.sha256),false);

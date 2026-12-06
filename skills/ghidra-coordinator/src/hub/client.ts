@@ -13,10 +13,10 @@ import {packageVersion} from '../package-version.js';
 import {storageDefault} from '../analysis-default.js';
 import {analysisDirectory} from '../analysis-storage.js';
 import {runtimeSelection} from '../runtime-selection.js';
-import type {GhidraEndpoint,HubClient,HubErrorCode,HubProject,HubStatus,HubProjectChange,HubTarget,HubTargetChange} from './contract.js';
+import type {GhidraEndpoint,HubClient,HubErrorCode,HubObject,HubObjectPage,HubProject,HubStatus,HubProjectChange,HubTarget,HubTargetChange} from './contract.js';
 import {autostartName,hubCommandLine,platformAutostart,type Autostart} from './autostart.js';
 import type {HubRuntime} from './ghidra.js';
-import {hubError,hubUrl,readHubSettings} from './settings.js';
+import {hubError,hubUrl,objectKey,readHubSettings} from './settings.js';
 
 const codes=['hub.unavailable','hub.incompatible','hub.not_found','hub.invalid','hub.runtime_mismatch','hub.runtime_missing','hub.frozen','hub.moved'];
 
@@ -97,8 +97,36 @@ export class HttpHubClient implements HubClient {
     await (await this.request('PUT','/blobs/'+sha256,{raw:Readable.toWeb(createReadStream(file)) as ReadableStream,timeoutMs:3_600_000})).arrayBuffer();
     return true;
   }
-  async getBlob(sha256:string,destination:string){
-    const response=await this.request('GET','/blobs/'+sha256,{timeoutMs:3_600_000});
+  async getBlob(sha256:string,destination:string){await this.download('/blobs/'+sha256,destination);}
+  /** S3 subset (#189): bucket = project id. */
+  /** A URL resolves . and .. segments before the hub sees them, so the key is checked here, where it is still whole. */
+  private s3Path(projectId:string,key?:string){return '/s3/'+encodeURIComponent(projectId)+(key===undefined?'':'/'+objectKey(key).split('/').map(encodeURIComponent).join('/'));}
+  /** The object's content sha256 (its ETag) and size, or undefined when the key is absent. */
+  async headObject(projectId:string,key:string):Promise<{sha256:string;size:number}|undefined>{
+    const response=await this.request('HEAD',this.s3Path(projectId,key),{missing:true});
+    return response.status===404?undefined:{sha256:String(response.headers.get('etag')).replace(/"/g,''),size:Number(response.headers.get('content-length'))};
+  }
+  /** Streams a file to the key; when the key already holds the same content nothing is sent (`unchanged`). */
+  async putObject(projectId:string,key:string,file:string,sha256:string):Promise<HubObject&{state:'uploaded'|'unchanged'}>{
+    const present=await this.headObject(projectId,key);
+    if(present?.sha256===sha256)return {key,sha256,size:present.size,lastModified:'',modifiedBy:'',state:'unchanged'};
+    const response=await this.request('PUT',this.s3Path(projectId,key),{raw:Readable.toWeb(createReadStream(file)) as ReadableStream,timeoutMs:3_600_000});
+    return {...await response.json() as HubObject,state:'uploaded'};
+  }
+  async getObject(projectId:string,key:string,destination:string){await this.download(this.s3Path(projectId,key),destination);}
+  async deleteObject(projectId:string,key:string){await (await this.request('DELETE',this.s3Path(projectId,key))).arrayBuffer();}
+  listObjects(projectId:string,prefix:string,token?:string){
+    const query=new URLSearchParams({'list-type':'2',prefix,...(token?{'continuation-token':token}:{})});
+    return this.json<HubObjectPage>('GET',this.s3Path(projectId)+'?'+query);
+  }
+  /** Every object under `prefix`, all pages. */
+  async allObjects(projectId:string,prefix:string):Promise<HubObject[]>{
+    const all:HubObject[]=[];let token:string|undefined;
+    do{const page=await this.listObjects(projectId,prefix,token);all.push(...page.Contents);token=page.NextContinuationToken;}while(token);
+    return all;
+  }
+  private async download(path:string,destination:string){
+    const response=await this.request('GET',path,{timeoutMs:3_600_000});
     await mkdir(dirname(destination),{recursive:true});
     const temporary=destination+'.download-'+randomUUID();
     try{

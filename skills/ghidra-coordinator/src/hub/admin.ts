@@ -68,13 +68,15 @@ export async function exportProject(hub:Hub,body:Record<string,unknown>){
     blobs.add(sha256);return true;
   };
   for(const t of targets)if(!blobs.has(t.sha256)&&!await copyBlob(t.sha256))invalid(`Binary ${t.sha256} of target ${t.id} is missing from the hub.`);
+  const objects=hub.store.objects(p.id);
+  for(const o of objects)if(!blobs.has(o.sha256)&&!await copyBlob(o.sha256))invalid(`Content ${o.sha256} of object ${o.key} is missing from the hub.`);
   // Blobs of the project's extension data (Work ledger attachments). A referenced value that is no blob here was never
   // uploaded (or is another kind of hash) and is not part of the project's data.
   for(const sha256 of [...await extensionBlobs(hub,p.id)].sort())if(!blobs.has(sha256))await copyBlob(sha256);
   const extensions:string[]=[];
   for(const e of hub.extensions)if(e.exportProject){const directory=join(stage,'extensions',e.prefix);await mkdir(directory,{recursive:true});await e.exportProject(p.id,directory);extensions.push(e.prefix);}
   const bundle:Bundle={schema:1,format:'insight-hub-project',createdAt:new Date().toISOString(),source:{hubId:hub.store.hubId,address:`${hub.o.listen}:${hub.o.port}`},
-    runtimeFingerprint:hub.ghidra.runtime?.fingerprint??null,project:{id:p.id,name:p.name,repository:p.repository,createdAt:p.createdAt,description:p.description,tags:p.tags},targets,programs,
+    runtimeFingerprint:hub.ghidra.runtime?.fingerprint??null,project:{id:p.id,name:p.name,repository:p.repository,createdAt:p.createdAt,description:p.description,tags:p.tags},targets,programs,objects,
     blobs:[...blobs].map(sha256=>({sha256})),extensions};
   await writeFile(join(stage,BUNDLE_FILE),JSON.stringify(bundle,null,1));
   await rm(output,{recursive:true,force:true});await rename(stage,output);
@@ -108,7 +110,7 @@ export async function importProject(hub:Hub,body:Record<string,unknown>){
   try{
     await hub.ghidra.call('adopt',{repository:p.repository});
     for(const prefix of bundle.extensions)await hub.extensions.find(e=>e.prefix===prefix)!.importProject!(p.id,join(input,'extensions',prefix));
-    hub.store.importProject(p,bundle.targets);
+    hub.store.importProject(p,bundle.targets,bundle.objects??[]);
   }catch(error){
     await hub.ghidra.call('drop',{repository:p.repository,delete:false}).catch(()=>{});await rm(directory,{recursive:true,force:true});throw error;
   }
@@ -143,7 +145,7 @@ export async function purgeProject(hub:Hub,body:Record<string,unknown>){
   if(p.state!=='moved')invalid(`Project ${p.name} has not moved; only the source data of a moved project is deleted.`);
   const directory=repositoryOf(hub,p),present=await exists(directory);
   if(present){await hub.ghidra.call('drop',{repository:p.repository,delete:true});await rm(directory,{recursive:true,force:true});}
-  const targets=hub.store.targets(p.id).length;hub.store.removeTargets(p.id);
+  const targets=hub.store.targets(p.id).length;hub.store.removeTargets(p.id);hub.store.removeObjects(p.id);
   // Extension data (ledger rows) goes too, so hub gc can remove the blobs only it referenced.
   for(const e of hub.extensions)if(e.purgeProject)await e.purgeProject(p.id);
   return {project:p.name,projectId:p.id,repositoryDeleted:present,targetsRemoved:targets,movedTo:p.movedTo};
