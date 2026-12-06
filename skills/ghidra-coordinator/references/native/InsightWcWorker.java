@@ -42,12 +42,17 @@ public final class InsightWcWorker {
     static Map<String,Object> operate(Project project,String path,JsonObject q)throws Exception {
         // Unsaved edits of the open program (a status read; needs no server).
         if(InsightWcOps.text(q,"operation").equals("changed")){DomainFile open=InsightWcOps.file(project,path);return Map.of("changed",open!=null&&open.isChanged());}
+        // Saving the open program into the working copy (#198); needs no server.
+        if(InsightWcOps.text(q,"operation").equals("save")){
+            Object consumer=new Object();Program program=(Program)InsightWcOps.file(project,path).getDomainObject(consumer,false,false,InsightWcOps.MONITOR);
+            try{InsightWcOps.save(program,"insight save");return Map.of("saved",true);}finally{program.release(consumer);}
+        }
         // Auto Version Tracking into the open program (#195), saved into the working copy; needs no server.
         if(InsightWcOps.text(q,"operation").equals("track")){
             Object consumer=new Object();Program program=(Program)InsightWcOps.file(project,path).getDomainObject(consumer,false,false,InsightWcOps.MONITOR);
             try{
                 Map<String,Object> value=InsightVersionTracking.apply(program,InsightWcOps.text(q,"source"),InsightWcOps.text(q,"root"));
-                if(program.isChanged())program.save("Auto Version Tracking",InsightWcOps.MONITOR);
+                InsightWcOps.save(program,"Auto Version Tracking");
                 return value;
             }finally{program.release(consumer);}
         }
@@ -127,7 +132,7 @@ public final class InsightWcWorker {
                 ready.put("program",program.getDomainFile().getPathname());ready.put("readOnly",!program.getDomainFile().canSave()||!program.isChangeable());
                 stop=()->{
                     for(Program open:provider.getAllOpenPrograms())
-                        if(open.isChanged()&&open.getDomainFile().canSave())try{open.save("insight worker stop",InsightWcOps.MONITOR);}catch(Exception failure){failure.printStackTrace(System.err);}
+                        if(open.getDomainFile().canSave())try{InsightWcOps.save(open,"insight worker stop");}catch(Exception failure){failure.printStackTrace(System.err);}
                     server.stop();
                 };
             }

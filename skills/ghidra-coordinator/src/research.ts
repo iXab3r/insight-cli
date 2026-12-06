@@ -46,7 +46,9 @@ export function number(value: unknown, maximum: number, minimum=0): number {
   if(!Number.isSafeInteger(result)||result<minimum||result>maximum)fail('invalid','Numeric argument is outside its declared range.');
   return result;
 }
-export function scope(options: Record<string,unknown>): Scope {return {session:id(options.session,'--session'),target:id(options.target,'--target')};}
+export function scope(options: Record<string,unknown>): Scope {
+  return {session:id(options.session,'--session'),target:id(options.target,'--target'),...(typeof options.project==='string'&&options.project?{project:options.project}:{})};
+}
 function comments(value: unknown) {
   const result=object(value),observed: Record<string,string|null>={};
   for(const kind of ['eol','pre','post','plate','repeatable'])observed[kind]=typeof result[kind]==='string'&&result[kind]?result[kind] as string:null;

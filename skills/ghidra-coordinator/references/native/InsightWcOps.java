@@ -37,6 +37,30 @@ import java.util.concurrent.TimeUnit;
  */
 public final class InsightWcOps {
     static final TaskMonitor MONITOR=TaskMonitor.DUMMY;
+    /**
+     * Saves an open program into its working copy (#198). Ghidra prepares each next save in the background (the
+     * pre-save copy); when that copy fails, e.g. the disk was full, it is not prepared again while the program stays open
+     * and every save fails with "Save not allowed". It is started again here, so the save goes through once space is back.
+     */
+    static void save(Program program,String comment)throws Exception {
+        if(!program.isChanged())return;
+        if(program instanceof ProgramDB database){
+            var buffersField=db.DBHandle.class.getDeclaredField("bufferMgr");buffersField.setAccessible(true);
+            var sourceField=db.buffers.BufferMgr.class.getDeclaredField("sourceFile");sourceField.setAccessible(true);
+            if(sourceField.get(buffersField.get(database.getDBHandle())) instanceof db.buffers.LocalManagedBufferFile source&&!source.canSave()){
+                var start=db.buffers.LocalManagedBufferFile.class.getDeclaredMethod("startPreSave");start.setAccessible(true);start.invoke(source);
+            }
+        }
+        program.save(comment,MONITOR);
+    }
+    /**
+     * A merge that failed part-way (e.g. the disk was full) can leave Ghidra's temporary `<name>.merge` item next to the
+     * program; the next Update or check-in then fails with DuplicateFileException (#198). It holds nothing to keep.
+     */
+    static void dropFailedMerge(Project project,DomainFile file)throws IOException {
+        var item=((DefaultProjectData)project.getProjectData()).getPrivateFileSystem().getItem(file.getParent().getPathname(),file.getName()+".merge");
+        if(item!=null)item.delete(-1,ClientUtil.getUserName());
+    }
     static final String PROJECT="wc";
     static final Gson GSON=new GsonBuilder().serializeNulls().create();
     /** A refusal with a stable code; the working copy is left as it was. */
@@ -138,7 +162,7 @@ public final class InsightWcOps {
         if(!file.canRecover())return;
         Object consumer=new Object();DomainObject program=file.getDomainObject(consumer,false,true,MONITOR);
         try{
-            if(program.isChanged())try{program.save("Recovered unsaved changes",MONITOR);}
+            try{save((Program)program,"Recovered unsaved changes");}
             catch(Throwable failure){
                 // Releasing an unsaved recovered program deletes Ghidra's recovery data; keep it for the next attempt.
                 failure.printStackTrace(System.err);System.err.flush();Runtime.getRuntime().halt(70);
@@ -353,6 +377,7 @@ public final class InsightWcOps {
     static Map<String,Object> checkin(Project project,RepositoryAdapter repository,DomainFile file,String path,String comment,boolean inUse)throws Exception {
         var server=file.getCheckoutStatus();long id=server.getCheckoutId();int latest=file.getLatestVersion();
         if(!file.modifiedSinceCheckout())return Map.of("state","unchanged","version",latest);
+        dropFailedMerge(project,file);
         var local=localItem(project,path);int localBase=local.getCheckoutVersion();
         String marker=checkinMarker(id,local.getCurrentVersion());
         // The server advances this checkout's record when it creates the version, before replying.
@@ -383,6 +408,7 @@ public final class InsightWcOps {
     static Map<String,Object> update(Project project,RepositoryAdapter repository,DomainFile file,String path)throws Exception {
         int base=file.getCheckoutStatus().getCheckoutVersion(),latest=file.getLatestVersion();
         if(base>=latest)return Map.of("state","current","version",base);
+        dropFailedMerge(project,file);
         try{file.merge(false,MONITOR);}
         catch(Throwable failure){
             var unresolved=conflict(failure);if(unresolved==null)throw failure;

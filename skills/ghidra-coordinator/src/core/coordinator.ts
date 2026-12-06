@@ -9,7 +9,8 @@ import type {HubClient,HubProject,HubStatus,HubTarget,HubTargetChange} from '../
 import type {CheckoutStatus,LoaderInputs,NativeConflict,NativeGhidra,NativeWorker,RepositoryRef,WorkingCopy} from '../native/contract.js';
 import {localPaths,programPath} from './layout.js';
 
-export interface Scope {session:string;target:string}
+/** A context: session and target; `project`, when given, must be the hub project the context was opened in (#198). */
+export interface Scope {session:string;target:string;project?:string}
 export type ToolMode='headless'|'gui';
 export interface CoordinatorOptions {
   hub:()=>Promise<HubClient>;
@@ -116,8 +117,12 @@ export class Coordinator {
     });
   }
   private async record(s:Scope):Promise<ContextRecord|undefined> {
-    try{return JSON.parse(await readFile(this.recordPath(s),'utf8')) as ContextRecord;}
+    let record:ContextRecord;
+    try{record=JSON.parse(await readFile(this.recordPath(s),'utf8')) as ContextRecord;}
     catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}
+    const own=record.project??this.o.project;
+    if(s.project!==undefined&&s.project!==own)failure('coordinator.invalid',`Session ${s.session} target ${s.target} is in hub project ${own}, not ${s.project}.`,{session:s.session,target:s.target});
+    return record;
   }
   private async save(record:ContextRecord){
     const path=this.recordPath(record),temporary=path+'.'+process.pid+'.tmp';

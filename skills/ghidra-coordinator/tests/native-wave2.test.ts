@@ -81,6 +81,25 @@ test('loader inputs, export, helpers and changes compare work on a native workin
   assert.ok(JSON.stringify(changes).includes('10001010'),JSON.stringify(changes).slice(0,2000));
   const programs=await research.read(s,'/list_open_programs',{}).catch(()=>undefined);
   if(programs)assert.ok(!JSON.stringify(programs).includes('__insight_peer'));
+  // After an IO failure (#198): Ghidra's next-save preparation failed, as when the disk filled up, and a failed merge
+  // left its temporary "<name>.merge" item. The merge still saves and publishes.
+  const broken=`import ghidra.app.script.GhidraScript;
+public class Broken extends GhidraScript { public void run() throws Exception {
+  var handle=db.DBHandle.class.getDeclaredField("bufferMgr");handle.setAccessible(true);
+  var source=db.buffers.BufferMgr.class.getDeclaredField("sourceFile");source.setAccessible(true);
+  var file=(db.buffers.LocalManagedBufferFile)source.get(handle.get(((ghidra.program.database.ProgramDB)currentProgram).getDBHandle()));
+  var task=db.buffers.LocalManagedBufferFile.class.getDeclaredField("preSaveTask");task.setAccessible(true);
+  var wait=db.buffers.LocalManagedBufferFile.class.getDeclaredMethod("waitForPreSave",ghidra.util.task.TaskMonitor.class);wait.setAccessible(true);wait.invoke(file,monitor);
+  var pre=db.buffers.LocalManagedBufferFile.class.getDeclaredField("preSaveFile");pre.setAccessible(true);
+  var failed=db.buffers.LocalManagedBufferFile.class.getDeclaredField("preSaveFailed");failed.setAccessible(true);
+  pre.set(file,null);failed.set(file,true);task.set(file,null);
+  var other=new ghidra.program.database.ProgramDB("stale",currentProgram.getLanguage(),currentProgram.getLanguage().getDefaultCompilerSpec(),this);
+  try{currentProgram.getDomainFile().getParent().createFile(currentProgram.getDomainFile().getName()+".merge",other,monitor);}finally{other.release(this);}
+  if(file.canSave())throw new IllegalStateException("pre-save still available");
+} }`;
+  const ran=await core.request(s,'POST','/run_script_inline',{code:broken}) as {success?:unknown};
+  assert.equal(ran.success,true,JSON.stringify(ran));
+  await research.edit(s,'10001010','comment.eol','after an IO failure');
   assert.deepEqual(await core.merge(s),{...s,state:'published',version:2});
   const unchanged=await research.crossRead(s,'base','/sdk/changes',{categories:['symbols']});
   assert.ok(!JSON.stringify(unchanged).includes('10001010'),JSON.stringify(unchanged).slice(0,2000));

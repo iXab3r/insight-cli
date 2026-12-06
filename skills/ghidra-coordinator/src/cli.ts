@@ -114,6 +114,7 @@ class Owner {
 const scoped=[
   {flags:'--session <id>',description:'Select the research session',required:true},
   {flags:'--target <id>',description:'Select the hub target',required:true},
+  {flags:'--project <name>',description:'Hub project of the context (optional: the context remembers it; another project is refused)'},
 ];
 const at={flags:'--address <address>',description:'Explicit hexadecimal address or space:address',required:true};
 function structureFields(value:unknown) {

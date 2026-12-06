@@ -111,6 +111,11 @@ export class LedgerStore {
     const row=this.get('SELECT data FROM ledger_tasks WHERE scope=? AND id=?',identifier(id));
     if(!row)fail('notFound','Task was not found.');return JSON.parse(String(row.data));
   }
+  /** A task-addressed command may name its plan (#198): the task must belong to it. */
+  taskInPlan(id:string,plan:string){
+    const task=this.task(id);
+    if(task.project!==plan)fail('invalid',`Task ${id} belongs to plan ${task.project}, not ${plan}.`);
+  }
   private putTask(task:Task){this.db.prepare('UPDATE ledger_tasks SET status=?,data=? WHERE scope=? AND id=?').run(task.status,stable(task),this.scope,task.id);}
   private insertTask(task:Task){this.run('INSERT INTO ledger_tasks(scope,id,project,status,data) VALUES(?,?,?,?,?)',task.id,task.project,task.status,stable(task));}
   private unlock(task:Task){this.run('DELETE FROM ledger_locks WHERE scope=? AND task=?',task.id);}
