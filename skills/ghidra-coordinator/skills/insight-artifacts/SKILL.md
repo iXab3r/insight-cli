@@ -3,7 +3,7 @@ name: insight-artifacts
 description: Retain a completed reverse-engineering evidence file or directory as an ordinary checkpoint using insight-cli artifacts save. Use after Ghidra or any external tool; preserve existing project formats and source of truth.
 ---
 
-# Insight Artifacts 0.9.6
+# Insight Artifacts 0.9.7
 
 Commands: `insight-cli artifacts --help`. `insight-cli tools show artifacts --json`
 lists tasks, inputs, platforms and readiness.
