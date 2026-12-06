@@ -171,12 +171,30 @@ function loaderInputs(o:Record<string,unknown>):LoaderInputs|undefined {
 }
 const targetView=(target:ReturnType<Workspace['target']>)=>({target:target.id,name:target.name,binarySha256:target.binarySha256,size:target.size,createdAt:target.createdAt});
 
+/** A comma-separated option as its non-empty trimmed items. */
+const commaList=(value:unknown)=>value===undefined?[]:String(value).split(',').map(s=>s.trim()).filter(Boolean);
 /** Core context commands: open, publish, refresh, discard, close and collection on the hub. */
 function coreCommands(owner:Owner,options:Options):CommandDefinition[] {
   const core=(c:CommandContext)=>owner.core(c);
   return [
     command('targets','Targets registered in this profile\'s hub project',[
-      command('list','List the project\'s targets',async(_input,c)=>({items:(await core(c).targets()).map(t=>({target:t.id,name:t.name,sha256:t.sha256,size:t.size,createdAt:t.createdAt,createdBy:t.createdBy}))}),{permission:Permission.ReadOnly}),
+      command('list','List the project\'s targets with their version label and tags; --tags and --version-label select builds',async({options:o},c)=>{
+        // A target matches when it has every listed tag and, with --version, exactly that label (tags compare lower-case, labels as written).
+        const tags=commaList(o.tags).map(t=>t.toLowerCase()),label=o.versionLabel===undefined?undefined:String(o.versionLabel).trim();
+        return {items:(await core(c).targets()).filter(t=>tags.every(g=>t.tags.includes(g))&&(label===undefined||t.versionLabel===label))
+          .map(t=>({target:t.id,name:t.name,versionLabel:t.versionLabel,tags:t.tags,sha256:t.sha256,size:t.size,createdAt:t.createdAt,createdBy:t.createdBy}))};
+      },{permission:Permission.ReadOnly,options:[{flags:'--tags <tags>',description:'Only targets with all these tags, comma separated'},{flags:'--version-label <label>',description:'Only targets with exactly this version label'}]}),
+      command('set','Set or clear a target\'s version label and add or remove tags (shared on the hub; the binary and its history are unchanged)',async({options:o},c)=>{
+        if(o.versionLabel!==undefined&&o.clearVersionLabel)fail('invalid','Use --version-label or --clear-version-label, not both.');
+        const change={...(o.clearVersionLabel?{versionLabel:null}:o.versionLabel!==undefined?{versionLabel:String(o.versionLabel)}:{}),
+          ...(o.addTags!==undefined?{addTags:commaList(o.addTags)}:{}),...(o.removeTags!==undefined?{removeTags:commaList(o.removeTags)}:{})};
+        const t=await core(c).updateTarget(id(o.target,'--target'),change);
+        return {target:t.id,name:t.name,versionLabel:t.versionLabel,tags:t.tags};
+      },{permission:Permission.Update,options:[{flags:'--target <id>',description:'Hub target',required:true},
+        {flags:'--version-label <label>',description:'Version label of the binary\'s build (1-128 printable characters; case kept)'},
+        {flags:'--clear-version-label',description:'Remove the version label'},
+        {flags:'--add-tags <tags>',description:'Tags to add, comma separated (lower-cased; a-z 0-9 . _ - + :)'},
+        {flags:'--remove-tags <tags>',description:'Tags to remove, comma separated'}]}),
       command('file','Download the original input of a target into the local cache (hash verified)',async({options:o},c)=>({target:id(o.target,'--target'),path:await core(c).targetFile(id(o.target,'--target'))}),
         {permission:Permission.Update,options:[{flags:'--target <id>',description:'Hub target',required:true}]}),
     ]),

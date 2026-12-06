@@ -86,7 +86,7 @@ async function plan(o:LegacyImportOptions,temp:string){
     const sha256=String(t.binarySha256??''),file=join(workspace,'artifacts',sha256+'.bin');
     if(!/^t_[a-f0-9]{32}$/.test(String(t.id))||!/^[a-f0-9]{64}$/.test(sha256))invalid(`Old target ${String(t.id)} is malformed.`);
     if(!await exists(file))invalid(`Input of target ${String(t.id)} is missing: ${file}.`);
-    targets.push({id:String(t.id),projectId:id,sha256,name:String(t.name),size:(await stat(file)).size,createdAt:String(t.createdAt??new Date().toISOString()),createdBy:user});
+    targets.push({id:String(t.id),projectId:id,sha256,name:String(t.name),size:(await stat(file)).size,createdAt:String(t.createdAt??new Date().toISOString()),createdBy:user,versionLabel:null,tags:[]});
     inputs.set(sha256,file);
   }
   const items=await scanRepository(source),copies:LegacyCopy[]=[],skipped:{session:string;target:string;reason:string}[]=[];

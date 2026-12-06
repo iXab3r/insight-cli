@@ -17,7 +17,27 @@ export const projectName=(value:unknown)=>{
   return value as string;
 };
 const project=(r:Record<string,unknown>):HubProject=>({id:String(r.id),name:String(r.name),repository:String(r.repository),createdAt:String(r.created_at)});
-const target=(r:Record<string,unknown>):HubTarget=>({id:String(r.id),projectId:String(r.project_id),sha256:String(r.sha256),name:String(r.name),size:Number(r.size),createdAt:String(r.created_at),createdBy:String(r.created_by)});
+const target=(r:Record<string,unknown>,tags:string[]):HubTarget=>({id:String(r.id),projectId:String(r.project_id),sha256:String(r.sha256),name:String(r.name),size:Number(r.size),
+  createdAt:String(r.created_at),createdBy:String(r.created_by),versionLabel:r.version_label===null||r.version_label===undefined?null:String(r.version_label),tags});
+/**
+ * A target's human-readable build version: trimmed, case kept, 1-128 printable characters; empty clears it (null).
+ * It names the binary's product build, not a Ghidra version.
+ */
+export function versionLabel(value:unknown):string|null{
+  if(value===null)return null;
+  if(typeof value!=='string')invalid('versionLabel must be a string or null.');
+  const label=(value as string).trim();if(!label)return null;
+  if(label.length>128||/[\0-\x1f\x7f]/.test(label))invalid('versionLabel must be at most 128 printable characters.');
+  return label;
+}
+/** A target tag: trimmed and lower-cased, 1-64 of a-z 0-9 . _ - + : starting with a letter or digit. */
+export function targetTag(value:unknown):string{
+  const tag=typeof value==='string'?value.trim().toLowerCase():'';
+  if(!/^[a-z0-9][a-z0-9._+:-]{0,63}$/.test(tag))invalid(`Tag ${JSON.stringify(value)} must be 1-64 of a-z 0-9 . _ - + : starting with a letter or digit.`);
+  return tag;
+}
+/** Metadata edits of one target; tag edits add or remove single tags, so concurrent edits of different tags all apply. */
+export interface TargetChange {versionLabel?:string|null;addTags?:string[];removeTags?:string[]}
 
 export interface ProjectState {state:'active'|'frozen'|'moved';movedTo:string|null}
 
@@ -31,10 +51,14 @@ export class HubStore {
       CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,name TEXT NOT NULL UNIQUE,repository TEXT NOT NULL UNIQUE,created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS targets(id TEXT PRIMARY KEY,project_id TEXT NOT NULL REFERENCES projects(id),sha256 TEXT NOT NULL,name TEXT NOT NULL,
         size INTEGER NOT NULL,created_at TEXT NOT NULL,created_by TEXT NOT NULL,UNIQUE(project_id,sha256));
-      PRAGMA user_version=2;`);
+      CREATE TABLE IF NOT EXISTS target_tags(target_id TEXT NOT NULL REFERENCES targets(id) ON DELETE CASCADE,tag TEXT NOT NULL,PRIMARY KEY(target_id,tag));
+      PRAGMA user_version=3;`);
     // Version 2: a project is active, frozen by an export, or moved to another hub (tombstone).
     if(!this.db.prepare('SELECT name FROM pragma_table_info(?) WHERE name=?').get('projects','state'))
       this.db.exec("ALTER TABLE projects ADD COLUMN state TEXT NOT NULL DEFAULT 'active';ALTER TABLE projects ADD COLUMN moved_to TEXT;");
+    // Version 3 (#182): a target's optional version label; its tags are rows of target_tags. Existing targets have neither.
+    if(!this.db.prepare('SELECT name FROM pragma_table_info(?) WHERE name=?').get('targets','version_label'))
+      this.db.exec('ALTER TABLE targets ADD COLUMN version_label TEXT;');
     this.db.prepare('INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)').run('hubId',randomUUID());
     this.hubId=String(this.db.prepare('SELECT value FROM meta WHERE key=?').get('hubId')!.value);
   }
@@ -61,9 +85,29 @@ export class HubStore {
     return Number(changes)===1?p:this.projectByName(p.name)!;
   }
   // Targets of a project: callers look the project up once (the routes through gate, admin through projectRef).
-  targets(projectId:string){return this.db.prepare('SELECT * FROM targets WHERE project_id=? ORDER BY created_at,id').all(projectId).map(target);}
+  targets(projectId:string){
+    const tags=new Map<string,string[]>();
+    for(const r of this.db.prepare('SELECT g.target_id,g.tag FROM target_tags g JOIN targets t ON t.id=g.target_id WHERE t.project_id=? ORDER BY g.tag').all(projectId))
+      tags.set(String(r.target_id),[...tags.get(String(r.target_id))??[],String(r.tag)]);
+    return this.db.prepare('SELECT * FROM targets WHERE project_id=? ORDER BY created_at,id').all(projectId).map(r=>target(r,tags.get(String(r.id))??[]));
+  }
   target(projectId:string,id:string){const r=this.db.prepare('SELECT * FROM targets WHERE project_id=? AND id=?').get(projectId,id);
-    if(!r)throw hubError('hub.not_found','Target '+id+' does not exist in project '+projectId+'.');return target(r);}
+    if(!r)throw hubError('hub.not_found','Target '+id+' does not exist in project '+projectId+'.');
+    return target(r,this.db.prepare('SELECT tag FROM target_tags WHERE target_id=? ORDER BY tag').all(id).map(t=>String(t.tag)));}
+  /**
+   * Sets or clears the version label and adds or removes tags in one transaction; identity, binary, Ghidra history and
+   * Work references are untouched. A tag added or removed by another client stays as that client left it.
+   */
+  updateTarget(projectId:string,id:string,change:TargetChange):HubTarget{
+    return this.transaction(()=>{
+      this.target(projectId,id);
+      if('versionLabel' in change)this.db.prepare('UPDATE targets SET version_label=? WHERE id=?').run(change.versionLabel??null,id);
+      const add=this.db.prepare('INSERT OR IGNORE INTO target_tags(target_id,tag) VALUES(?,?)'),remove=this.db.prepare('DELETE FROM target_tags WHERE target_id=? AND tag=?');
+      for(const tag of change.addTags??[])add.run(id,tag);
+      for(const tag of change.removeTags??[])remove.run(id,tag);
+      return this.target(projectId,id);
+    });
+  }
   /** State of a project, or undefined when no project has this id. */
   findProjectState(id:string):ProjectState|undefined{const r=this.db.prepare('SELECT state,moved_to FROM projects WHERE id=?').get(id);
     return r?{state:String(r.state) as ProjectState['state'],movedTo:r.moved_to===null?null:String(r.moved_to)}:undefined;}
@@ -74,8 +118,10 @@ export class HubStore {
   importProject(p:HubProject,targets:HubTarget[]){
     this.transaction(()=>{
       this.db.prepare('INSERT INTO projects(id,name,repository,created_at) VALUES(?,?,?,?)').run(p.id,p.name,p.repository,p.createdAt);
-      const insert=this.db.prepare('INSERT INTO targets(id,project_id,sha256,name,size,created_at,created_by) VALUES(?,?,?,?,?,?,?)');
-      for(const t of targets)insert.run(t.id,p.id,t.sha256,t.name,t.size,t.createdAt,t.createdBy);
+      const insert=this.db.prepare('INSERT INTO targets(id,project_id,sha256,name,size,created_at,created_by,version_label) VALUES(?,?,?,?,?,?,?,?)');
+      const tag=this.db.prepare('INSERT INTO target_tags(target_id,tag) VALUES(?,?)');
+      // A bundle of an older hub has neither field.
+      for(const t of targets){insert.run(t.id,p.id,t.sha256,t.name,t.size,t.createdAt,t.createdBy,t.versionLabel??null);for(const g of t.tags??[])tag.run(t.id,g);}
     });
   }
   removeTarget(projectId:string,id:string){return Number(this.db.prepare('DELETE FROM targets WHERE project_id=? AND id=?').run(projectId,id).changes)===1;}
@@ -87,7 +133,7 @@ export class HubStore {
   }
   /** Idempotent by sha256 within the project; the id is derived from both, so it is stable across hubs. The project must exist (foreign key). */
   registerTarget(projectId:string,input:{sha256:string;name:string;size:number;createdBy:string}):{target:HubTarget;created:boolean}{
-    const t:HubTarget={id:targetId(projectId,input.sha256),projectId,sha256:input.sha256,name:input.name,size:input.size,createdAt:new Date().toISOString(),createdBy:input.createdBy};
+    const t:HubTarget={id:targetId(projectId,input.sha256),projectId,sha256:input.sha256,name:input.name,size:input.size,createdAt:new Date().toISOString(),createdBy:input.createdBy,versionLabel:null,tags:[]};
     const {changes}=this.db.prepare('INSERT INTO targets(id,project_id,sha256,name,size,created_at,created_by) VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING')
       .run(t.id,projectId,t.sha256,t.name,t.size,t.createdAt,t.createdBy);
     // Nothing inserted: the target exists (a repeat, or a concurrent registration).

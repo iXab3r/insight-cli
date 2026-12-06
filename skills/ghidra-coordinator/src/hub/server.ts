@@ -8,7 +8,7 @@ import {GHIDRA_IDLE_STOP_MS,HUB_API_VERSION,HUB_IDLE_EXIT_MS,ghidraBasePort,hubP
 import {packageVersion} from '../package-version.js';
 import type {GhidraEndpoint,HubErrorCode,HubProject,HubStatus} from './contract.js';
 import {acquireHubLock,type HubLock} from './lock.js';
-import {BlobStore,HubStore,isSha256,projectName,type ProjectState} from './store.js';
+import {BlobStore,HubStore,isSha256,projectName,targetTag,versionLabel,type ProjectState,type TargetChange} from './store.js';
 import {GhidraChild,type GhidraChildOptions,type HubRuntime} from './ghidra.js';
 import {hubError,invalid,listenAddress,localDialHost} from './settings.js';
 import {hubExtensionFactories,type HubExtension} from './extensions.js';
@@ -273,6 +273,19 @@ export class Hub {
         }
         case 'GET /projects/:/targets':gate(this,parts[1]!,false);return send(200,this.store.targets(parts[1]!));
         case 'GET /projects/:/targets/:':gate(this,parts[1]!,false);return send(200,this.store.target(parts[1]!,parts[3]!));
+        case 'PATCH /projects/:/targets/:':{
+          const b=await json(),change:TargetChange={};
+          if('versionLabel' in b)change.versionLabel=versionLabel(b.versionLabel);
+          const tags=(field:'addTags'|'removeTags')=>{
+            if(b[field]===undefined)return;if(!Array.isArray(b[field]))invalid(field+' must be an array of tags.');
+            change[field]=[...new Set((b[field] as unknown[]).map(targetTag))];
+          };
+          tags('addTags');tags('removeTags');
+          if(change.addTags?.some(t=>change.removeTags?.includes(t)))invalid('A tag cannot be added and removed in one change.');
+          if(!('versionLabel' in change)&&!change.addTags?.length&&!change.removeTags?.length)invalid('Supply versionLabel, addTags or removeTags.');
+          gate(this,parts[1]!,true);
+          return send(200,this.store.updateTarget(parts[1]!,parts[3]!,change));
+        }
         case 'POST /admin/:':return send(200,await this.admin(parts[1]!,await json(),loopback(q.socket.remoteAddress)));
         case 'POST /projects/:/targets':{
           // A `size` field of older clients is ignored: the target records the stored binary's size.

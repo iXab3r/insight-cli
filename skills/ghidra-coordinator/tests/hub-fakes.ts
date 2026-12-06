@@ -2,7 +2,7 @@
 import {createHash} from 'node:crypto';
 import {copyFile,mkdir,readFile,rm,writeFile} from 'node:fs/promises';
 import {dirname,join} from 'node:path';
-import type {GhidraEndpoint,HubClient,HubProject,HubStatus,HubTarget} from '../src/hub/contract.js';
+import type {GhidraEndpoint,HubClient,HubProject,HubStatus,HubTarget,HubTargetChange} from '../src/hub/contract.js';
 import type {CheckoutStatus,NativeConflict,NativeGhidra,NativeWorker,RepositoryRef,WorkingCopy} from '../src/native/contract.js';
 
 const now=()=>new Date().toISOString();
@@ -25,8 +25,13 @@ export class FakeHub implements HubClient {
   async registerTarget(projectId:string,input:{sha256:string;name:string;size?:number}){this.check();
     const blob=this.blobs.get(input.sha256);if(!blob)throw Object.assign(new Error('blob absent'),{code:'hub.invalid'});
     const list=this.targetsByProject.get(projectId)!;const existing=list.find(t=>t.sha256===input.sha256);if(existing)return {target:existing,created:false};
-    const target:HubTarget={id:'t_'+sha(projectId+':'+input.sha256).slice(0,32),projectId,sha256:input.sha256,name:input.name,size:blob.length,createdAt:now(),createdBy:this.client};
+    const target:HubTarget={id:'t_'+sha(projectId+':'+input.sha256).slice(0,32),projectId,sha256:input.sha256,name:input.name,size:blob.length,createdAt:now(),createdBy:this.client,versionLabel:null,tags:[]};
     list.push(target);return {target,created:true};}
+  async updateTarget(projectId:string,targetId:string,change:HubTargetChange){
+    const t=await this.target(projectId,targetId);
+    if('versionLabel' in change)t.versionLabel=change.versionLabel?.trim()||null;
+    const tags=new Set(t.tags);for(const g of change.addTags??[])tags.add(g.trim().toLowerCase());for(const g of change.removeTags??[])tags.delete(g.trim().toLowerCase());
+    t.tags=[...tags].sort();return {...t,tags:[...t.tags]};}
   async hasBlob(s:string){this.check();return this.blobs.has(s);}
   async putBlob(s:string,file:string){this.check();if(this.blobs.has(s))return false;
     const bytes=await readFile(file);if(sha(bytes)!==s)throw Object.assign(new Error('hash mismatch'),{code:'hub.invalid'});this.blobs.set(s,bytes);return true;}

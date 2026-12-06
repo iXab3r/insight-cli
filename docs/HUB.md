@@ -207,6 +207,24 @@ the same new file at once, the second receives the registered target.
 `ghidra open --target <id>` opens one. Ghidra work needs only the checkout. Tools that need the
 file itself (debugger, ILSpy) download it into the local cache once.
 
+**Target version and tags.** A target can carry a human-readable `versionLabel` (the binary's
+product/build version, not a Ghidra version) and a list of `tags`, stored on the hub and shared by
+every client of the project. `ghidra targets set --target <id> [--version-label <label> |
+--clear-version-label] [--add-tags a,b] [--remove-tags c]` edits them;
+`ghidra targets list [--tags a,b] [--version-label <label>]` shows them and selects targets that
+have all the tags and exactly that label. Rules:
+
+- A label is trimmed and keeps its case, 1–128 printable characters; an empty label clears it
+  (`null`). Setting it is last-write-wins.
+- A tag is trimmed and lower-cased, 1–64 of `a-z 0-9 . _ - + :` starting with a letter or digit;
+  duplicates collapse, and one change cannot add and remove the same tag. Tags are added and
+  removed one by one, so edits of different tags by several agents all apply; the list comes back
+  sorted.
+- Editing metadata changes nothing else: target id, sha256, Ghidra versions and Work references
+  stay. Targets registered before this feature have `versionLabel: null` and `tags: []`.
+- API: `PATCH /projects/:id/targets/:target {versionLabel?, addTags?, removeTags?}` returns the
+  target; project export and import carry both fields.
+
 **Publish and refresh.** Unchanged: one context and checkout per agent, `merge` checks in,
 refresh updates, Ghidra's multi-user merge resolves conflicts. Machines differ only by user name.
 A running worker saves its program and runs the check-in or Update on it, as Ghidra's GUI does: Ghidra moves

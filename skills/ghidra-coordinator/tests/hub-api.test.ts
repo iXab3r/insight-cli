@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {mkdtemp,readFile,rm,stat,utimes,writeFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,readFile,rm,stat,utimes,writeFile} from 'node:fs/promises';
+import {DatabaseSync} from 'node:sqlite';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname,join} from 'node:path';
 import {HUB_API_VERSION,defaultHubSettings,ghidraBasePort,hubPaths} from '../src/core/layout.js';
 import {Hub,type HubOptions} from '../src/hub/server.js';
+import {HubStore} from '../src/hub/store.js';
 import {GhidraChild,type GhidraChildOptions} from '../src/hub/ghidra.js';
 import {hubError} from '../src/hub/settings.js';
 import {HttpHubClient,compareVersions,connect,restartForUpgrade} from '../src/hub/client.js';
@@ -293,4 +295,57 @@ test('hub gc keeps blobs referenced by extension data (Work ledger attachments)'
       assert.equal(await h.client.hasBlob(sha(kept)),true);assert.equal(await h.client.hasBlob(sha(orphan)),false);
     }finally{await rm(dir,{recursive:true,force:true});}
   }finally{await h.close();}
+});
+
+test('target version labels and tags (#182): validation, round trips, concurrent tag edits, restart and migration',async()=>{
+  const h=await startHub(23212);
+  const dir=await mkdtemp(join(tmpdir(),'insight-hub-meta-'));
+  try{
+    const project=await h.client.project('demo'),file=join(dir,'sample.exe');await writeFile(file,'MZ sample');
+    await h.client.putBlob(sha('MZ sample'),file);
+    const {target}=await h.client.registerTarget(project.id,{sha256:sha('MZ sample'),name:'sample.exe'});
+    assert.deepEqual([target.versionLabel,target.tags],[null,[]],'a new target has no metadata');
+    const other=new HttpHubClient('http://127.0.0.1:23212',undefined,'other.HOST');
+    // Labels are trimmed and keep their case; tags are trimmed, lower-cased and de-duplicated.
+    const set=await h.client.updateTarget(project.id,target.id,{versionLabel:'  1.2.3 Release ',addTags:['Steam',' steam ','win64']});
+    assert.deepEqual({...set,versionLabel:set.versionLabel,tags:set.tags},{...target,versionLabel:'1.2.3 Release',tags:['steam','win64']});
+    assert.deepEqual(await other.target(project.id,target.id),set,'another client reads the same metadata');
+    for(const bad of [{addTags:['']},{addTags:['has space']},{addTags:'steam'},{versionLabel:'x'.repeat(129)},{versionLabel:'a\u0001b'},{versionLabel:3},{},{addTags:['a'],removeTags:['A']}])
+      assert.equal(await code(h.client.updateTarget(project.id,target.id,bad as never)),'hub.invalid',JSON.stringify(bad));
+    assert.equal(await code(h.client.updateTarget(project.id,'t_missing',{addTags:['x']})),'hub.not_found');
+    // Edits of different tags from several clients at once all apply; an empty label clears it.
+    await Promise.all([...Array(10).keys()].map(n=>(n%2?other:h.client).updateTarget(project.id,target.id,{addTags:['t'+n]})));
+    await Promise.all([h.client.updateTarget(project.id,target.id,{removeTags:['t1']}),other.updateTarget(project.id,target.id,{removeTags:['t2'],versionLabel:' '})]);
+    const edited=await h.client.target(project.id,target.id);
+    assert.deepEqual([edited.versionLabel,edited.tags],[null,['steam','t0','t3','t4','t5','t6','t7','t8','t9','win64']]);
+    assert.deepEqual([edited.id,edited.sha256,edited.name,edited.size,edited.createdAt],[target.id,target.sha256,target.name,target.size,target.createdAt],'identity is unchanged');
+    assert.deepEqual((await h.client.targets(project.id)).map(t=>t.tags),[edited.tags]);
+    // After a restart the hub reads the same rows.
+    await h.client.updateTarget(project.id,target.id,{versionLabel:'1.2.4'});
+    await h.hub.shutdown();
+    const again=await Hub.start({dataRoot:h.dataRoot,listen:'127.0.0.1',port:23212,version:'1.0.0-test',log:()=>{},autostartRegistered:async()=>false,
+      runtime:{java:'/jdk/bin/java',ghidraHome:'/ghidra',fingerprint:'fp-1'},ghidraChild:o=>new FakeGhidra(o)});
+    try{const read=await other.target(project.id,target.id);assert.deepEqual([read.versionLabel,read.tags],['1.2.4',edited.tags]);}
+    finally{await again.shutdown();}
+  }finally{await rm(dir,{recursive:true,force:true});await rm(h.dataRoot,{recursive:true,force:true});}
+});
+
+test('a hub database of version 2 opens with empty target metadata (#182)',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'insight-hub-v2-'));
+  try{
+    await mkdir(dirname(hubPaths(root).db),{recursive:true});
+    const db=new DatabaseSync(hubPaths(root).db);
+    db.exec(`CREATE TABLE projects(id TEXT PRIMARY KEY,name TEXT NOT NULL UNIQUE,repository TEXT NOT NULL UNIQUE,created_at TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'active',moved_to TEXT);
+      CREATE TABLE targets(id TEXT PRIMARY KEY,project_id TEXT NOT NULL REFERENCES projects(id),sha256 TEXT NOT NULL,name TEXT NOT NULL,size INTEGER NOT NULL,created_at TEXT NOT NULL,created_by TEXT NOT NULL,UNIQUE(project_id,sha256));
+      INSERT INTO projects(id,name,repository,created_at) VALUES('p1','old','insight_p1','2026-01-01T00:00:00Z');
+      INSERT INTO targets VALUES('t_1','p1','${'a'.repeat(64)}','old.exe',3,'2026-01-01T00:00:00Z','someone.HOST');PRAGMA user_version=2;`);
+    db.close();
+    const store=new HubStore(root);
+    try{
+      assert.deepEqual(store.targets('p1').map(t=>[t.id,t.versionLabel,t.tags]),[['t_1',null,[]]]);
+      assert.deepEqual(store.updateTarget('p1','t_1',{versionLabel:'1.0',addTags:['legacy']}).tags,['legacy']);
+      assert.equal(store.removeTarget('p1','t_1'),true);
+      assert.equal(Number(store.db.prepare('SELECT count(*) AS n FROM target_tags').get()!.n),0,'tags go with their target');
+    }finally{store.close();}
+  }finally{await rm(root,{recursive:true,force:true});}
 });

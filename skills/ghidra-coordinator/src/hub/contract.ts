@@ -25,7 +25,16 @@ export interface HubTarget {
   createdAt:string;
   /** Client user name (`user.machine`) that registered it. */
   createdBy:string;
+  /** Human-readable product/build version of the binary (not a Ghidra version); null when unset. */
+  versionLabel:string|null;
+  /** Shared tags, lower-case and sorted; empty when none. */
+  tags:string[];
 }
+/**
+ * A metadata edit of a target. `versionLabel` sets it (trimmed; empty or null clears it, last write wins); tags are
+ * trimmed and lower-cased, and each is added or removed on its own, so edits of different tags by several clients all apply.
+ */
+export interface HubTargetChange {versionLabel?:string|null;addTags?:string[];removeTags?:string[]}
 
 /** Where a client connects to Ghidra Server. Returned by POST /ghidra/ensure after the server is running. */
 export interface GhidraEndpoint {host:string;port:number;runtimeFingerprint:string}
@@ -42,6 +51,7 @@ export interface GhidraEndpoint {host:string;port:number;runtimeFingerprint:stri
  *   POST   /projects/:id/targets {sha256,name,createdBy} -> {target:HubTarget;created:boolean}
  *                                                  (idempotent by sha256 within the project; the size is the stored binary's,
  *                                                   a `size` field is accepted and ignored; 409 if the blob is absent)
+ *   PATCH  /projects/:id/targets/:target HubTargetChange -> HubTarget   (metadata only; id, binary and history unchanged)
  *   HEAD   /blobs/:sha256                        -> 200 | 404
  *   PUT    /blobs/:sha256   (octet-stream body)  -> {sha256,size}               (present blob = no-op)
  *   GET    /blobs/:sha256                        -> octet-stream
@@ -60,6 +70,7 @@ export interface HubClient {
   targets(projectId:string):Promise<HubTarget[]>;
   target(projectId:string,targetId:string):Promise<HubTarget>;
   registerTarget(projectId:string,input:{sha256:string;name:string;size?:number}):Promise<{target:HubTarget;created:boolean}>;
+  updateTarget(projectId:string,targetId:string,change:HubTargetChange):Promise<HubTarget>;
   hasBlob(sha256:string):Promise<boolean>;
   /** Streams the file unless the hub has it already; idempotent. True when this call uploaded it. */
   putBlob(sha256:string,file:string):Promise<boolean>;
