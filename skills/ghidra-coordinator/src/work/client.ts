@@ -104,8 +104,8 @@ export class WorkHubs {
   }
   private cached(c:CommandContext,name=hubProjectName(c)){return this.ledgers.get(this.key(c)+'\0'+name);}
   /** The ledger of the profile hub project, creating the hub project when absent (that needs Ghidra Server). For changes only. */
-  async open(c:CommandContext):Promise<LedgerClient>{
-    return this.cached(c)??this.withHub(c,async hub=>this.ledger(c,hub,await hub.project(hubProjectName(c))));
+  async open(c:CommandContext,name=hubProjectName(c)):Promise<LedgerClient>{
+    return this.cached(c,name)??this.withHub(c,async hub=>this.ledger(c,hub,await hub.project(name)));
   }
   /**
    * The hub and, when the hub project exists, its ledger; `name` defaults to the profile hub project. Reads never create

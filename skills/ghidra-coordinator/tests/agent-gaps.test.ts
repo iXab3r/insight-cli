@@ -42,6 +42,10 @@ test('work set --target rebinds a plan to a target of the same binary, and refus
 test('hub projects remove refuses while plans remain, then deletes the project with its targets and files',async t=>{
   const {f,app,h,target}=await cliFixture(t,24498);
   await f.json(app,['work','create','--plan','demo','--target',target.target,'--name','Demo']);
+  // Every work command names its hub project with --project, so one profile serves all projects.
+  assert.equal((await f.json(app,['work','brief','--plan','demo','--project','default']) as any).project.id,'demo');
+  const elsewhere=await f.run(app,['work','brief','--plan','demo','--project','nope','--json']);
+  assert.notEqual(elsewhere.exitCode,0);assert.match(elsewhere.stdout+elsewhere.stderr,/Hub project nope does not exist/);
   const note=join(f.root,'note.txt');await writeFile(note,'kept');await f.json(app,['hub','s3','put',note]);
   const refused=await f.run(app,['hub','projects','remove','--project','default','--json']);
   assert.notEqual(refused.exitCode,0);assert.match(refused.stdout+refused.stderr,/1 Work plan\(s\) \(demo\)/);

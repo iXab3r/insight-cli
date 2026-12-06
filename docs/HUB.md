@@ -251,7 +251,8 @@ project (default: the profile's), `--target` a target, `--plan` a plan.
 | remove | `hub projects remove --project [--force]` | `hub targets remove` | with its project |
 
 - `ghidra open --project P` opens in another hub project than the profile's; the context remembers it, so
-  `merge`, `refresh`, `status` and the rest on that session and target use it.
+  `merge`, `refresh`, `status` and the rest on that session and target use it. Every `work` command takes
+  `--project` too (`work next --project ec2-native --plan poe2-packets`), so one profile serves every project.
 - Registering a binary answers with `alsoIn`: other projects that already hold the same sha256. Their
   Ghidra analysis is separate; `ghidra open` shows them.
 - `work set --plan P --target T` rebinds a plan to another target of its hub project with the same
