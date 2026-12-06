@@ -15,6 +15,8 @@ each session and target has its own working copy on this machine.
 - `ghidra changes discard`, `ghidra close [--release]` and `ghidra gc` manage working copies.
 - Keep files for a project on the hub (binaries for reference, dumps): `hub s3 put <file|dir> [--key prefix/]`,
   `hub s3 list [--prefix]`, `hub s3 get --key|--prefix [--output]`, `hub s3 remove`. They live as long as the project.
+- Work in another hub project without another profile: `ghidra open --project P ...`; the session remembers it.
+  `hub projects remove --project P` deletes a project you no longer need; `work set --plan --target` rebinds a plan.
 - Find what to work on: `hub projects list [--tags]`, `hub targets list [--tags] [--version-label]`, then
   `work list [--target] [--tags]`. `--project` always names a hub project, `--plan` a plan in it.
 - With the Work ledger: `work next --plan P` (its answer names the `target` to open), edit the leased functions,

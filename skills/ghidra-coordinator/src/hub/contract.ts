@@ -88,7 +88,8 @@ export interface HubClient {
   project(name:string):Promise<HubProject>;
   targets(projectId:string):Promise<HubTarget[]>;
   target(projectId:string,targetId:string):Promise<HubTarget>;
-  registerTarget(projectId:string,input:{sha256:string;name:string;size?:number}):Promise<{target:HubTarget;created:boolean}>;
+  /** `alsoIn`: other projects that hold the same binary (absent from older hubs). */
+  registerTarget(projectId:string,input:{sha256:string;name:string;size?:number}):Promise<{target:HubTarget;created:boolean;alsoIn?:string[]}>;
   updateTarget(projectId:string,targetId:string,change:HubTargetChange):Promise<HubTarget>;
   updateProject(projectId:string,change:HubProjectChange):Promise<HubProject>;
   hasBlob(sha256:string):Promise<boolean>;

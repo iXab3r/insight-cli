@@ -183,6 +183,10 @@ export class HubStore {
   }
   objects(projectId:string){return this.db.prepare('SELECT * FROM s3_objects WHERE project_id=? ORDER BY key').all(projectId).map(hubObject);}
   removeObjects(projectId:string){this.db.prepare('DELETE FROM s3_objects WHERE project_id=?').run(projectId);}
+  /** Deletes a project row with its S3 objects and targets; tags go with them (foreign keys). */
+  removeProject(projectId:string){
+    this.transaction(()=>{this.removeObjects(projectId);this.removeTargets(projectId);this.db.prepare('DELETE FROM projects WHERE id=?').run(projectId);});
+  }
   importObjects(projectId:string,objects:HubObject[]){
     const insert=this.db.prepare('INSERT INTO s3_objects(project_id,key,sha256,size,modified_at,modified_by) VALUES(?,?,?,?,?,?)');
     for(const o of objects)insert.run(projectId,o.key,o.sha256,o.size,o.lastModified,o.modifiedBy);
@@ -192,12 +196,14 @@ export class HubStore {
     try{const result=action();this.db.exec('COMMIT');return result;}catch(error){this.db.exec('ROLLBACK');throw error;}
   }
   /** Idempotent by sha256 within the project; the id is derived from both, so it is stable across hubs. The project must exist (foreign key). */
-  registerTarget(projectId:string,input:{sha256:string;name:string;size:number;createdBy:string}):{target:HubTarget;created:boolean}{
+  registerTarget(projectId:string,input:{sha256:string;name:string;size:number;createdBy:string}):{target:HubTarget;created:boolean;alsoIn:string[]}{
     const t:HubTarget={id:targetId(projectId,input.sha256),projectId,sha256:input.sha256,name:input.name,size:input.size,createdAt:new Date().toISOString(),createdBy:input.createdBy,versionLabel:null,tags:[]};
     const {changes}=this.db.prepare('INSERT INTO targets(id,project_id,sha256,name,size,created_at,created_by) VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING')
       .run(t.id,projectId,t.sha256,t.name,t.size,t.createdAt,t.createdBy);
-    // Nothing inserted: the target exists (a repeat, or a concurrent registration).
-    return Number(changes)===1?{target:t,created:true}:{target:this.target(projectId,t.id),created:false};
+    // Nothing inserted: the target exists (a repeat, or a concurrent registration). Other projects holding the same
+    // binary are named (#191): its Ghidra analysis there is separate.
+    const alsoIn=this.db.prepare('SELECT p.name FROM targets t JOIN projects p ON p.id=t.project_id WHERE t.sha256=? AND t.project_id<>? ORDER BY p.name').all(t.sha256,projectId).map(r=>String(r.name));
+    return Number(changes)===1?{target:t,created:true,alsoIn}:{target:this.target(projectId,t.id),created:false,alsoIn};
   }
 }
 

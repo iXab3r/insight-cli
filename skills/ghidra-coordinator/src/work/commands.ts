@@ -195,10 +195,11 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
     command('show','One plan in full: target, version label, tags and the stored plan with its inventory sources',async({options:o},c)=>
       (await hubs.read(c,o.project===undefined?undefined:String(o.project))).call('show',{project:identifier(o.plan)}),
       {permission:Permission.ReadOnly,options:[project,hubProject]}),
-    command('set','Rename a plan or add and remove its tags (metadata only: no revision, no effect on planning)',async({options:o},c)=>
+    command('set','Rename a plan, rebind it to a target with the same binary, or add and remove its tags (no revision, no effect on planning)',async({options:o},c)=>
       (await hubs.read(c,o.project===undefined?undefined:String(o.project))).call('set',{project:identifier(o.plan),
-        ...(o.name===undefined?{}:{name:o.name}),...(o.addTags===undefined?{}:{addTags:tagList(o.addTags)}),...(o.removeTags===undefined?{}:{removeTags:tagList(o.removeTags)})}),
+        ...(o.name===undefined?{}:{name:o.name}),...(o.target===undefined?{}:{target:String(o.target)}),...(o.addTags===undefined?{}:{addTags:tagList(o.addTags)}),...(o.removeTags===undefined?{}:{removeTags:tagList(o.removeTags)})}),
       {permission:Permission.Update,options:[project,hubProject,{flags:'--name <name>',description:'New display name'},
+        {flags:'--target <id>',description:'Rebind to this target of the hub project; it must be the same binary (sha256)'},
         {flags:'--add-tags <tags>',description:'Tags to add, comma separated (lower-cased; a-z 0-9 . _ - + :)'},{flags:'--remove-tags <tags>',description:'Tags to remove, comma separated'}]}),
     changing('create','Create a plan over a hub target',[project,{flags:'--target <id>',required:true,description:'Hub target id (hub targets list)'},
       {flags:'--name <name>',required:true,description:'Display name'},{flags:'--tags <tags>',description:'Tags, comma separated'}],

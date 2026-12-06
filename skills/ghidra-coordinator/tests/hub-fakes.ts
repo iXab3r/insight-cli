@@ -29,9 +29,11 @@ export class FakeHub implements HubClient {
   async target(projectId:string,targetId:string){const t=(await this.targets(projectId)).find(x=>x.id===targetId);if(!t)throw Object.assign(new Error('target not found'),{code:'hub.not_found'});return t;}
   async registerTarget(projectId:string,input:{sha256:string;name:string;size?:number}){this.check();
     const blob=this.blobs.get(input.sha256);if(!blob)throw Object.assign(new Error('blob absent'),{code:'hub.invalid'});
-    const list=this.targetsByProject.get(projectId)!;const existing=list.find(t=>t.sha256===input.sha256);if(existing)return {target:existing,created:false};
+    const list=this.targetsByProject.get(projectId)!;
+    const alsoIn=[...this.projectsByName.values()].filter(p=>p.id!==projectId&&this.targetsByProject.get(p.id)?.some(t=>t.sha256===input.sha256)).map(p=>p.name).sort();
+    const existing=list.find(t=>t.sha256===input.sha256);if(existing)return {target:existing,created:false,alsoIn};
     const target:HubTarget={id:'t_'+sha(projectId+':'+input.sha256).slice(0,32),projectId,sha256:input.sha256,name:input.name,size:blob.length,createdAt:now(),createdBy:this.client,versionLabel:null,tags:[]};
-    list.push(target);return {target,created:true};}
+    list.push(target);return {target,created:true,alsoIn};}
   async updateTarget(projectId:string,targetId:string,change:HubTargetChange){
     const t=await this.target(projectId,targetId);
     if('versionLabel' in change)t.versionLabel=change.versionLabel?.trim()||null;

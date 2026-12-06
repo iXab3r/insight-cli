@@ -47,8 +47,9 @@ const operations:Record<string,(c:Call)=>Promise<unknown>>={
   set:async({s,b})=>{
     const name=b.name===undefined||b.name===null?undefined:string(b.name),addTags=tags(b.addTags,'addTags'),removeTags=tags(b.removeTags,'removeTags');
     if(addTags?.some(t=>removeTags?.includes(t)))fail('invalid','A tag cannot be added and removed in one change.');
-    if(name===undefined&&!addTags?.length&&!removeTags?.length)fail('invalid','Supply name, addTags or removeTags.');
-    return s.tx(()=>s.setPlan(identifier(b.project),{...(name===undefined?{}:{name}),...(addTags?{addTags}:{}),...(removeTags?{removeTags}:{})}),true);
+    const target=b.target===undefined||b.target===null?undefined:string(b.target,128);
+    if(name===undefined&&target===undefined&&!addTags?.length&&!removeTags?.length)fail('invalid','Supply name, target, addTags or removeTags.');
+    return s.tx(()=>s.setPlan(identifier(b.project),{...(name===undefined?{}:{name}),...(target===undefined?{}:{target}),...(addTags?{addTags}:{}),...(removeTags?{removeTags}:{})}),true);
   },
   brief:async({s,b})=>s.snapshot(identifier(b.project),integer(b.limit??200,1,1000)),
   functions:async({s,b})=>s.functions(identifier(b.project),b.afterRva===undefined||b.afterRva===null?-1:rva(b.afterRva),integer(b.limit??100,1,1000)),

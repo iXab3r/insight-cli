@@ -203,8 +203,10 @@ function coreCommands(owner:Owner,options:Options):CommandDefinition[] {
       if(Boolean(args.input)===Boolean(o.target))fail('invalid','Supply exactly one input path or --target.');
       const session=text(o.session),loader=loaderInputs(o);
       return core(c).open({...(args.input?{file:resolve(c.cwd,text(args.input,4096))}:{target:id(o.target,'--target')}),session:session==='new'?session:id(session,'--session'),
-        analysis:o.analysis===true,...(mode(o.mode)?{mode:mode(o.mode)!}:{}),timeoutSeconds:ghidraBudget(c.profile.values)/1000,...(loader?{loader}:{})});
+        analysis:o.analysis===true,...(mode(o.mode)?{mode:mode(o.mode)!}:{}),timeoutSeconds:ghidraBudget(c.profile.values)/1000,...(loader?{loader}:{}),
+        ...(typeof o.project==='string'&&o.project?{project:o.project}:{})});
     },{permission:Permission.Update,options:[{flags:'--session <id>',description:'Use new for independent work, or an existing session',required:true},
+      {flags:'--project <name>',description:'Hub project (default: the profile hub project); later commands on this session and target use it'},
       {flags:'--target <id>',description:'Open a registered target instead of supplying a file'},
       {flags:'--mode <mode>',description:'headless (default) or gui'},
       {flags:'--analysis',description:'Run full automatic analysis when this machine imports the target first'},

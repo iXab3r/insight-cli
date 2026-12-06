@@ -89,7 +89,7 @@ export class HttpHubClient implements HubClient {
   targets(projectId:string){return this.json<HubTarget[]>('GET',`/projects/${encodeURIComponent(projectId)}/targets`);}
   target(projectId:string,targetId:string){return this.json<HubTarget>('GET',`/projects/${encodeURIComponent(projectId)}/targets/${encodeURIComponent(targetId)}`);}
   registerTarget(projectId:string,input:{sha256:string;name:string;size?:number}){
-    return this.json<{target:HubTarget;created:boolean}>('POST',`/projects/${encodeURIComponent(projectId)}/targets`,{...input,createdBy:this.client});
+    return this.json<{target:HubTarget;created:boolean;alsoIn?:string[]}>('POST',`/projects/${encodeURIComponent(projectId)}/targets`,{...input,createdBy:this.client});
   }
   updateProject(projectId:string,change:HubProjectChange){return this.json<HubProject>('PATCH',`/projects/${encodeURIComponent(projectId)}`,change);}
   updateTarget(projectId:string,targetId:string,change:HubTargetChange){
