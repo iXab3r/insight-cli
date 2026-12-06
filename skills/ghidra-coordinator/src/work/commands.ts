@@ -13,7 +13,7 @@ import {localPaths} from '../core/layout.js';
 import {connectHub} from '../hub/client.js';
 import type {HubClient} from '../hub/contract.js';
 import {ledgerDigest} from '../hub/ledger-store.js';
-import {type Attachment,type DiscoverScope,type Snapshot,array,discoverLimits,discoverScope,fail,identifier,integer,object,parseLease,rva,sha,string} from './model.js';
+import {type Attachment,type DiscoverScope,type Snapshot,array,discoverLimits,discoverScope,fail,identifier,integer,object,parseLease,passportListFields,passportTextFields,rva,sha,string} from './model.js';
 import {packageVersion} from '../package-version.js';
 import {saveDashboard} from './dashboard.js';
 import {LedgerClient,WorkHubs,hubProjectName} from './client.js';
@@ -101,13 +101,20 @@ async function materialize(ledger:LedgerClient,handoff:any,directory:string) {
     if(task.kind==='review'){
       if(!fn.source)fail('invalid','A review assignment names a function without source.');
       rows.push({id:fn.id,sourceSha256:fn.source.sha256,approved:null,note:label+'/review.md',source,contract});
-    }else rows.push({id:fn.id,source:label+'/'+label+'.cpp',contract:label+'/'+label+'.contract.json',...(source?{previousSource:source,previousContract:contract}:{})});
+    }else{
+      // The passport to fill: every required field, empty, so its shape is known before the first submit.
+      const passportPath=resolve(folder,label+'.contract.json');
+      await writeFile(passportPath,JSON.stringify(Object.fromEntries([...passportTextFields.map(k=>[k,'']),...passportListFields.map(k=>[k,[]])]),null,1)+'\n',{flag:'wx'});
+      files.push(passportPath);
+      rows.push({id:fn.id,source:label+'/'+label+'.cpp',contract:label+'/'+label+'.contract.json',...(source?{previousSource:source,previousContract:contract}:{})});
+    }
   }
   const manifest=resolve(directory,task.kind==='review'?'review-manifest.json':'submission.json');
   await writeFile(manifest,JSON.stringify({functions:rows},null,1)+'\n',{flag:'wx'});
   return {directory,manifest,files:files.length,
     next:task.kind==='review'?'Write each note, set approved true/false, then: work review --lease LEASE --file '+manifest
-      :'Write each .cpp and .contract.json named in the manifest (rework: read <rva>/rework-reason.json and previous-review.md first), '
+      :'Write each .cpp and fill each .contract.json named in the manifest: text fields are one-line strings, list fields are arrays of strings '
+        +'(rework: read <rva>/rework-reason.json and previous-review.md first), '
         +'then: work submit --lease LEASE --file '+manifest};
 }
 

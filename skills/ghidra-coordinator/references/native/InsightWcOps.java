@@ -197,8 +197,9 @@ public final class InsightWcOps {
     }
     /**
      * A server version after the copy's own base that this user checked in from this checkout and local version: an
-     * earlier check-in whose reply was lost after the server committed it. Ghidra updates the local checkout and then the
-     * server's checkout record only after that reply, so the copy still has its old base and its changes. 0 if none.
+     * earlier check-in whose reply was lost after the server committed it. The server advanced this checkout's record when
+     * it created the version; Ghidra updates the local checkout only after the reply, so the copy still has its old base
+     * and its changes. 0 if none.
      */
     static int lostCheckin(DomainFile file,int base,String user,String marker)throws Exception {
         for(var version:file.getVersionHistory())
@@ -334,11 +335,12 @@ public final class InsightWcOps {
      * lost check-in found there answers `reopen` and the caller repeats the check-in with the program closed.
      */
     static Map<String,Object> checkin(Project project,RepositoryAdapter repository,DomainFile file,String path,String comment,boolean inUse)throws Exception {
-        long id=file.getCheckoutStatus().getCheckoutId();int latest=file.getLatestVersion();
+        var server=file.getCheckoutStatus();long id=server.getCheckoutId();int latest=file.getLatestVersion();
         if(!file.modifiedSinceCheckout())return Map.of("state","unchanged","version",latest);
         var local=localItem(project,path);int localBase=local.getCheckoutVersion();
         String marker=checkinMarker(id,local.getCurrentVersion());
-        int lost=localBase<latest?lostCheckin(file,localBase,repository.getUser().getName(),marker):0;
+        // The server advances this checkout's record when it creates the version, before replying.
+        int lost=localBase<server.getCheckoutVersion()?lostCheckin(file,localBase,repository.getUser().getName(),marker):0;
         if(lost>0){
             if(inUse)return Map.of("state","reopen");
             // The server holds this exact content as version `lost`: take a fresh checkout of the latest version instead of publishing it again.

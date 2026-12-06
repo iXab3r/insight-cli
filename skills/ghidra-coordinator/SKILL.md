@@ -3,7 +3,7 @@ name: insight-cli
 description: Choose and prepare reverse-engineering capabilities from the insight-cli toolbox for binary, managed-code and runtime investigations. Use to discover the appropriate tool or its packaged skill before installing native runtimes.
 ---
 
-# insight-cli 0.9.1
+# insight-cli 0.9.2
 
 Discover capabilities with `insight-cli tools list --json` and `insight-cli tools show <tool> --json`;
 each tool names its skill (`insight-cli skill <name>`). Update permission is required for tool preparation,
