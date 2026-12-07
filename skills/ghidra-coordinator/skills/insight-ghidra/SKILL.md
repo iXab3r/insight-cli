@@ -3,7 +3,7 @@ name: insight-ghidra
 description: Inspect or edit native binaries with Ghidra through insight-cli; working copies pooled per machine and shared through the hub with explicit merge/refresh across agents and machines. Choose this for static native behavior and references, not C# recovery from managed IL.
 ---
 
-# Insight Ghidra 0.9.8
+# Insight Ghidra 0.9.9
 
 Ghidra work is shared through a hub (`insight-cli hub --help`). The profile's hub project holds the targets;
 each session and target has its own working copy on this machine.
