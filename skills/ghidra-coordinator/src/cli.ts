@@ -319,7 +319,7 @@ function researchCommands(owner:Owner):CommandDefinition[] {
         if(Boolean(o.clear)===(o.text!==undefined))fail('invalid','Supply exactly one --text or --clear.');
         return research(c).edit(scope(o),address(o.address),`comment.${commentKind(o.kind)}`,o.clear?null:scalarText(o.text));
       },{permission:Permission.Update,options:[...scoped,at,{flags:'--kind <kind>',description:'eol, pre, post, plate or repeatable',required:true},
-        {flags:'--text <text>',description:'Desired text; empty text clears to null'},{flags:'--clear',description:'Clear this comment to null'}]}),
+        {flags:'--text <text>',description:'The whole new comment of this kind (it replaces the old one; to add, start from comments get); empty clears it'},{flags:'--clear',description:'Clear this comment to null'}]}),
     ]),
   ];
 }

@@ -27,6 +27,9 @@ changed.
   - `free`: closed;
   - `expired`: idle for 4 h or since before a reboot; the next open takes it;
   - `aside`: unpublished edits or local files; `keptAsideReason` says which.
+- A crashed agent's session stays `open` and `leased` (worker `stopped`) until it expires after 4 h. To check it:
+  `ghidra open --session S --target T` shows `modified` and how far behind it is; `changes compare` shows its edits.
+  Publish them (`merge`) only if they still add to the latest version, else `changes discard`; then `close`.
 - To return an aside copy: `ghidra open --session S --target T`, then `merge` or `changes discard`, then `close`.
 - `ghidra gc` releases unmodified copies unused for a day; `open` also runs it in the background.
 - Register a build without importing it: `hub targets add <file> [--project] [--version-label] [--tags]`.
@@ -42,6 +45,10 @@ changed.
 - Debugger, GUI, version tracking and archive commands report `not_available` in this build.
 
 Recipes (all take `--session S --target T`):
+- Addresses are hexadecimal everywhere, printed with or without `0x` (`140002444` = `0x140002444`); input takes both.
+- `comments set` replaces the whole comment of that kind: to add a sentence, start from `comments get`.
+- Upstream queries (search, list, graph) may scan the whole program whatever `--limit` says: narrow them by
+  name, address or function when you can.
 - Hub project: the profile's (`profile show`) unless `--project P` is given; `hub targets list --project P`, then
   `ghidra open --project P --target T --session new`; the session remembers it.
 - `open` gives the latest version; `refresh` only to receive what others published while your session is open.

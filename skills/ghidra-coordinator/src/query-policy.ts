@@ -52,8 +52,6 @@ export function qualifyQuery(path:string,value:unknown) {
   if(path==='/suggest_field_names'&&Array.isArray(result.suggestions))result.suggestions=result.suggestions.map(raw=>({
     ...object(raw),confidence:null,confidence_kind:'uncalibrated',
   }));
-  return {...result,...(semantics?{semantics}:{}),...(!nativeQueries.has(path)?{scanPolicy:{
-    execution:'pinned-upstream',pagination:'may-follow-full-scan',workBound:'not-guaranteed',
-    note:'A page/output limit does not bound backend scan cost. Use a narrow function/address/filter; heavy upstream work may continue after transport cancellation.',
-  }}:{})};
+  // The scan-cost caveat of upstream queries is stated once in the skill, not repeated in every result.
+  return {...result,...(semantics?{semantics}:{})};
 }
