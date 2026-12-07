@@ -370,7 +370,7 @@ public final class InsightWcOps {
                 if(q.get("analysis").getAsBoolean()){
                     ghidra.app.script.GhidraScriptUtil.acquireBundleHostReference();int tx=program.startTransaction("Initial analysis");
                     try{AutoAnalysisManager analysis=AutoAnalysisManager.getAnalysisManager(program);analysis.initializeOptions();analysis.reAnalyzeAll(null);
-                        analysis.startAnalysis(MONITOR);}
+                        analysis.startAnalysis(MONITOR);ghidra.program.util.GhidraProgramUtilities.markProgramAnalyzed(program);}
                     finally{program.endTransaction(tx,true);ghidra.app.script.GhidraScriptUtil.releaseBundleHostReference();}
                 }
                 // The project owns its repository connection and ends it on close: it stays open until the move.

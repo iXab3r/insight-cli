@@ -3,15 +3,15 @@ name: insight-ghidra
 description: Inspect or edit native binaries with Ghidra through insight-cli; working copies pooled per machine and shared through the hub with explicit merge/refresh across agents and machines. Choose this for static native behavior and references, not C# recovery from managed IL.
 ---
 
-# Insight Ghidra 0.9.8
+# Insight Ghidra 0.9.9
 
 Ghidra work is shared through a hub (`insight-cli hub --help`). The profile's hub project holds the targets;
 each session and target has its own working copy on this machine.
 
 - `ghidra open FILE --session new` uploads and registers a new file once, or checks out an existing one.
   `hub targets list` and `ghidra open --target ID --session new` continue on another machine.
-- Research commands take `--session` and `--target`. `ghidra merge` publishes the working copy; repeating it
-  is safe (`unchanged`). `ghidra refresh` receives others' versions; conflicts are reported, never guessed.
+- Research commands take `--session` and `--target`. Edits land in your working copy only
+  (`sharedState: unpublished`); `ghidra merge` publishes them to other agents. Repeating `merge` is safe (`unchanged`). `ghidra refresh` receives others' versions; conflicts are reported, never guessed.
 Working copies are pooled on each machine: a new checkout downloads the whole program, a pooled copy only what
 changed.
 - Start every task with `ghidra open --target T --session new` and keep the returned `session`. It takes a free
@@ -22,11 +22,14 @@ changed.
   session and is not handed on.
 - After `close` the session is finished. `coordinator.closed`, or `coordinator.notFound` once another session took
   the copy, means: open a new session; do not retry the old one.
-- `sessions list` shows each copy's lease:
+- `sessions list [--target T]` shows each copy's lease:
   - `leased`: in use;
   - `free`: closed;
   - `expired`: idle for 4 h or since before a reboot; the next open takes it;
   - `aside`: unpublished edits or local files; `keptAsideReason` says which.
+- A crashed agent's session stays `open` and `leased` (worker `stopped`) until it expires after 4 h. To check it:
+  `ghidra open --session S --target T` shows `modified` and how far behind it is; `changes compare` shows its edits.
+  Publish them (`merge`) only if they still add to the latest version, else `changes discard`; then `close`.
 - To return an aside copy: `ghidra open --session S --target T`, then `merge` or `changes discard`, then `close`.
 - `ghidra gc` releases unmodified copies unused for a day; `open` also runs it in the background.
 - Register a build without importing it: `hub targets add <file> [--project] [--version-label] [--tags]`.
@@ -41,5 +44,35 @@ changed.
   `ghidra merge`, then `work submit`, and `ghidra refresh` before the next `work next`.
 - Debugger, GUI, version tracking and archive commands report `not_available` in this build.
 
+Recipes (`ghidra` subcommands: `insight-cli ghidra listing ...`; all take `--session S --target T`):
+- Addresses are hexadecimal everywhere, printed with or without `0x` (`140002444` = `0x140002444`); input takes both.
+- `comments set` replaces the whole comment of that kind: to add a sentence, start from `comments get`.
+- Upstream queries (search, list, graph) may scan the whole program whatever `--limit` says: narrow them by
+  name, address or function when you can.
+- Hub project: the profile's (`profile show`) unless `--project P` is given; `hub targets list --project P`, then
+  `ghidra open --project P --target T --session new`; the session remembers it.
+- `open` gives the latest version; `refresh` only to receive what others published while your session is open.
+- What others did: `functions search --has-custom-name true` lists every non-`FUN_` name (also `entry` and names from
+  imports and analysis); the hub keeps every version. Lists stop at `--limit` (default 100): `total` says how many
+  there are, `--offset` gives the rest.
+- Callers of an API: `xrefs to --import CreateFileA` lists the call sites with their functions
+  (`listing list-program-items --kind imports` lists the imports).
+- `main` of a C program: `functions decompile --address <entry>` (`listing list-program-items --kind exports`),
+  then follow the CRT startup call that passes argc/argv (it may be one function deeper than `entry`).
+- Functions: `functions search --name-pattern` is a case-sensitive substring (`--regex true` for a regex);
+  `--sort-by xref_count` finds the busiest ones. Read one with `functions decompile --address A --brief`; a long
+  function is cut and its `next` is the command for the rest.
+- Text: `strings search --contains` searches defined strings; usage text is often in message resources, so
+  follow the code that prints it instead. Raw bytes: `strings anchors` with a `--scan-from/--scan-through` range.
+- Globals: `listing list-globals` lists named globals only; name a `DAT_` global by address with
+  `symbols rename-symbol --symbol 0xADDR --new-name N`. Parameters and locals: `functions rename-variables`
+  `--function A --variable-renames '{"param_1":"file_name"}'`.
+- Rename a function: `functions rename --address A --name N` (`symbols rename-symbol` on a function creates a label).
+- Unpublished edits: `changes compare` lists them with before/after and the base version. Abandoning a task: `changes discard`, then `close`.
+- Conflict on `merge` (another agent changed the same place first): `changes compare` shows your edits (not
+  theirs), so note them; `changes discard` takes the latest version, `comments get` (or the like) shows what
+  the other agent published; apply your edits again on top of it and `merge`.
+- Comments of many addresses: `comments inspect --addresses A,B,C --only-with-comments true`.
+- `analysis status` says whether auto-analysis ran; without it (the default import) cross references are sparse.
+
 Generated `--help` is the syntax authority: `insight-cli --help`, then `--help` on any group or command.
-Detailed agent documentation is being rewritten (#165); until then rely on generated help and JSON results.

@@ -241,7 +241,9 @@ export class Coordinator {
         const reuse=this.running.has(key),status=reuse?await this.modified(s,await native.status(ref,this.copy(record))):handed??await native.checkout(ref,this.copy(record));
         await this.save(record);
         if(reuse)this.touch(s);else await this.startWorker(record,native,mode);
-        return {session,target:target.id,name:target.name,sha256:target.sha256,project:projectName,uploaded,registered,published,mode,...this.view(status),
+        return {session,target:target.id,name:target.name,sha256:target.sha256,project:projectName,
+          // Only what this open did: a target that already existed reports none of them.
+          ...(uploaded?{uploaded}:{}),...(registered?{registered}:{}),...(published?{published}:{}),mode,...this.view(status),
           // The same binary is registered in other projects too: its analysis there is separate (#191).
           ...(alsoIn.length?{alsoIn,note:'This binary is also registered in '+alsoIn.join(', ')+'; Ghidra analysis is kept per project.'}:{})};
       });
@@ -457,7 +459,8 @@ export class Coordinator {
     return !status.modified&&worker?.changed&&await worker.changed()?{...status,modified:true}:status;
   }
   private conflict(s:Scope,result:{conflicts:number;summary:string},action:string):never {
-    return failure('coordinator.conflict',action+' found '+result.conflicts+' conflict(s): '+result.summary+'. The working copy keeps its changes; resolve them in Ghidra or discard them.',{...s,state:'conflict',conflicts:result.conflicts,summary:result.summary});
+    return failure('coordinator.conflict',action+' found '+result.conflicts+' conflict(s): '+result.summary+'. The working copy keeps its changes. To publish them: see them with ghidra changes compare, take the latest version with ghidra changes discard, '+
+      'apply your edits again on top of it and merge; or leave the session for a person to resolve in Ghidra.',{...s,state:'conflict',conflicts:result.conflicts,summary:result.summary});
   }
 
   /** Publishes the working copy with Ghidra's merge. An unmodified copy returns `unchanged`, so repeating is safe. */

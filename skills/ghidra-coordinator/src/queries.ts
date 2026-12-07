@@ -4,6 +4,7 @@ import {Research,scope,number} from './research.js';
 import {fail} from './model.js';
 import {type Parameter,key,flag,parsed,option,selectedOptions} from './arguments.js';
 import {nativeQueries,qualifyQuery,queryDescription} from './query-policy.js';
+import {described,commandHelp,commandExamples} from './catalog-help.js';
 
 
 interface Query {path:string;command:string;params:Parameter[]}
@@ -12,7 +13,8 @@ function value(result:unknown) {
   if(result===undefined||result===null)fail('partial','Query did not return its result.');
   if(typeof result==='object'&&!Array.isArray(result)) {
     const o=result as Record<string,unknown>;
-    if(o.error||o.success===false||o.status==='error')fail('remote','Query reported a failure.');
+    // GhidraMCP's own words (an unknown kind, a missing function) are what the caller needs to correct the call.
+    if(o.error||o.success===false||o.status==='error'){const why=o.error??o.message;fail('remote','Query reported a failure'+(why===undefined||why===true?'.':': '+(typeof why==='string'?why:JSON.stringify(why))));}
   }
   return result;
 }
@@ -24,7 +26,7 @@ export function queryCommands(research:(context:CommandContext)=>Research):Comma
     const [group,leaf,...rest]=q.command.split(' ');
     if(!group||!leaf||rest.length||q.params.some(p=>['session','target','program'].includes(p.name)))throw Error('Invalid installed query contract.');
     const children=groups.get(group)??[];groups.set(group,children);
-    children.push(command(leaf,queryDescription(q.path,leaf.replaceAll('-',' ')),async({options:o},c)=>{
+    children.push(command(leaf,commandHelp[q.path]??queryDescription(q.path,leaf.replaceAll('-',' ')),async({options:o},c)=>{
       const parameters:Record<string,unknown>={};
       for(const p of q.params){const input=o[key(p.name)];if(input===undefined){if(p.required)fail('invalid',`Missing --${flag(p.name)}.`);continue;}parameters[p.name]=parsed(p,input);}
       if(q.path==='/get_functions')return research(c).inspectFunctions(scope(o),parameters,{limit:number(o.limitChars??16000,Number.MAX_SAFE_INTEGER,1),offset:number(o.offsetChars??0,Number.MAX_SAFE_INTEGER),total:number(o.totalChars??64000,Number.MAX_SAFE_INTEGER,1),...(o.expectView===undefined?{}:{expectView:String(o.expectView)}),...(o.saveOwnerDirectory===undefined?{}:{saveDirectory:String(o.saveOwnerDirectory)}),...(o.resolveAddress===undefined?{}:{resolveAddress:String(o.resolveAddress)}),...(o.maxEntryDistance===undefined?{}:{maxEntryDistance:number(o.maxEntryDistance,2147483647,1)}),...(o.maxUnwindBytes===undefined?{}:{maxUnwindBytes:number(o.maxUnwindBytes,16777216,1)})});
@@ -36,7 +38,7 @@ export function queryCommands(research:(context:CommandContext)=>Research):Comma
         await research(c).scripts(who,String(parameters.filter??''),Number(o.limit),Number(o.offset)):
         await research(c).read(who,q.path,parameters);
       return {...who,value:qualifyQuery(q.path,value(result))};
-    },{permission:Permission.ReadOnly,options:[...selectedOptions,...q.params.map(option),...(q.path==='/get_functions'?[
+    },{permission:Permission.ReadOnly,...(commandExamples[q.path]?{examples:commandExamples[q.path]}:{}),options:[...selectedOptions,...q.params.map(p=>described(q.path,p.name,option(p))),...(q.path==='/get_functions'?[
       {flags:'--resolve-address <mode>',description:'containing-or-preceding or containing-or-pe-runtime; address selectors only'},
       {flags:'--max-entry-distance <bytes>',description:'With containing-or-preceding: how far back the preceding entry may be (default: anywhere in the same initialized executable block)'},
       {flags:'--max-unwind-bytes <bytes>',description:'PE runtime mode: actual header/table bytes read, default 4194304'},

@@ -43,6 +43,7 @@ export function option(p:Parameter):OptionDefinition {
     description:p.name==='max_scan'?'Maximum visited inputs (default: all); independent of result offset':
       p.name==='max_bytes'?'Maximum searched bytes, 1–16777216':
       p.name==='offset'&&p.default!=='-1'?'Skip matching result rows; does not continue an incomplete scan':
+      p.name==='variable_renames'?'JSON object of old to new names, e.g. {"param_1":"file_name","local_10":"count"}':
       p.semantic==='function_ref'?'Function name or explicit address':p.semantic==='address'?'Explicit hexadecimal address':
       `${flag(p.name)} (${p.type}${p.name==='limit'?', 1–1000':p.name==='length'?', 1–65536 bytes':''})`,
     ...(p.required?{required:true}:{}),...(defaultValue===undefined?{}:{defaultValue}),

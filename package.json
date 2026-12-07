@@ -22,7 +22,7 @@
   },
   "license": "MIT",
   "dependencies": {
-    "@eyeauras/cli-factory-ipc": "0.7.2",
-    "@eyeauras/cli-factory": "0.7.2"
+    "@eyeauras/cli-factory-ipc": "0.7.3",
+    "@eyeauras/cli-factory": "0.7.3"
   }
 }

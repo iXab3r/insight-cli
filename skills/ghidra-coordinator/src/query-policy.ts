@@ -37,6 +37,9 @@ export function queryDescription(path:string,fallback:string) {
   if(path==='/validate_function_prototype')return 'Parse a prototype and resolve its convention without persisting changes';
   if(path==='/validate_data_type')return 'Resolve a type and report layout/alignment diagnostics without changing the program';
   if(path==='/get_entry_points')return 'Read external-entry metadata; report name/image-base candidates separately';
+  if(path==='/find_functions')return 'List or filter functions by name, references, thunk/external flags; --sort-by xref_count finds hubs';
+  if(path==='/list_program_items')return 'List imports, exports, segments, namespaces, classes, methods or data items (--kind); an import EXTERNAL address works with xrefs to';
+  if(path==='/get_full_call_graph')return 'Every caller -> callee edge of the program, imports included; grep it for an API name';
   if(path==='/list_globals')return 'Read structured global records with bounded symbol/reference scanning';
   if(path==='/list_strings'||path==='/search_strings')return 'Search defined string data only, with bounded visited-data scan; undefined literals: strings anchors';
   if(path.startsWith('/emulate_'))return 'Bounded isolated x86/x64 emulation with explicit ABI and termination reason';
@@ -49,8 +52,6 @@ export function qualifyQuery(path:string,value:unknown) {
   if(path==='/suggest_field_names'&&Array.isArray(result.suggestions))result.suggestions=result.suggestions.map(raw=>({
     ...object(raw),confidence:null,confidence_kind:'uncalibrated',
   }));
-  return {...result,...(semantics?{semantics}:{}),...(!nativeQueries.has(path)?{scanPolicy:{
-    execution:'pinned-upstream',pagination:'may-follow-full-scan',workBound:'not-guaranteed',
-    note:'A page/output limit does not bound backend scan cost. Use a narrow function/address/filter; heavy upstream work may continue after transport cancellation.',
-  }}:{})};
+  // The scan-cost caveat of upstream queries is stated once in the skill, not repeated in every result.
+  return {...result,...(semantics?{semantics}:{})};
 }

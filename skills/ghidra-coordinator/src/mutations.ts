@@ -4,6 +4,7 @@ import {type Parameter,key,flag,parsed,option,selectedOptions} from './arguments
 import {Research,scope} from './research.js';
 import {fail} from './model.js';
 import {mutationInputs} from './mutation-inputs.js';
+import {described,commandHelp,commandExamples} from './catalog-help.js';
 
 interface Mutation {path:string;command:string;access:'WRITE'|'DESTRUCTIVE';params:Parameter[]}
 const catalog=JSON.parse(readFileSync(new URL('../../references/mutations.json',import.meta.url),'utf8')) as {source:string;tools:Mutation[]};
@@ -13,9 +14,9 @@ export function mutationCommands(research:(context:CommandContext)=>Research):Co
   for(const m of catalog.tools) {
     const [group,leaf,...rest]=m.command.split(' ');if(!group||!leaf||rest.length)throw Error('Invalid installed mutation contract.');
     const parameters=m.params.map(p=>({...p,publicName:p.name==='target'?'symbol':p.name==='no_return'?'non_returning':p.name==='json_body'?'document':p.name}));
-    const options=parameters.map(p=>option({...p,name:p.publicName}));
+    const options=parameters.map(p=>described(m.path,p.name,option({...p,name:p.publicName})));
     const children=groups.get(group)??[];groups.set(group,children);
-    children.push(command(leaf,leaf.replaceAll('-',' '),({options:o},c)=>{
+    children.push(command(leaf,commandHelp[m.path]??leaf.replaceAll('-',' '),({options:o},c)=>{
       const values:Record<string,unknown>={};
       for(const p of parameters){const input=o[key(p.publicName)];if(input===undefined){if(p.required)fail('invalid',`Missing --${flag(p.publicName)}.`);continue;}values[p.name]=parsed(p,input);}
       for(const name of ['decompiler_comments','disassembly_comments'])if(values[name]!==undefined) {
@@ -28,7 +29,7 @@ export function mutationCommands(research:(context:CommandContext)=>Research):Co
       mutationInputs(m.path,values);
       return research(c).mutate(selected,m.path,values);
     },{permission:m.access==='DESTRUCTIVE'||['/recreate_struct','/resize_struct','/clone_data_type','/set_global'].includes(m.path)?'Destructive':Permission.Update,
-      options:[...selectedOptions,...options]}));
+      ...(commandExamples[m.path]?{examples:commandExamples[m.path]}:{}),options:[...selectedOptions,...options]}));
   }
   return [...groups].map(([name,children])=>command(name,`${name} changes`,children));
 }
