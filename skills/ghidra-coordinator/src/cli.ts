@@ -385,11 +385,11 @@ export function createDefinition(options: Options = {}): CliDefinition {
           const sessions=new Map<string,Awaited<ReturnType<Coordinator['contexts']>>>();
           for(const r of await owner.core(c).contexts())sessions.set(r.session,[...sessions.get(r.session)??[],r]);
           return {items:[...sessions].map(([session,contexts])=>({session,targets:contexts.map(r=>r.target),
-            contexts:contexts.map(r=>({target:r.target,state:r.closedAt?'closed':'open',worker:r.worker,lastUse:r.lastUse,...pooled(r)}))}))};
+            contexts:contexts.map(r=>({target:r.target,name:r.name,project:r.project,state:r.closedAt?'closed':'open',worker:r.worker,lastUse:r.lastUse,...pooled(r)}))}))};
         },{permission:Permission.ReadOnly}),
         command('status <session>','List the contexts of one session',async({args},c)=>{
           const session=id(args.session,'session'),contexts=await owner.core(c).contexts(session);
-          return {session,contexts:contexts.map(r=>({target:r.target,name:r.name,sha256:r.sha256,mode:r.mode,state:r.closedAt?'closed':'open',worker:r.worker,lastUse:r.lastUse,...pooled(r)}))};
+          return {session,contexts:contexts.map(r=>({target:r.target,name:r.name,project:r.project,sha256:r.sha256,mode:r.mode,state:r.closedAt?'closed':'open',worker:r.worker,lastUse:r.lastUse,...pooled(r)}))};
         },{permission:Permission.ReadOnly}),
       ]),
       hubCommands(targetCommands(owner)),

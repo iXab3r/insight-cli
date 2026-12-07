@@ -16,6 +16,10 @@ const parameterHelp:Record<string,Record<string,string>>={
   '/list_program_items':{kind:'imports, exports, segments, namespaces, classes, methods, external_locations or data_items'},
   '/get_full_call_graph':{format:'edges (caller -> callee pairs as name@address; imports as DLL::name@EXTERNAL:n)',limit:'Maximum edges (default 1000); a full graph may be larger'},
   '/list_strings':{filter:'Case-sensitive substring of the string value'},
+  '/get_comment':{address:'One address',addresses:'Comma-separated addresses; --address or --addresses is required',
+    only_with_comments:'true: leave out the given addresses that have no comment'},
+  '/list_globals':{name_substring:'Substring of a global name; auto-named DAT_ globals are not listed (rename one by address: symbols rename-symbol --symbol 0xADDR)',
+    min_xrefs:'Only globals with at least this many references (default 1)'},
 };
 const catalog=JSON.parse(readFileSync(new URL('../../references/queries.json',import.meta.url),'utf8')) as {source:string;tools:Query[]};
 function value(result:unknown) {

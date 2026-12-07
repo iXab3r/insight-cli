@@ -42,7 +42,10 @@ changed.
 - Debugger, GUI, version tracking and archive commands report `not_available` in this build.
 
 Recipes (all take `--session S --target T`):
-- Targets of another hub project: `hub targets list --project P`, then `ghidra open --project P --target T --session new`.
+- Hub project: the profile's (`profile show`) unless `--project P` is given; `hub targets list --project P`, then
+  `ghidra open --project P --target T --session new`; the session remembers it.
+- `open` gives the latest version; `refresh` only to receive what others published while your session is open.
+- What others did: `functions search --has-custom-name true` lists renamed functions; the hub keeps every version.
 - Callers of an API: `listing list-program-items --kind imports` gives its `EXTERNAL:n` address;
   `xrefs to --address EXTERNAL:n` lists the call sites with their functions.
 - `main` of a C program: `functions decompile --address <entry>` (`listing list-program-items --kind exports`),
@@ -51,7 +54,10 @@ Recipes (all take `--session S --target T`):
   `--sort-by xref_count` finds the busiest ones. Read one with `functions decompile --address A`.
 - Text: `strings search --contains` searches defined strings; usage text is often in message resources, so
   follow the code that prints it instead. Raw bytes: `strings anchors` with a `--scan-from/--scan-through` range.
+- Globals: `listing list-globals` lists named globals only; name a `DAT_` global by address with
+  `symbols rename-symbol --symbol 0xADDR --new-name N`. Parameters and locals: `functions rename-variables`
+  `--function A --variable-renames '{"param_1":"file_name"}'`.
+- Comments of many addresses: `comments inspect --addresses A,B,C --only-with-comments true`.
 - `analysis status` says whether auto-analysis ran; without it (the default import) cross references are sparse.
 
 Generated `--help` is the syntax authority: `insight-cli --help`, then `--help` on any group or command.
-Detailed agent documentation is being rewritten (#165); until then rely on generated help and JSON results.
