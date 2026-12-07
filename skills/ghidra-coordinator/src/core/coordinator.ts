@@ -459,7 +459,8 @@ export class Coordinator {
     return !status.modified&&worker?.changed&&await worker.changed()?{...status,modified:true}:status;
   }
   private conflict(s:Scope,result:{conflicts:number;summary:string},action:string):never {
-    return failure('coordinator.conflict',action+' found '+result.conflicts+' conflict(s): '+result.summary+'. The working copy keeps its changes; resolve them in Ghidra or discard them.',{...s,state:'conflict',conflicts:result.conflicts,summary:result.summary});
+    return failure('coordinator.conflict',action+' found '+result.conflicts+' conflict(s): '+result.summary+'. The working copy keeps its changes. To publish them: see them with ghidra changes compare, take the latest version with ghidra changes discard, '+
+      'apply your edits again on top of it and merge; or leave the session for a person to resolve in Ghidra.',{...s,state:'conflict',conflicts:result.conflicts,summary:result.summary});
   }
 
   /** Publishes the working copy with Ghidra's merge. An unmodified copy returns `unchanged`, so repeating is safe. */

@@ -57,6 +57,11 @@ Recipes (all take `--session S --target T`):
 - Globals: `listing list-globals` lists named globals only; name a `DAT_` global by address with
   `symbols rename-symbol --symbol 0xADDR --new-name N`. Parameters and locals: `functions rename-variables`
   `--function A --variable-renames '{"param_1":"file_name"}'`.
+- Rename a function: `functions rename --address A --name N` (`symbols rename-symbol` on a function creates a label).
+- Unpublished edits: `changes compare` lists them. Abandoning a task: `changes discard`, then `close`.
+- Conflict on `merge` (another agent changed the same place first): `changes compare` to see your edits,
+  `changes discard` to take the latest version, apply your edits again on top of it, `merge`. Read what the
+  other agent published before overwriting it.
 - Comments of many addresses: `comments inspect --addresses A,B,C --only-with-comments true`.
 - `analysis status` says whether auto-analysis ran; without it (the default import) cross references are sparse.
 

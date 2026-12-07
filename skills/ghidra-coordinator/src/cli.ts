@@ -239,7 +239,7 @@ function coreCommands(owner:Owner,options:Options):CommandDefinition[] {
     },
       {permission:Permission.Update,options:[...scoped,{flags:'--comment <text>',description:'Check-in comment'},{flags:'--close',description:'Close after publishing; the copy stays for the next --session new'}]}),
     command('refresh','Merge newer published versions into the working copy',({options:o},c)=>core(c).refresh(scope(o)),{permission:Permission.Update,options:scoped}),
-    command('changes','Local changes of a working copy',[
+    command('changes','Unpublished changes of a working copy: compare shows them, discard drops them',[
       command('discard','Drop local changes and check out the latest version again',({options:o},c)=>core(c).discard(scope(o)),{permission:'Destructive',options:scoped}),
     ]),
     command('close','Stop the context worker; the copy stays for the next --session new. --release ends the checkout and deletes the copy',({options:o},c)=>core(c).close(scope(o),{release:Boolean(o.release),force:Boolean(o.force)}),
