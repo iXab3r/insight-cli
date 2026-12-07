@@ -314,8 +314,11 @@ function researchCommands(owner:Owner):CommandDefinition[] {
         if(!o.brief)return result;
         // Only what an agent reads: the name, the signature and the code; nextOffset when the code continues.
         return result.then(r=>{const v=object((r as {value?:unknown}).value),text=v.text===undefined?{}:object(v.text);
-          return {...who,name:v.name,address:v.address,signature:v.signature,code:v.decompiled_code,...(text.truncated?{nextOffset:text.nextOffset,
-            next:`ghidra functions decompile --session ${o.session} --target ${o.target} --address ${o.address} --brief --offset-chars ${text.nextOffset}`}:{})};});
+          // `truncated` also stays set when Ghidra cut the text itself; past its end there is nothing more to read.
+          const more=Number(text.nextOffset)<Number(text.totalCharacters);
+          return {...who,name:v.name,address:v.address,signature:v.signature,code:v.decompiled_code,...(more?{nextOffset:text.nextOffset,
+            next:`insight-cli ghidra functions decompile --session ${o.session} --target ${o.target} --address ${o.address} --brief --offset-chars ${text.nextOffset}${limit===16000?'':` --limit-chars ${limit}`}`}:{}),
+            ...(text.sourceTruncated?{decompilerTruncated:true}:{})};});
       },{permission:Permission.ReadOnly,options:[...scoped,at,{flags:'--brief',description:'Only the name, signature and code (next: the command for the rest when the code is cut)'},{flags:'--limit-chars <count>',description:'Unicode characters to return; text.nextOffset continues',defaultValue:16000},{flags:'--offset-chars <count>',description:'Skip Unicode characters in the returned native text',defaultValue:0}],
         examples:['ghidra functions decompile --session S --target T --address 0x140002444 --brief']}),
       command('rename','Rename a function in the working copy',({options:o},c)=>{

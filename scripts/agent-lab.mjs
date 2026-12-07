@@ -23,7 +23,7 @@ if(action==='setup'){
   if(!existsSync(bin)){console.error(`No built package at ${bin}: run dotnet run --project build.csproj -- --target=Compile.`);process.exit(1);}
   for(const d of [join(dir,'bin'),...Object.values(env)])mkdirSync(d,{recursive:true});
   writeFileSync(wrapper,windows?
-    `@echo off\r\n${Object.entries(env).map(([k,v])=>`set "${k}=${v}"`).join('\r\n')}\r\nnode "${bin}" %*\r\n`:
+    `@echo off\r\nsetlocal\r\n${Object.entries(env).map(([k,v])=>`set "${k}=${v}"`).join('\r\n')}\r\nnode "${bin}" %*\r\n`:
     `#!/bin/sh\n${Object.entries(env).map(([k,v])=>`${k}='${v}'`).join(' ')} exec node '${bin}' "$@"\n`);
   if(!windows)chmodSync(wrapper,0o755);
   const project=o.project??'agent-lab';
