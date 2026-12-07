@@ -34,7 +34,10 @@ export function anchorRequest(o:Record<string,unknown>,who:Scope):AnchorRequest{
   let c:Record<string,unknown>;try{c=object(JSON.parse(Buffer.from(String(o.cursor).slice(4),'base64url').toString('utf8')));}catch{fail('invalid','Malformed string-anchor cursor.');}
   return {query:c.query as Query,from:c.next as Frontier,expectedView:String(c.view),budgets:budgets(o,object(c.budgets) as unknown as Budgets)};
  }
- if(typeof o.text!=='string'||typeof o.encodings!=='string'||typeof o.scanFrom!=='string'||typeof o.scanThrough!=='string')fail('invalid','Supply --text, --encodings, --scan-from and --scan-through, or --cursor.');
+ if(typeof o.text!=='string'||typeof o.encodings!=='string'||typeof o.scanFrom!=='string'||typeof o.scanThrough!=='string'){
+  const missing=[['--text',o.text],['--encodings',o.encodings],['--scan-from',o.scanFrom],['--scan-through',o.scanThrough]].filter(([,v])=>typeof v!=='string').map(([f])=>f);
+  fail('invalid',`Missing ${missing.join(', ')}: a search needs --text, --encodings and the address range --scan-from/--scan-through (memory list shows the blocks), or --cursor.`);
+ }
  const q=query({text:o.text,encodings:o.encodings.trim()==='both'?['ascii','utf16le']:o.encodings.split(',').map(x=>x.trim()),start:o.scanFrom,end:o.scanThrough,cap:o.maxStringBytes??1024});
  return {query:q,from:{address:q.start,encoding:q.encodings[0]!},budgets:budgets(o)};
 }

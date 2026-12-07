@@ -254,9 +254,9 @@ function researchCommands(owner:Owner):CommandDefinition[] {
   return [
     command('strings','Read defined strings',[
       command('search','Find literal text in defined string data; undefined literals: analysis search-byte-patterns',({options:o},c)=>{
-        const needle=o.contains??o.query;if(needle===undefined)fail('invalid','Pass the text to find with --contains <text>.');
+        const needle=o.contains??o.query??o.text;if(needle===undefined)fail('invalid','Pass the text to find with --contains <text>.');
         return research(c).strings(scope(o),text(needle,4096),number(o.limit,100,1),number(o.offset,2147483647));
-      },{permission:Permission.ReadOnly,options:[...scoped,{flags:'--contains <text>',description:'Literal case-insensitive substring'},{flags:'--query <text>',description:'Same as --contains'},...paged]}),
+      },{permission:Permission.ReadOnly,options:[...scoped,{flags:'--contains <text>',description:'Literal case-insensitive substring'},{flags:'--query <text>',description:'Same as --contains'},{flags:'--text <text>',description:'Same as --contains'},...paged]}),
     ]),
     command('xrefs','Follow cross references',[
       command('to','Find incoming references and their functions',({options:o},c)=>research(c).xrefs(scope(o),address(o.address),number(o.limit,100,1),number(o.offset,2147483647)),

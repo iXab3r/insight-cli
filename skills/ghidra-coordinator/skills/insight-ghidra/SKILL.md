@@ -41,5 +41,17 @@ changed.
   `ghidra merge`, then `work submit`, and `ghidra refresh` before the next `work next`.
 - Debugger, GUI, version tracking and archive commands report `not_available` in this build.
 
+Recipes (all take `--session S --target T`):
+- Targets of another hub project: `hub targets list --project P`, then `ghidra open --project P --target T --session new`.
+- Callers of an API: `listing list-program-items --kind imports` gives its `EXTERNAL:n` address;
+  `xrefs to --address EXTERNAL:n` lists the call sites with their functions.
+- `main` of a C program: `functions decompile --address <entry>` (`listing list-program-items --kind exports`),
+  then follow the CRT startup call that passes argc/argv.
+- Functions: `functions search --name-pattern` is a case-sensitive substring (`--regex true` for a regex);
+  `--sort-by xref_count` finds the busiest ones. Read one with `functions decompile --address A`.
+- Text: `strings search --contains` searches defined strings; usage text is often in message resources, so
+  follow the code that prints it instead. Raw bytes: `strings anchors` with a `--scan-from/--scan-through` range.
+- `analysis status` says whether auto-analysis ran; without it (the default import) cross references are sparse.
+
 Generated `--help` is the syntax authority: `insight-cli --help`, then `--help` on any group or command.
 Detailed agent documentation is being rewritten (#165); until then rely on generated help and JSON results.

@@ -7,12 +7,23 @@ import {nativeQueries,qualifyQuery,queryDescription} from './query-policy.js';
 
 
 interface Query {path:string;command:string;params:Parameter[]}
+/** What GhidraMCP does with a parameter, where its name alone does not say (agents guessed wrong values). */
+const parameterHelp:Record<string,Record<string,string>>={
+  '/find_functions':{name_pattern:'Case-sensitive substring of the function name (FUN_1400 matches default names); --regex true for a regular expression',
+    regex:'true: --name-pattern is a regular expression',sort_by:'address, name or xref_count',min_xrefs:'Only functions with at least this many references',
+    max_xrefs:'Only functions with at most this many references',has_custom_name:'true: only renamed functions; false: only default FUN_ names',
+    is_thunk:'true: only thunks; false: no thunks',is_external:'true: only external (imported) functions',calling_convention:'Only this calling convention',tag:'Only functions with this tag'},
+  '/list_program_items':{kind:'imports, exports, segments, namespaces, classes, methods, external_locations or data_items'},
+  '/get_full_call_graph':{format:'edges (caller -> callee pairs as name@address; imports as DLL::name@EXTERNAL:n)',limit:'Maximum edges (default 1000); a full graph may be larger'},
+  '/list_strings':{filter:'Case-sensitive substring of the string value'},
+};
 const catalog=JSON.parse(readFileSync(new URL('../../references/queries.json',import.meta.url),'utf8')) as {source:string;tools:Query[]};
 function value(result:unknown) {
   if(result===undefined||result===null)fail('partial','Query did not return its result.');
   if(typeof result==='object'&&!Array.isArray(result)) {
     const o=result as Record<string,unknown>;
-    if(o.error||o.success===false||o.status==='error')fail('remote','Query reported a failure.');
+    // GhidraMCP's own words (an unknown kind, a missing function) are what the caller needs to correct the call.
+    if(o.error||o.success===false||o.status==='error'){const why=o.error??o.message;fail('remote','Query reported a failure'+(why===undefined||why===true?'.':': '+(typeof why==='string'?why:JSON.stringify(why))));}
   }
   return result;
 }
@@ -36,7 +47,7 @@ export function queryCommands(research:(context:CommandContext)=>Research):Comma
         await research(c).scripts(who,String(parameters.filter??''),Number(o.limit),Number(o.offset)):
         await research(c).read(who,q.path,parameters);
       return {...who,value:qualifyQuery(q.path,value(result))};
-    },{permission:Permission.ReadOnly,options:[...selectedOptions,...q.params.map(option),...(q.path==='/get_functions'?[
+    },{permission:Permission.ReadOnly,options:[...selectedOptions,...q.params.map(p=>{const o=option(p),help=parameterHelp[q.path]?.[p.name];return help?{...o,description:help}:o;}),...(q.path==='/get_functions'?[
       {flags:'--resolve-address <mode>',description:'containing-or-preceding or containing-or-pe-runtime; address selectors only'},
       {flags:'--max-entry-distance <bytes>',description:'With containing-or-preceding: how far back the preceding entry may be (default: anywhere in the same initialized executable block)'},
       {flags:'--max-unwind-bytes <bytes>',description:'PE runtime mode: actual header/table bytes read, default 4194304'},
