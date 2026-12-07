@@ -44,7 +44,7 @@ export class Debugger {
     });
   }
   private trace(s:Scope,worker:NativeWorker,p:Record<string,unknown>){
-    return helperScript(worker,'InsightTraceState',Buffer.from(JSON.stringify({...p,owned_root:this.core.copyRoot(s)})).toString('base64'))
+    return this.core.copyRoot(s).then(root=>helperScript(worker,'InsightTraceState',Buffer.from(JSON.stringify({...p,owned_root:root})).toString('base64')))
       .then(result=>markedLine(result,'INSIGHT_TRACE_STATE '));
   }
   private async bridge(s:Scope,worker:NativeWorker,operation:string,p:Record<string,unknown>={}):Promise<unknown>{
@@ -62,14 +62,14 @@ export class Debugger {
    * debugger stopped), so no live process runs from them; a file still in use is left for the next call.
    */
   private async clearRuns(s:Scope){
-    const runs=join(this.core.copyRoot(s),'debugger-run');
+    const runs=join(await this.core.copyRoot(s),'debugger-run');
     for(const name of (await readdir(runs).catch(()=>[] as string[])).filter(n=>/^r_[a-f0-9]{12}$/.test(n)))
       await rm(join(runs,name),{recursive:true,force:true}).catch(()=>{});
   }
   /** Copies the target's original binary (hub blob cache, hash verified) into the working copy for one launch; earlier launches' copies are removed. */
   private async stage(s:Scope){
     await this.clearRuns(s);
-    const source=await this.core.targetFile(s.target,await this.core.contextProject(s)),root=join(this.core.copyRoot(s),'debugger-run','r_'+randomBytes(6).toString('hex'));
+    const source=await this.core.targetFile(s.target,await this.core.contextProject(s)),root=join(await this.core.copyRoot(s),'debugger-run','r_'+randomBytes(6).toString('hex'));
     await mkdir(root,{recursive:true});const executable=join(root,process.platform==='win32'?'image.exe':'image');
     await copyFile(source,executable);return {root,executable};
   }

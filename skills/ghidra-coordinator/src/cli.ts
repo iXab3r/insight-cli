@@ -41,7 +41,7 @@ import {codeReferenceCommands} from './code-references.js';
 import {stringAnchorCommands} from './string-anchors.js';
 import {contextDiagnosticCommands} from './context-diagnostics.js';
 import {ActivityAudit} from './audit-commands.js';
-import {Coordinator,type ToolMode} from './core/coordinator.js';
+import {Coordinator,pooled,type ToolMode} from './core/coordinator.js';
 import {connectHub,hubCommands} from './hub/index.js';
 import {createNativeGhidra} from './native/index.js';
 import type {HubClient} from './hub/contract.js';
@@ -366,12 +366,15 @@ export function createDefinition(options: Options = {}): CliDefinition {
       ]),
       command('sessions','Ghidra sessions on this machine',[
         command('list','List sessions and their contexts',async(_input,c)=>{
-          const sessions=new Map<string,string[]>();for(const r of await owner.core(c).contexts())sessions.set(r.session,[...sessions.get(r.session)??[],r.target]);
-          return {items:[...sessions].map(([session,targets])=>({session,targets}))};
+          // Each context's state and, for a pooled copy, its lease (#201): who works where, and what the next open can take.
+          const sessions=new Map<string,Awaited<ReturnType<Coordinator['contexts']>>>();
+          for(const r of await owner.core(c).contexts())sessions.set(r.session,[...sessions.get(r.session)??[],r]);
+          return {items:[...sessions].map(([session,contexts])=>({session,targets:contexts.map(r=>r.target),
+            contexts:contexts.map(r=>({target:r.target,state:r.closedAt?'closed':'open',worker:r.worker,lastUse:r.lastUse,...pooled(r)}))}))};
         },{permission:Permission.ReadOnly}),
         command('status <session>','List the contexts of one session',async({args},c)=>{
           const session=id(args.session,'session'),contexts=await owner.core(c).contexts(session);
-          return {session,contexts:contexts.map(r=>({target:r.target,name:r.name,sha256:r.sha256,mode:r.mode,state:r.closedAt?'closed':'open',worker:r.worker}))};
+          return {session,contexts:contexts.map(r=>({target:r.target,name:r.name,sha256:r.sha256,mode:r.mode,state:r.closedAt?'closed':'open',worker:r.worker,lastUse:r.lastUse,...pooled(r)}))};
         },{permission:Permission.ReadOnly}),
       ]),
       hubCommands(targetCommands(owner)),

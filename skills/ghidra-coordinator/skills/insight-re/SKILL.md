@@ -32,13 +32,15 @@ with these points gave about twice the confirmed fields:
    the untried leads.
 5. Keep the evidence standard: one readable piece of evidence on the item's own path; a different worker reviews.
 6. Ask for a per-item attempt log (leads tried, dead end) so stalls are visible.
-For many agents: plan tasks centrally and give each agent its task ids to `work claim`; one Ghidra session per
-agent for the whole run, closed with `ghidra close --release` at the end.
+For many agents: plan tasks centrally and give each agent its task ids to `work claim`. Each agent opens with
+`ghidra open --target T --session new`, publishes with `ghidra merge` and ends with `ghidra close` (not `--release`):
+the next `--session new` on this machine takes that closed copy and updates it to the latest version instead of
+downloading the whole program. A copy with unpublished changes is not handed on; it stays with its session.
 
 **Publication budget.** Every `ghidra merge` of a copy that is behind the latest version holds the program's
 check-in lock while Ghidra merges whole versions: about 40 s for a 200 MB program, one publication at a time.
-Every new session downloads and writes the whole program. So for one program:
-- keep each agent in its own session for the whole run;
+A new session without a free copy to take downloads and writes the whole program. So for one program:
+- close sessions when done, without `--release`, so their copies are reused;
 - merge once per several items, not per item; plan at most ~60 publications per hour across all agents;
 - use about 5–8 parallel authors;
 - keep free disk space for sessions × program size and the check-ins.

@@ -95,6 +95,12 @@ export interface NativeGhidra {
     Promise<{state:'published'|'unchanged';version:number}|NativeConflict>;
   /** Merges newer server versions into the working copy (Ghidra Update). Caller stops the worker first, or uses NativeWorker.update. */
   update(repository:RepositoryRef,copy:WorkingCopy):Promise<{state:'updated'|'current';version:number}|NativeConflict>;
+  /**
+   * Takes over a pooled copy for another session (#201): refuses, with `native.modified`, a copy with unpublished changes,
+   * recovery data or files only it holds, and otherwise updates it to the latest version (Ghidra Update of a clean
+   * checkout: only the buffers changed since its version). Its worker is stopped. Optional for fakes without a pool.
+   */
+  adopt?(repository:RepositoryRef,copy:WorkingCopy):Promise<CheckoutStatus>;
   /** Drops local changes: undo checkout and check out the latest version again. Caller stops the worker first. */
   discard(repository:RepositoryRef,copy:WorkingCopy):Promise<CheckoutStatus>;
   /**

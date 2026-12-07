@@ -66,7 +66,7 @@ export class FakeNative implements NativeGhidra {
     return c?{checkedOut:true,version:c.base,latestVersion:item.versions.length,modified:c.modified,checkoutId:'1'}:{checkedOut:false,version:0,latestVersion:item.versions.length,modified:false,checkoutId:null};}
   /** Like the real layer: a running worker holds the copy's project lock. */
   async checkout(r:RepositoryRef,copy:WorkingCopy){this.idle(copy);const item=this.item(r,copy);
-    if(!this.copies.has(copy.root)){await mkdir(copy.root,{recursive:true});this.copies.set(copy.root,{base:item.versions.length,fields:{...item.versions.at(-1)!},modified:false});}
+    if(!this.copies.has(copy.root)){this.checkouts++;await mkdir(copy.root,{recursive:true});this.copies.set(copy.root,{base:item.versions.length,fields:{...item.versions.at(-1)!},modified:false});}
     return this.view(r,copy);}
   async status(r:RepositoryRef,copy:WorkingCopy){return this.view(r,copy);}
   /** Workers publish and update on their open program (like the real worker); `workerReopen` makes them decline. */
@@ -96,6 +96,12 @@ export class FakeNative implements NativeGhidra {
     const base=item.versions[c.base-1]!,latest=item.versions.at(-1)!,fields={...latest};let conflicts=0;
     for(const [k,v] of Object.entries(c.fields)){if(v===base[k])continue;if(latest[k]!==base[k]&&latest[k]!==v)conflicts++;else fields[k]=v;}
     return conflicts?{state:'conflict',conflicts,summary:conflicts+' conflicting field(s)'}:{fields};}
+  /** Checkouts made (a pooled copy handed to another session makes none). */
+  checkouts=0;
+  async adopt(r:RepositoryRef,copy:WorkingCopy){this.idle(copy);const c=this.copies.get(copy.root);
+    if(!c)throw Object.assign(new Error('The working copy has no checkout yet'),{code:'native.not_found'});
+    if(c.modified)throw Object.assign(new Error('The working copy has unpublished changes'),{code:'native.modified'});
+    this.pull(r,copy);return this.view(r,copy);}
   async discard(r:RepositoryRef,copy:WorkingCopy){this.idle(copy);this.copies.delete(copy.root);return this.checkout(r,copy);}
   async release(_r:RepositoryRef,copy:WorkingCopy,force:boolean,preview=false){this.idle(copy);const c=this.copies.get(copy.root);
     if(c?.modified&&!force)throw Object.assign(new Error('working copy has unpublished changes'),{code:'native.modified'});

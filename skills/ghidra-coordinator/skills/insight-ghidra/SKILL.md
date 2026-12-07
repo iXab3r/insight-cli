@@ -8,7 +8,9 @@ description: Inspect or edit native binaries with Ghidra through insight-cli; on
 Ghidra work is shared through a hub (`insight-cli hub --help`). The profile's hub project holds the targets;
 each session and target has its own working copy on this machine.
 
-- `ghidra open FILE --session new` uploads and registers a new file once, or checks out an existing one.
+- `ghidra open FILE --session new` uploads and registers a new file once, or checks out an existing one. A new
+  session takes a closed, clean copy of the program on this machine when there is one (updated to the latest
+  version), so end with `ghidra close`; `sessions list` shows each copy's lease (leased, free, expired, aside).
   `hub targets list` and `ghidra open --target ID --session new` continue on another machine.
 - Research commands take `--session` and `--target`. `ghidra merge` publishes the working copy; repeating it
   is safe (`unchanged`). `ghidra refresh` receives others' versions; conflicts are reported, never guessed.

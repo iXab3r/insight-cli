@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {CliError} from '@eyeauras/cli-factory';
 import {createCliFixture} from '@eyeauras/cli-factory/testing';
-import {BLOB_CACHE_GRACE_MS,CONTEXT_IDLE_MS,Coordinator,type Scope} from '../src/core/coordinator.js';
+import {BLOB_CACHE_GRACE_MS,CONTEXT_IDLE_MS,LEASE_IDLE_MS,Coordinator,type Scope} from '../src/core/coordinator.js';
 import {createInsightCli} from '../src/cli.js';
 import {localPaths} from '../src/core/layout.js';
 import {FakeHub,FakeNative,fakeFile} from './hub-fakes.js';
@@ -20,8 +20,8 @@ async function world(t:{after:(action:()=>Promise<void>)=>void}) {
   native.importPublish=async(...a)=>{const result=await imp(...a);if(result.state==='published')calls.importPublish++;return result;};
   t.after(async()=>{for(const m of machines)await m.dispose();await rm(root,{recursive:true,force:true});});
   // Background gc after open is off unless a test turns it on.
-  const machine=(name:string,gcIntervalMinutes=0)=>{const m=new Coordinator({hub:async()=>hub,native:async()=>({native,runtimeFingerprint:'fp-1'}),
-    analysis:join(root,name,'analysis'),cacheBase:join(root,name,'roaming'),project:'demo',gcIntervalMinutes});machines.push(m);return m;};
+  const machine=(name:string,gcIntervalMinutes=0,bootedAt?:()=>number)=>{const m=new Coordinator({hub:async()=>hub,native:async()=>({native,runtimeFingerprint:'fp-1'}),
+    analysis:join(root,name,'analysis'),cacheBase:join(root,name,'roaming'),project:'demo',gcIntervalMinutes,...(bootedAt?{bootedAt}:{})});machines.push(m);return m;};
   const file=await fakeFile(join(root,'inputs'),'client.exe','synthetic executable');
   return {root,hub,native,calls,machine,file};
 }
@@ -130,10 +130,11 @@ test('a running worker merges and refreshes on its open program and keeps servin
   w.native.workerReopen=true;await b.discard(sb);await set(b,sb,'name@403000','z');
   assert.deepEqual(await b.merge(sb),{...sb,state:'published',version:4});
   assert.equal(w.native.workers.size,1);
-  // Merging with --close never goes through the worker: the copy is released.
+  // Merging with --close publishes through the worker, then closes: the copy keeps its checkout for the pool (#201).
   w.native.workerCalls.length=0;w.native.workerReopen=false;await set(a,sa,'name@404000','w');
-  assert.deepEqual(await a.merge(sa,{close:true}),{...sa,state:'published',version:5,closed:true,released:true});
-  assert.deepEqual(w.native.workerCalls,[]);
+  assert.deepEqual(await a.merge(sa,{close:true}),{...sa,state:'published',version:5,closed:true,released:false});
+  assert.deepEqual(w.native.workerCalls,['checkin']);
+  assert.equal((await a.contexts()).find(r=>r.session===sa.session)?.lease,'free');
 });
 
 test('a conflicting merge is refused and keeps the local change; discard drops it',async t=>{
@@ -164,15 +165,17 @@ test('a worker that cannot save is kept: close and release fail with the reason 
   assert.equal((await a.discard(s)).state,'discarded');assert.equal(w.native.workers.size,0);
 });
 
-test('close keeps the copy, release refuses unpublished work unless forced, and gc collects closed copies and unused binaries',async t=>{
+test('close keeps the copy, release refuses unpublished work unless forced, and gc collects closed copies after a day and unused binaries',async t=>{
   const w=await world(t),a=w.machine('a'),b=w.machine('b');
   const opened=await a.open({file:w.file.path,session:'new'}),sa={session:opened.session,target:opened.target};
-  const copy=localPaths(join(w.root,'a','analysis'),join(w.root,'a','roaming')).context(sa.session,sa.target);
+  const copy=await a.copyRoot(sa),age=async(m:string,s:Scope)=>{const old=new Date(Date.now()-CONTEXT_IDLE_MS-60_000);await utimes(join(w.root,m,'analysis','contexts',s.session,s.target+'.json'),old,old);};
   await set(a,sa,'x','1');
   assert.deepEqual(await a.close(sa),{...sa,state:'closed',released:false});
   assert.equal(w.native.workers.size,0);(await stat(copy)).isDirectory();
   await assert.rejects(a.request(sa,'GET','/get',{field:'x'}),code('coordinator.closed'));
   await assert.rejects(a.close(sa,{release:true}),code('coordinator.modified'));
+  // A closed copy is a pooled one: gc leaves it for a day, and then keeps it while it holds unpublished work (#201).
+  assert.deepEqual((await a.gc()).retained,[]);await age('a',sa);
   assert.deepEqual((await a.gc()).retained,[{...sa,reason:'modified'}]);
   assert.deepEqual(await a.close(sa,{release:true,force:true}),{...sa,state:'closed',released:true,discardedChanges:true});
   await assert.rejects(stat(copy));assert.deepEqual(await a.contexts(),[]);
@@ -183,15 +186,16 @@ test('close keeps the copy, release refuses unpublished work unless forced, and 
   const download=cached+'.download-1234';await (await import('node:fs/promises')).writeFile(download,'partial');
   assert.deepEqual((await b.gc({dryRun:true})).removedBlobs,[],'a recently used binary may serve another profile');
   const old=new Date(Date.now()-BLOB_CACHE_GRACE_MS-60_000);await utimes(cached,old,old);
+  assert.deepEqual((await b.gc({dryRun:true})).released,[],'a closed copy stays in the pool for a day');await age('b',sb);
   const preview=await b.gc({dryRun:true});assert.deepEqual([preview.state,preview.released,preview.removedBlobs],['preview',[sb],[w.file.sha256]]);
   assert.equal((await b.contexts()).length,1);
   const collected=await b.gc();assert.deepEqual([collected.released,collected.removedBlobs],[[sb],[w.file.sha256]]);
   assert.deepEqual(await b.contexts(),[]);
   const cache=join(w.root,'b','roaming','.cache','blobs',w.file.sha256.slice(0,2));assert.deepEqual(await readdir(cache),[w.file.sha256+'.download-1234'],'temporaries are skipped');
-  // Merge --close publishes and releases in one step.
+  // Merge --close publishes and closes; the copy stays for the next open (#201).
   const third=await b.open({target:opened.target,session:'new'}),sc={session:third.session,target:third.target};
-  await set(b,sc,'y','2');assert.deepEqual(await b.merge(sc,{close:true}),{...sc,state:'published',version:2,closed:true,released:true});
-  assert.deepEqual(await b.contexts(),[]);
+  await set(b,sc,'y','2');assert.deepEqual(await b.merge(sc,{close:true}),{...sc,state:'published',version:2,closed:true,released:false});
+  assert.deepEqual((await b.contexts()).map(r=>[r.session,r.lease]),[[sc.session,'free']]);
 });
 
 test('gc releases unmodified copies of open contexts idle for a day; open runs it in the background (#177)',async t=>{
@@ -200,7 +204,7 @@ test('gc releases unmodified copies of open contexts idle for a day; open runs i
   const first=await a.open({file:w.file.path,session:'new'}),idle=scope(first);
   const edited=scope(await a.open({target:first.target,session:'new'}));await set(a,edited,'x','unpublished');
   // A copy the native layer cannot release (e.g. bound to another project) is reported; the others are still collected.
-  const stuck=scope(await a.open({target:first.target,session:'new'})),stuckRoot=paths.context(stuck.session,stuck.target),release=w.native.release.bind(w.native);
+  const stuck=scope(await a.open({target:first.target,session:'new'})),stuckRoot=await a.copyRoot(stuck),release=w.native.release.bind(w.native);
   w.native.release=async(r,copy,force)=>{if(copy.root===stuckRoot)throw Object.assign(new Error('bound elsewhere'),{code:'native.invalid'});return release(r,copy,force);};
   const recent=scope(await a.open({target:first.target,session:'new'}));
   const age=async(s:Scope)=>{const old=new Date(Date.now()-CONTEXT_IDLE_MS-60_000);await utimes(join(paths.contexts,s.session,s.target+'.json'),old,old);};
@@ -218,11 +222,12 @@ test('gc releases unmodified copies of open contexts idle for a day; open runs i
   assert.deepEqual(await sessions(a),[edited.session,stuck.session,recent.session].sort());
   // The next owner's first open collects in the background; open does not wait for it.
   await age(recent);const b=w.machine('a',60);
-  const fresh=scope(await b.open({target:first.target,session:'new'}));await b.dispose();
+  // Explicit sessions: a new one would take an expired pooled copy (#201), which is not what this test is about.
+  const fresh=scope(await b.open({target:first.target,session:'s_fresh'}));await b.dispose();
   assert.deepEqual(await sessions(b),[edited.session,stuck.session,fresh.session].sort());
   // The interval holds across owners: another owner's open within the hour does not collect.
   await age(fresh);const c=w.machine('a',60);
-  const last=scope(await c.open({target:first.target,session:'new'}));await c.dispose();
+  const last=scope(await c.open({target:first.target,session:'s_last'}));await c.dispose();
   assert.deepEqual(await sessions(c),[edited.session,stuck.session,fresh.session,last.session].sort());
 });
 
@@ -306,8 +311,8 @@ test('CLI wires open, targets, status, research routing and merge to the core',a
   assert.deepEqual(listed.value,{path:'/list_program_items',parameters:{kind:'segments',limit:5,offset:0}});
   assert.equal((await f.json(app,['ghidra','status',...selected]) as {version:number}).version,1);
   assert.equal((await f.json(app,['ghidra','merge',...selected]) as {state:string}).state,'unchanged');
-  const sessions=await f.json(app,['sessions','list']) as {items:{session:string;targets:string[]}[]};
-  assert.deepEqual(sessions.items,[{session:opened.session,targets:[opened.target]}]);
+  const sessions=await f.json(app,['sessions','list']) as {items:{session:string;targets:string[];contexts:{target:string;state:string;lease?:string}[]}[]};
+  assert.deepEqual(sessions.items.map(i=>[i.session,i.targets,i.contexts.map(c=>[c.target,c.state,c.lease])]),[[opened.session,[opened.target],[[opened.target,'open','leased']]]]);
   const missing=await f.run(app,['ghidra','strings','search','--session','s_none','--target',opened.target,'--contains','x','--json']);
   assert.equal(JSON.parse(missing.stderr).error.code,'coordinator.notFound');
   hub.available=false;
@@ -315,4 +320,81 @@ test('CLI wires open, targets, status, research routing and merge to the core',a
   assert.equal(JSON.parse(offline.stderr).error.code,'hub.unavailable');
   hub.available=true;
   assert.equal((await f.json(app,['ghidra','close',...selected,'--release']) as {released:boolean}).released,true);
+});
+
+// #201: `open --session new` takes a free pooled copy of the program before it checks out a new one.
+const scopeOf=(o:{session:string;target:string})=>({session:o.session,target:o.target});
+const ageRecord=async(root:string,m:string,s:Scope,ms:number)=>{const old=new Date(Date.now()-ms-60_000);await utimes(join(root,m,'analysis','contexts',s.session,s.target+'.json'),old,old);};
+
+test('a closed copy goes to the next new session, updated to the latest version, and the old session is gone (#201)',async t=>{
+  const w=await world(t),a=w.machine('a'),b=w.machine('b');
+  const first=scopeOf(await a.open({file:w.file.path,session:'new'}));const copy=await a.copyRoot(first);
+  await set(a,first,'name@401000','alpha');await a.merge(first,{close:true});
+  // Another machine publishes meanwhile: the pooled copy is behind.
+  const other=scopeOf(await b.open({target:first.target,session:'new'}));await set(b,other,'name@402000','beta');await b.merge(other);
+  const checkouts=w.native.checkouts;
+  const next=await a.open({target:first.target,session:'new'}),second=scopeOf(next);
+  assert.notEqual(second.session,first.session);assert.equal(w.native.checkouts,checkouts,'no new checkout');
+  assert.equal(await a.copyRoot(second),copy,'the same working copy');
+  assert.deepEqual([next.version,next.latestVersion,next.modified],[3,3,false]);
+  assert.equal(await get(a,second,'name@402000'),'beta');assert.equal(await get(a,second,'name@401000'),'alpha');
+  // A stale caller of the old session reaches nothing: it has no context any more.
+  await assert.rejects(a.request(first,'GET','/get',{field:'x'}),code('coordinator.notFound'));
+  assert.deepEqual((await a.contexts()).map(r=>[r.session,r.lease]),[[second.session,'leased']]);
+  // A session reopened by id after its copy was handed out gets a new copy, never the handed-out one.
+  const again=await a.open({target:first.target,session:first.session});
+  assert.notEqual(await a.copyRoot(scopeOf(again)),copy);
+});
+
+test('a copy with unpublished changes is kept aside with its session; reopened, published and closed it rejoins the pool (#201)',async t=>{
+  const w=await world(t),a=w.machine('a');
+  const dirty=scopeOf(await a.open({file:w.file.path,session:'new'}));await set(a,dirty,'x','unpublished');await a.close(dirty);
+  const checkouts=w.native.checkouts,fresh=scopeOf(await a.open({target:dirty.target,session:'new'}));
+  assert.equal(w.native.checkouts,checkouts+1,'a new checkout instead');
+  const aside=(await a.contexts()).find(r=>r.session===dirty.session)!;
+  assert.equal(aside.lease,'aside');assert.match(aside.keptAside!.reason,/unpublished changes/);
+  await a.open({target:dirty.target,session:dirty.session});assert.equal(await get(a,dirty,'x'),'unpublished');
+  await a.merge(dirty,{close:true});await a.close(fresh);
+  assert.deepEqual((await a.contexts()).map(r=>r.lease).sort(),['free','free']);
+});
+
+test('an open copy idle for the lease period or since the machine booted goes to the next new session; a running worker keeps it (#201)',async t=>{
+  const w=await world(t),booted={at:0},a=w.machine('a',0,()=>booted.at);
+  const held=scopeOf(await a.open({file:w.file.path,session:'new'}));
+  await ageRecord(w.root,'a',held,LEASE_IDLE_MS);
+  assert.equal((await a.contexts())[0]?.lease,'leased','its worker runs');
+  const busy=scopeOf(await a.open({target:held.target,session:'new'}));assert.notEqual(await a.copyRoot(busy),await a.copyRoot(held));
+  await a.dispose();
+  // The holder stopped (crashed agent: the idle cool-down stops the worker) and the lease period passed.
+  await ageRecord(w.root,'a',held,LEASE_IDLE_MS);
+  assert.equal((await a.contexts()).find(r=>r.session===held.session)?.lease,'expired');
+  const taken=scopeOf(await a.open({target:held.target,session:'new'}));
+  assert.equal(await a.copyRoot(taken),join(w.root,'a','analysis',(await a.contexts()).find(r=>r.session===taken.session)!.copy!));
+  await assert.rejects(a.status(held),code('coordinator.notFound'));
+  // After a reboot nobody holds a lease, however recent its last use.
+  await a.dispose();booted.at=Date.now()+1000;
+  assert.deepEqual((await a.contexts()).map(r=>r.lease),['expired','expired']);
+});
+
+test('two new sessions at once never share a pooled copy (#201)',async t=>{
+  const w=await world(t),a=w.machine('a');
+  const first=scopeOf(await a.open({file:w.file.path,session:'new'}));await a.close(first);
+  const checkouts=w.native.checkouts;
+  const [x,y]=await Promise.all([a.open({target:first.target,session:'new'}),a.open({target:first.target,session:'new'})]);
+  assert.notEqual(await a.copyRoot(scopeOf(x)),await a.copyRoot(scopeOf(y)));
+  assert.equal(w.native.checkouts,checkouts+1,'one takes the pooled copy, the other checks out');
+});
+
+test('a pooled copy Ghidra cannot update is kept aside; an unavailable hub fails the open and keeps the copy free (#201)',async t=>{
+  const w=await world(t),a=w.machine('a');
+  const first=scopeOf(await a.open({file:w.file.path,session:'new'}));await a.close(first);
+  const adopt=w.native.adopt.bind(w.native);
+  w.native.adopt=async()=>{throw Object.assign(new Error('hub gone'),{code:'hub.unavailable'});};
+  await assert.rejects(a.open({target:first.target,session:'new'}),code('hub.unavailable'));
+  assert.equal((await a.contexts())[0]?.lease,'free');
+  w.native.adopt=async()=>{throw Object.assign(new Error('Ghidra could not update the working copy'),{code:'native.invalid'});};
+  const next=scopeOf(await a.open({target:first.target,session:'new'}));
+  assert.equal((await a.contexts()).find(r=>r.session===first.session)?.lease,'aside');
+  assert.notEqual(await a.copyRoot(next),await a.copyRoot(first));
+  w.native.adopt=adopt;
 });

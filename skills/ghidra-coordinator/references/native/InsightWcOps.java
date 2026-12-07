@@ -515,6 +515,16 @@ public final class InsightWcOps {
                 }else if(!preview)endStrayCheckouts(repository,locator,path,-1);
                 return Map.of("state",preview?"releasable":"released","modified",modified);
             }
+            if(operation.equals("adopt")){
+                // A pooled copy for another session (#201): only a clean checkout, then Ghidra's Update of it, which takes
+                // only the buffers changed since its version. What only this copy holds stays with its session.
+                if(!file.isCheckedOut())throw new Refusal("invalid","The working copy has no checkout");
+                var local=localFiles(project,Path.of(text(q,"root")),path,true);if(!local.isEmpty())throw holdsLocalFiles(local);
+                if(file.modifiedSinceCheckout()||file.canRecover())throw new Refusal("modified","The working copy has unpublished changes");
+                var updated=update(project,repository,file,path);
+                if(updated.get("state").equals("conflict"))throw new Refusal("invalid","Ghidra could not update the working copy");
+                return status(repository,file,path);
+            }
             if(operation.equals("discard")&&file.isCheckedOut()){undoCheckout(project,file,path);file=file(project,path);}
             if(!file.isCheckedOut()){
                 if(file.isHijacked())throw new Refusal("invalid","The working copy holds a private file at "+path+"; it is kept");

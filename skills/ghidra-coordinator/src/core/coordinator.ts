@@ -2,7 +2,8 @@
 // receipts, request ids or tokens. Every command reads that truth and acts on it, so repeating one converges.
 import {createHash,randomBytes} from 'node:crypto';
 import {createReadStream} from 'node:fs';
-import {copyFile,mkdir,mkdtemp,readdir,readFile,rename,rm,stat,utimes,writeFile} from 'node:fs/promises';
+import {copyFile,mkdir,mkdtemp,readdir,readFile,rename,rm,rmdir,stat,utimes,writeFile} from 'node:fs/promises';
+import {uptime} from 'node:os';
 import {basename,dirname,join} from 'node:path';
 import {CliError} from '@eyeauras/cli-factory';
 import type {HubClient,HubProject,HubStatus,HubTarget,HubTargetChange} from '../hub/contract.js';
@@ -24,13 +25,26 @@ export interface CoordinatorOptions {
   idleMinutes?:number;
   /** `open` starts a background gc at most this often per profile, across owners (default 60; 0 never). */
   gcIntervalMinutes?:number;
+  /** When this machine booted (ms since epoch); a lease last used before it has ended. Default: from the OS uptime. */
+  bootedAt?:()=>number;
 }
 /** Minimal local context list: what was opened, nothing about operations. */
 interface ContextRecord {session:string;target:string;name:string;sha256:string;mode:ToolMode;openedAt:string;closedAt?:string;
   /** Hub project the context was opened in (#191); absent in records of older versions, which used the profile's. */
   project?:string;
   /** Its id, so --project may name the project either way (#198). */
-  projectId?:string}
+  projectId?:string;
+  /**
+   * The working copy, relative to the analysis directory (#201): `copies/<target>/<id>`, kept when the copy is handed to
+   * another session. Absent in records of older versions, whose copy is `contexts/<session>/<target>` and is never handed out.
+   */
+  copy?:string;
+  /** Ghidra refused to hand this copy to another session (unpublished changes, local files); it stays with this one. */
+  keptAside?:{reason:string;at:string}}
+/** A pooled copy's lease and, when Ghidra kept it aside, why (#201); nothing for a copy of an older version. */
+export const pooled=(r:{lease?:LeaseState;keptAside?:{reason:string}})=>r.lease?{lease:r.lease,...(r.keptAside?{keptAsideReason:r.keptAside.reason}:{})}:{};
+/** Lease of a pooled copy, derived from its record and never stored (#201). */
+export type LeaseState='leased'|'free'|'expired'|'aside';
 interface Running {worker:NativeWorker;mode:ToolMode;timer?:NodeJS.Timeout}
 
 function failure(code:string,message:string,result?:unknown):never {throw new CliError(message,{code,...(result===undefined?{}:{result})});}
@@ -56,6 +70,11 @@ export const BLOB_CACHE_GRACE_MS=24*3_600_000;
  * where gc starts by itself.
  */
 export const CONTEXT_IDLE_MS=24*3_600_000;
+/**
+ * An open pooled copy not used for this long, or not used since the machine booted, is handed to the next
+ * `open --session new` (#201). Holders are expected to close; this is the safety net for one that did not.
+ */
+export const LEASE_IDLE_MS=4*3_600_000;
 const isUnavailable=(error:unknown)=>error instanceof CliError&&error.code==='hub.unavailable';
 const hubCode=(error:unknown)=>{const code=(error as {code?:unknown})?.code;return typeof code==='string'?code.replace(/_([a-z])/g,(_,c:string)=>c.toUpperCase()):undefined;};
 
@@ -72,7 +91,10 @@ export class Coordinator {
   constructor(private readonly o:CoordinatorOptions){this.paths=localPaths(o.analysis,o.cacheBase);}
 
   private key(s:Scope){return s.session+'/'+s.target;}
-  private copy(s:Scope):WorkingCopy{return {root:this.paths.context(s.session,s.target),programPath:programPath(s.target)};}
+  /** The record's working copy; a record of an older version keeps its copy at `contexts/<session>/<target>`. */
+  private copy(r:Scope&{copy?:string}):WorkingCopy{return {root:r.copy?join(this.o.analysis,r.copy):this.paths.context(r.session,r.target),programPath:programPath(r.target)};}
+  /** The working copy of a context, from its record. */
+  private async copyOf(s:Scope):Promise<WorkingCopy>{return this.copy((await this.record(s))??s);}
   private recordPath(s:Scope){return join(this.paths.contexts,s.session,s.target+'.json');}
   /** Commands on one context run one at a time; other contexts are independent. */
   private async ordered<T>(s:Scope,action:()=>Promise<T>):Promise<T> {
@@ -125,7 +147,8 @@ export class Coordinator {
     const own=record.project??this.o.project;
     if(s.project!==undefined&&s.project!==own&&s.project!==record.projectId)
       failure('coordinator.invalid',`Session ${s.session} target ${s.target} is in hub project ${own}, not ${s.project}; omit --project or pass --project ${own}.`,{session:s.session,target:s.target,project:own});
-    return record;
+    // Session and target are the record's path: a copy handed to another session is renamed first, then rewritten.
+    return {...record,session:s.session,target:s.target};
   }
   private async save(record:ContextRecord){
     const path=this.recordPath(record),temporary=path+'.'+process.pid+'.tmp';
@@ -202,12 +225,18 @@ export class Coordinator {
       }
       const session=input.session==='new'?newSession():input.session,s={session,target:target.id};
       const opened=await this.ordered(s,async()=>{
+        // A new session takes a free pooled copy of this program when there is one; otherwise it checks out (#201).
+        const handed=input.session==='new'?await this.handOut(s,project.id,native,ref):undefined;
         const previous=await this.record(s),mode=input.mode??previous?.mode??'headless',key=this.key(s),current=this.running.get(key);
         if(current&&current.mode!==mode)await this.stopWorker(s);
+        const copy=previous?previous.copy:'copies/'+target.id+'/'+randomBytes(6).toString('hex');
+        // Reopening clears keptAside: the holder publishes or discards, and its next close returns the copy to the pool.
+        const record:ContextRecord={session,target:target.id,name:target.name,sha256:target.sha256,mode,openedAt:previous&&!previous.closedAt?previous.openedAt:new Date().toISOString(),
+          project:projectName,projectId:project.id,...(copy===undefined?{}:{copy})};
         // A running worker holds the copy, which is checked out already: reopening only reads its status and keeps the worker.
-        const reuse=this.running.has(key),status=reuse?await this.modified(s,await native.status(ref,this.copy(s))):await native.checkout(ref,this.copy(s));
-        await this.save({session,target:target.id,name:target.name,sha256:target.sha256,mode,openedAt:previous&&!previous.closedAt?previous.openedAt:new Date().toISOString(),project:projectName,projectId:project.id});
-        if(reuse)this.touch(s);else await this.startWorker(s,native,mode);
+        const reuse=this.running.has(key),status=reuse?await this.modified(s,await native.status(ref,this.copy(record))):handed??await native.checkout(ref,this.copy(record));
+        await this.save(record);
+        if(reuse)this.touch(s);else await this.startWorker(record,native,mode);
         return {session,target:target.id,name:target.name,sha256:target.sha256,project:projectName,uploaded,registered,published,mode,...this.view(status),
           // The same binary is registered in other projects too: its analysis there is separate (#191).
           ...(alsoIn.length?{alsoIn,note:'This binary is also registered in '+alsoIn.join(', ')+'; Ghidra analysis is kept per project.'}:{})};
@@ -215,6 +244,45 @@ export class Coordinator {
       this.collectInBackground();
       return opened;
     }catch(error){throw this.surface(error);}
+  }
+  /**
+   * Hands a free pooled copy of `s.target` in hub project `projectId` to the new session `s` (#201): closed, or open and
+   * not used for LEASE_IDLE_MS or since the machine booted, most recently used first (the smallest Update). Ghidra
+   * decides in one native step, in the copy's own order: a copy with unpublished changes or local files is kept aside
+   * with its session; a clean one is updated to the latest version, and its record moves to `s`, so the session that
+   * held it finds no context. No copy: undefined, and the caller checks out as before.
+   */
+  private async handOut(s:Scope,projectId:string,native:NativeGhidra,ref:RepositoryRef):Promise<CheckoutStatus|undefined>{
+    if(!native.adopt)return;
+    const free=(r:{lease?:LeaseState})=>r.lease==='free'||r.lease==='expired';
+    const candidates=(await this.contexts()).filter(r=>r.target===s.target&&r.projectId===projectId&&free(r)&&!this.queues.has(this.key(r)))
+      .sort((x,y)=>y.lastUse.localeCompare(x.lastUse));
+    for(const candidate of candidates){
+      const status=await this.ordered(candidate,async()=>{
+        // Another open may have taken it, or its holder used it, while this one waited.
+        const record=await this.record(candidate);if(!record)return;
+        const lastUse=await stat(this.recordPath(candidate)).then(st=>st.mtimeMs,()=>undefined);
+        if(lastUse===undefined||!free({lease:this.lease(record,lastUse)}))return;
+        let adopted:CheckoutStatus;
+        try{adopted=await native.adopt!(ref,this.copy(record));}
+        catch(error){
+          if(hubCode(error)==='hub.unavailable')throw error;
+          await this.save({...record,keptAside:{reason:error instanceof Error?error.message:String(error),at:new Date().toISOString()}});return;
+        }
+        await mkdir(dirname(this.recordPath(s)),{recursive:true});await rename(this.recordPath(candidate),this.recordPath(s));
+        await rmdir(dirname(this.recordPath(candidate))).catch(()=>{});
+        return adopted;
+      });
+      if(status)return status;
+    }
+  }
+  /** The lease of a pooled copy: its worker runs or it was used within LEASE_IDLE_MS since the machine booted (#201). */
+  private lease(r:ContextRecord,lastUse:number):LeaseState{
+    if(this.running.has(this.key(r)))return 'leased';
+    if(r.keptAside)return 'aside';
+    if(r.closedAt)return 'free';
+    const booted=this.o.bootedAt?.()??Date.now()-uptime()*1000;
+    return lastUse<booted||Date.now()-lastUse>=LEASE_IDLE_MS?'expired':'leased';
   }
   /**
    * Starts gc without waiting for it, when none runs here and the profile's last start (the stamp's modification time,
@@ -243,7 +311,7 @@ export class Coordinator {
   /** A machine-local directory below the profile analysis directory (e.g. version-tracking sessions). */
   localDirectory(...parts:string[]){return join(this.o.analysis,...parts);}
   /** A new scratch directory inside the working copy: the worker's bridge reads and writes files only below the copy root. */
-  async copyScratch(s:Scope):Promise<string>{const parent=join(this.copy(s).root,'tmp');await mkdir(parent,{recursive:true});return mkdtemp(join(parent,'x-'));}
+  async copyScratch(s:Scope):Promise<string>{const parent=join((await this.copyOf(s)).root,'tmp');await mkdir(parent,{recursive:true});return mkdtemp(join(parent,'x-'));}
   /**
    * Marks a use of an open context in its order, for a command that works on the copy outside a worker: a gc releasing
    * the copy finishes first (the command then finds no context), and after this use gc keeps the copy for a day.
@@ -252,7 +320,7 @@ export class Coordinator {
   /** The hub project a context was opened in (undefined: the profile's). */
   async contextProject(s:Scope){return (await this.record(s))?.project;}
   /** Root of a context's working copy (scripts and other context-local files). */
-  copyRoot(s:Scope){return this.copy(s).root;}
+  async copyRoot(s:Scope){return (await this.copyOf(s)).root;}
   /** Mode of an open context. */
   async mode(s:Scope):Promise<ToolMode>{return (await this.context(s)).mode;}
   /** Restarts the context's worker in another mode (the worker saves first). Opening with --mode does the same. */
@@ -260,7 +328,7 @@ export class Coordinator {
     return this.ordered(s,async()=>{
       const record=await this.context(s);if(record.mode===mode&&this.running.has(this.key(s)))return;
       await this.stopWorker(s);await this.save({...record,mode});
-      await this.startWorker(s,await this.localNative(),mode);
+      await this.startWorker(record,await this.localNative(),mode);
     });
   }
   /** Saves the worker's program and writes it as a packed GZF at `output` (the working copy, not the server). */
@@ -279,7 +347,7 @@ export class Coordinator {
     try{
       const record=await this.use(s);const {native,ref}=await this.repository(record.project);
       if(!native.exportVersion)failure('coordinator.unsupported','This native layer cannot export repository versions.');
-      const base=version??(await native.status(ref,this.copy(s))).version;
+      const base=version??(await native.status(ref,this.copy(record))).version;
       if(!base)failure('coordinator.notFound','The working copy has no checkout to compare with.',{...s});
       await mkdir(dirname(output),{recursive:true});
       return {version:(await native.exportVersion(ref,programPath(s.target),base,output)).version,output};
@@ -302,7 +370,7 @@ export class Coordinator {
       .then(status=>({state:'available',...status}),e=>({state:'unavailable',reason:e instanceof Error?e.message:String(e)}));
     const native=await this.o.native().then(n=>({state:'ready',runtimeFingerprint:n.runtimeFingerprint,ghidraHome:n.native.ghidraHome??null}),error=>({state:'unavailable',reason:error instanceof Error?error.message:String(error)}));
     const contexts=(await this.contexts(s?.session)).filter(r=>!s?.target||r.target===s.target)
-      .map(r=>({session:r.session,target:r.target,name:r.name,mode:r.mode,state:r.closedAt?'closed':'open',worker:r.worker,pid:this.running.get(this.key(r))?.worker.pid??null}));
+      .map(r=>({session:r.session,target:r.target,name:r.name,mode:r.mode,state:r.closedAt?'closed':'open',worker:r.worker,pid:this.running.get(this.key(r))?.worker.pid??null,lastUse:r.lastUse,...pooled(r)}));
     return {hub,native,contexts,runningWorkers:this.running.size};
   }
 
@@ -312,7 +380,7 @@ export class Coordinator {
       const record=await this.context(s);
       let current=this.running.get(this.key(s));
       if(!current){
-        await this.startWorker(s,await this.localNative(),record.mode);current=this.running.get(this.key(s))!;
+        await this.startWorker(record,await this.localNative(),record.mode);current=this.running.get(this.key(s))!;
       }
       this.touch(s);
       return action(current.worker);
@@ -326,7 +394,7 @@ export class Coordinator {
   private async localNative():Promise<NativeGhidra>{
     try{return (await this.o.native()).native;}catch(error){throw this.surface(error);}
   }
-  private async startWorker(s:Scope,native:NativeGhidra,mode:ToolMode){
+  private async startWorker(s:Scope&{copy?:string},native:NativeGhidra,mode:ToolMode){
     const key=this.key(s),worker=await native.startWorker(this.copy(s),mode),entry:Running={worker,mode};
     this.running.set(key,entry);this.touch(s);
     // A worker that exits on its own (crash, killed) is forgotten: the next call starts a new one, and merge or close do not save through it.
@@ -369,7 +437,7 @@ export class Coordinator {
         if(result!==undefined){this.touch(s);return result;}
       }
       await this.stopWorker(s,dropEdits);
-      return action(native,ref,this.copy(s));
+      return action(native,ref,this.copy(record));
     });
   }
   private view(status:CheckoutStatus){return {version:status.version,latestVersion:status.latestVersion,modified:status.modified,checkedOut:status.checkedOut};}
@@ -389,15 +457,13 @@ export class Coordinator {
       if(outcome.state==='conflict')this.conflict(s,outcome,'Merge');
       return outcome as {state:'published'|'unchanged';version:number};
     };
-    const result=await this.native(s,async(native,ref,copy)=>{
-      const outcome=published(await native.checkin(ref,copy,comment));
-      if(options.close){await native.release(ref,copy,false);await rm(this.recordPath(s),{force:true});}
-      return outcome;
-    },false,options.close?undefined:async(worker,ref)=>{
+    const result=await this.native(s,async(native,ref,copy)=>published(await native.checkin(ref,copy,comment)),false,async(worker,ref)=>{
       // Merging keeps the context: the worker publishes from its open program and goes on serving it.
       const outcome=await worker.checkin?.(ref,comment);return outcome&&published(outcome);
     });
-    return {...s,state:result.state,version:result.version,...(options.close?{closed:true,released:true}:{})};
+    // `--close` closes like `close`: the copy keeps its checkout and goes back to the pool (#201).
+    if(options.close)await this.close(s);
+    return {...s,state:result.state,version:result.version,...(options.close?{closed:true,released:false}:{})};
   }
   /** Merges newer server versions into the working copy. */
   async refresh(s:Scope) {
@@ -446,15 +512,20 @@ export class Coordinator {
       const {native,runtimeFingerprint}=await this.o.native(),{running,project}=server;
       if(!running.running||running.runtimeFingerprint!==runtimeFingerprint||!project)return {...base,hub:'available',server:'stopped'};
       const ref:RepositoryRef={host:running.host,port:running.port,runtimeFingerprint,repository:project.repository};
-      return {...base,hub:'available',server:'running',...this.view(await this.modified(s,await native.status(ref,this.copy(s))))};
+      return {...base,hub:'available',server:'running',...this.view(await this.modified(s,await native.status(ref,this.copy(record))))};
     });
   }
-  /** Contexts on this machine, from the working copy records. */
-  async contexts(session?:string):Promise<(ContextRecord&{worker:'running'|'stopped'})[]> {
+  /**
+   * Contexts on this machine, from the working copy records: `lastUse` is the record's modification time, and a pooled
+   * copy (#201) shows its lease. A record removed meanwhile (released, handed out) is left out.
+   */
+  async contexts(session?:string):Promise<(ContextRecord&{worker:'running'|'stopped';lastUse:string;lease?:LeaseState})[]> {
     const result=[];
     for(const s of await this.scopes(session)){
-      const record=await this.record(s);
-      if(record)result.push({...record,worker:this.running.has(this.key(record))?'running' as const:'stopped' as const});
+      const record=await this.record(s),lastUse=record&&await stat(this.recordPath(s)).then(st=>st.mtimeMs,()=>undefined);
+      if(!record||lastUse===undefined)continue;
+      result.push({...record,worker:this.running.has(this.key(record))?'running' as const:'stopped' as const,lastUse:new Date(lastUse).toISOString(),
+        ...(record.copy?{lease:this.lease(record,lastUse)}:{})});
     }
     return result;
   }
@@ -494,12 +565,13 @@ export class Coordinator {
       await this.ordered(s,async()=>{
         // Decided in the context's order: an open or a call queued before this step keeps the context.
         const record=await this.record(s);if(!record||this.running.has(this.key(s)))return;
-        if(!record.closedAt&&now-(await stat(this.recordPath(s))).mtimeMs<CONTEXT_IDLE_MS)return;
+        // Closed copies too: a closed copy is a free pooled one that the next `open --session new` can take (#201).
+        if(now-(await stat(this.recordPath(s))).mtimeMs<CONTEXT_IDLE_MS)return;
         const name=record.project??this.o.project;if(!servers.has(name))servers.set(name,this.repository(name));
         const {native,ref}=await servers.get(name)!;
         // A copy with unpublished changes, context scripts or other local project files is refused and kept; a preview
         // asks the same release without changing anything.
-        try{await native.release(ref,this.copy(s),false,options.dryRun);}
+        try{await native.release(ref,this.copy(record),false,options.dryRun);}
         catch(error){retained.push({...s,reason:(error as {code?:unknown}).code==='native.modified'?'modified':error instanceof Error?error.message:String(error)});return;}
         if(!options.dryRun)await rm(this.recordPath(s),{force:true});released.push(s);
       }).catch(error=>{retained.push({...s,reason:error instanceof Error?error.message:String(error)});});

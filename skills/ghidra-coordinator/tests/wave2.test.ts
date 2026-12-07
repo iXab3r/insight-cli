@@ -192,7 +192,7 @@ test('the debugger runs in the GUI worker and launches the hub binary staged ins
   const launch=w.native.requests.find(r=>r.path==='/debugger/launch')!;
   assert.equal(launch.mode,'gui');assert.equal(launch.parameters.offer,'dbgeng');assert.equal(launch.parameters.program,'/'+a.target+'.bin');
   const executable=String(launch.parameters.executable_path);
-  assert.ok(executable.includes(join('contexts',a.session,a.target,'debugger-run')),executable);
+  assert.ok(executable.includes(join('copies',a.target))&&executable.includes('debugger-run'),executable);
   assert.deepEqual(await readFile(executable),original);
   assert.deepEqual((await w.json(['ghidra','debugger','registers',...a.selected])).value,{rax:'0x1',rip:'0x401000'});
   assert.equal((await w.failure(['ghidra','debugger','write-memory',...a.selected,'--address','0x401000','--expect-hex','00','--bytes-hex','0000'])).code,'coordinator.invalid');
