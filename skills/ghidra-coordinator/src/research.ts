@@ -254,7 +254,7 @@ export class Research {
       const changed=object(await worker.request('POST',field==='function.name'?'/rename_function':'/set_comment',
         field==='function.name'?{old_name:at,new_name:value,strict_mode:'off'}:{address:at,type:field.slice(8),comment:value??''}));
       if(changed.status!=='success'&&changed.success!==true)fail('partial','Editing operation was not acknowledged'+(typeof changed.error==='string'?': '+changed.error:'.'));
-      return {...selected,address:publicAddress(at),field,value,state:'applied',sharedState:'pending'};
+      return {...selected,address:publicAddress(at),field,value,state:'applied',sharedState:'unpublished'};
     });
   }
   /** Runs one program change on the worker and checks its acknowledgement. */
@@ -264,7 +264,7 @@ export class Research {
       const response=raw&&typeof raw==='object'&&!Array.isArray(raw)?object(raw):{output:raw};
       if(['rejected','partial','failed','error'].includes(String(response.status))||response.success===false)
         fail(operation.startsWith('/sdk/')?'rejected':'partial','Program operation reported a rejected or incomplete effect.',{...selected,response});
-      return {...selected,state:'applied',sharedState:'pending',value:response};
+      return {...selected,state:'applied',sharedState:'unpublished',value:response};
     });
   }
 }

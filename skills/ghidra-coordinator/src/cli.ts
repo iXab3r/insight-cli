@@ -232,7 +232,11 @@ function coreCommands(owner:Owner,options:Options):CommandDefinition[] {
         return core(c).diagnostics(o.session===undefined?undefined:{session:id(o.session,'--session'),target:o.target===undefined?'':id(o.target,'--target')});
       },{permission:Permission.ReadOnly,options:scoped.map(({required:_,...option})=>option)}),
     ]),
-    command('merge','Publish the working copy with Ghidra\'s merge; an unmodified copy returns unchanged',({options:o},c)=>core(c).merge(scope(o),{...(o.comment===undefined?{}:{comment:text(o.comment,4096)}),close:Boolean(o.close)}),
+    command('merge','Publish the working copy with Ghidra\'s merge; an unmodified copy returns unchanged',async({options:o},c)=>{
+      const s=scope(o),r=await core(c).merge(s,{...(o.comment===undefined?{}:{comment:text(o.comment,4096)}),close:Boolean(o.close)});
+      // Agents stop after publishing; an open session keeps its copy leased for hours instead of returning it to the pool (#201).
+      return o.close?r:{...r,next:`When this task is done: insight-cli ghidra close --session ${s.session} --target ${s.target} (not --release: the copy is reused)`};
+    },
       {permission:Permission.Update,options:[...scoped,{flags:'--comment <text>',description:'Check-in comment'},{flags:'--close',description:'Close after publishing; the copy stays for the next --session new'}]}),
     command('refresh','Merge newer published versions into the working copy',({options:o},c)=>core(c).refresh(scope(o)),{permission:Permission.Update,options:scoped}),
     command('changes','Local changes of a working copy',[
@@ -320,6 +324,15 @@ function researchCommands(owner:Owner):CommandDefinition[] {
   ];
 }
 
+/** The few lines an agent needs before anything else, shown after the root and `ghidra` help. */
+const ghidraRecipe=[
+  'skill insight-ghidra                                 # read first: sessions, publishing, the copy pool',
+  'ghidra open --target <id> --session new             # one session per task; keep the session id it returns',
+  'ghidra functions search --session <s> --target <id> --name-pattern main',
+  'ghidra comments set --session <s> --target <id> --address 0x401000 --kind plate --text "..."   # edits stay local',
+  'ghidra merge --session <s> --target <id> --comment "what changed"   # publish edits to other agents',
+  'ghidra close --session <s> --target <id>            # when done; not --release, the next --session new reuses the copy',
+];
 /** The hub command tree. Until the hub module lands its stub throws; the rest of the CLI stays usable. */
 
 
@@ -331,7 +344,9 @@ export function createDefinition(options: Options = {}): CliDefinition {
     [...codeReferenceCommands(research),...stringAnchorCommands(research),...contextDiagnosticCommands(research),...sdkCommands(research),...crossCommands(research),
       ...extensionCommands(c=>new Extensions(join(analysisDirectory(c),'workspace'))),...programFileCommands(c=>owner.files(c)),...uiCommands(c=>owner.ui(c)),...trackingCommands(c=>owner.tracking(c)),...debuggerCommands(c=>owner.debugger(c)),...utilityCommands(),...runtimeCommands((c,action,quiescent)=>owner.runtime(c,action,quiescent))]);
   const definition:CliDefinition={
-    name:'insight-cli',applicationId:'insight-cli',version:packageVersion,description:'Reverse-engineering toolbox with shared Ghidra analysis through a hub',
+    name:'insight-cli',applicationId:'insight-cli',version:packageVersion,
+    description:'Reverse-engineering toolbox with shared Ghidra analysis through a hub.\nAgents: read `insight-cli skill insight-ghidra` before using Ghidra, `insight-cli skill insight-re` for research in general.',
+    examples:ghidraRecipe,
     resources:[owner,audit],permissions:{categories:[{name:'Destructive',description:'Explicit deletion or replacement of retained research data',enabledByDefault:false}]},...(options.runtime?{runtime:options.runtime}:{}),
     profile:{fields:fields.map(([name,flags,description])=>({name:name!,flags:flags!,description:description!,
       ...(name! in numericFields?{normalize:(value:unknown)=>number(value,numericFields[name!]!,1)}:{}),
@@ -378,7 +393,7 @@ export function createDefinition(options: Options = {}): CliDefinition {
         },{permission:Permission.ReadOnly}),
       ]),
       hubCommands(targetCommands(owner)),
-      command('ghidra','Shared Ghidra analysis: one working copy per session and target',ghidra),
+      command('ghidra','Shared Ghidra analysis: one working copy per session and target (agents: insight-cli skill insight-ghidra)',ghidra,{examples:ghidraRecipe}),
     ],
   };
   return {...definition,commands:[...[...(definition.commands??[]).map(e=>storage.wrap(e)),storage.commands()].map(e=>audit.wrap(e)),audit.commands()]};

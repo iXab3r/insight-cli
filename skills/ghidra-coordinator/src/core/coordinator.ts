@@ -241,7 +241,9 @@ export class Coordinator {
         const reuse=this.running.has(key),status=reuse?await this.modified(s,await native.status(ref,this.copy(record))):handed??await native.checkout(ref,this.copy(record));
         await this.save(record);
         if(reuse)this.touch(s);else await this.startWorker(record,native,mode);
-        return {session,target:target.id,name:target.name,sha256:target.sha256,project:projectName,uploaded,registered,published,mode,...this.view(status),
+        return {session,target:target.id,name:target.name,sha256:target.sha256,project:projectName,
+          // Only what this open did: a target that already existed reports none of them.
+          ...(uploaded?{uploaded}:{}),...(registered?{registered}:{}),...(published?{published}:{}),mode,...this.view(status),
           // The same binary is registered in other projects too: its analysis there is separate (#191).
           ...(alsoIn.length?{alsoIn,note:'This binary is also registered in '+alsoIn.join(', ')+'; Ghidra analysis is kept per project.'}:{})};
       });

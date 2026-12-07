@@ -1,4 +1,4 @@
-import {localCommand,CliError,tableView,recordView,type CommandDefinition} from '@eyeauras/cli-factory';
+import {localCommand,CliError,tableView,recordView,listView,type CommandDefinition} from '@eyeauras/cli-factory';
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {packageVersion} from './package-version.js';
@@ -18,6 +18,8 @@ export function locateSkill(name='insight-cli') {
  if(!skill)throw new CliError(`Unknown skill '${name}'.`,{code:'toolbox.skillNotFound',next:[['tools','list']]});
  return {version:packageVersion,name,bundlePath:fileURLToPath(new URL('skill-bundle',packageRoot)),path:fileURLToPath(new URL(skill.path,packageRoot)),skills:toolbox.skills.map(s=>s.name)};
 }
+/** The skill with its text: agents read it from the command, not from a path. */
+export function readSkill(name='insight-cli'){const skill=locateSkill(name);return {...skill,content:readFileSync(skill.path,'utf8')};}
 export function describeTool(id:string) {
  const tool=toolbox.tools.find(t=>t.id===id);
  if(!tool)throw new CliError(`Unknown tool '${id}'.`,{code:'toolbox.notFound',next:[['tools','list']]});
@@ -25,8 +27,8 @@ export function describeTool(id:string) {
   runtime:tool.kind!=='analytical'?{required:false,providedByNamespace:tool.namespace,dependencies:tool.dependencies}:{required:true,readiness:'notChecked',statusCommand:['insight-cli',tool.namespace,'status','--json']}};
 }
 export function skillCommand():CommandDefinition {
- return localCommand('skill [name]','Locate packaged tool instructions',({args})=>locateSkill(args.name===undefined?undefined:String(args.name)),{
-  view:recordView<ReturnType<typeof locateSkill>>({fields:[{label:'Skill',value:x=>x.name},{label:'Version',value:x=>x.version},{label:'Path',value:x=>x.path}]})});
+ return localCommand('skill [name]','Print packaged instructions for agents (insight-cli skill insight-ghidra: how to work with shared Ghidra analysis)',({args})=>readSkill(args.name===undefined?undefined:String(args.name)),{
+  view:listView<string,ReturnType<typeof readSkill>>({items:x=>x.content.split(/\r?\n/),line:l=>l,footer:x=>`Skills: ${x.skills.join(', ')}. File: ${x.path}`})});
 }
 export function toolboxCommands():CommandDefinition[] {
  return [

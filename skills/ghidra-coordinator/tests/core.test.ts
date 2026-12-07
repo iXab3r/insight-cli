@@ -77,7 +77,7 @@ test('a second machine opening the same sha256 or the target id neither uploads 
   const w=await world(t),a=w.machine('a'),b=w.machine('b');
   const first=await a.open({file:w.file.path,session:'new'});
   const same=await b.open({file:w.file.path,session:'new'});
-  assert.equal(same.target,first.target);assert.deepEqual([same.uploaded,same.registered,same.published],[false,false,false]);
+  assert.equal(same.target,first.target);assert.deepEqual([same.uploaded,same.registered,same.published],[undefined,undefined,undefined]);
   const byId=await b.open({target:first.target,session:'new'});
   assert.equal(byId.target,first.target);assert.equal(byId.version,1);
   assert.deepEqual(w.calls,{putBlob:1,importPublish:1,getBlob:0});

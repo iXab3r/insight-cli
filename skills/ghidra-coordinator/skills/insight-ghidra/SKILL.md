@@ -10,8 +10,8 @@ each session and target has its own working copy on this machine.
 
 - `ghidra open FILE --session new` uploads and registers a new file once, or checks out an existing one.
   `hub targets list` and `ghidra open --target ID --session new` continue on another machine.
-- Research commands take `--session` and `--target`. `ghidra merge` publishes the working copy; repeating it
-  is safe (`unchanged`). `ghidra refresh` receives others' versions; conflicts are reported, never guessed.
+- Research commands take `--session` and `--target`. Edits land in your working copy only
+  (`sharedState: unpublished`); `ghidra merge` publishes them to other agents. Repeating `merge` is safe (`unchanged`). `ghidra refresh` receives others' versions; conflicts are reported, never guessed.
 Working copies are pooled on each machine: a new checkout downloads the whole program, a pooled copy only what
 changed.
 - Start every task with `ghidra open --target T --session new` and keep the returned `session`. It takes a free
