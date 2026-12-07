@@ -19,7 +19,7 @@ import {sevenzipCommands} from './sevenzip.js';
 import {ilspyCommands} from './ilspy.js';
 import {toolProcessCommands} from './tool-runtime/commands.js';
 import {withToolLock,toolProfileBusy} from './tool-runtime/store.js';
-import { command, createCli, Permission, CliError, ProfileStore, type CommandDefinition, type CliDefinition, type CliRuntime, type CommandContext, type IAppArguments } from '@eyeauras/cli-factory';
+import { command, createCli, tableView, Permission, CliError, ProfileStore, type CommandDefinition, type CliDefinition, type CliRuntime, type CommandContext, type IAppArguments } from '@eyeauras/cli-factory';
 import { join, resolve } from 'node:path';
 import { Workspace } from './workspace.js';
 import { Research, scope, address, commentKind, scalarText, number } from './research.js';
@@ -259,8 +259,13 @@ function researchCommands(owner:Owner):CommandDefinition[] {
       },{permission:Permission.ReadOnly,options:[...scoped,{flags:'--contains <text>',description:'Literal case-insensitive substring'},{flags:'--query <text>',description:'Same as --contains'},{flags:'--text <text>',description:'Same as --contains'},...paged]}),
     ]),
     command('xrefs','Follow cross references',[
-      command('to','Find incoming references and their functions',({options:o},c)=>research(c).xrefs(scope(o),address(o.address),number(o.limit,100,1),number(o.offset,2147483647)),
-        {permission:Permission.ReadOnly,options:[...scoped,at,...paged]}),
+      command('to','Find incoming references and their functions; --import CreateFileA finds the callers of an API',async({options:o},c)=>{
+        if((o.address===undefined)===(o.import===undefined))fail('invalid','Supply exactly one --address or --import.');
+        const who=scope(o),r=research(c),to=o.import===undefined?address(o.address):await r.importAddress(who,text(o.import,512));
+        const result=await r.xrefs(who,to,number(o.limit,100,1),number(o.offset,2147483647));
+        return o.import===undefined?result:{...result,import:{name:o.import,address:to}};
+      },{permission:Permission.ReadOnly,options:[...scoped,{...at,required:false},{flags:'--import <name>',description:'Exact name of an imported function (e.g. CreateFileA) instead of --address'},...paged],
+        examples:['ghidra xrefs to --session S --target T --import CreateFileA','ghidra xrefs to --session S --target T --address 0x140002444']}),
     ]),
     command('types','Read and edit data types',[
       command('struct-layout','Read a structure layout',({options:o},c)=>research(c).read(scope(o),'/get_struct_layout',{struct_name:text(o.name,512)})
@@ -304,9 +309,14 @@ function researchCommands(owner:Owner):CommandDefinition[] {
           {flags:'--calling-convention <name>',description:'Explicit convention supported by the selected compiler specification'}]}),
       command('get','Read a function and entry comments',({options:o},c)=>research(c).function(scope(o),address(o.address)),{permission:Permission.ReadOnly,options:[...scoped,at]}),
       command('decompile','Read one decompiled function; the same result as functions inspect --function <address> --fields entry_point,signature,decompiled_code',({options:o},c)=>{
-        const limit=number(o.limitChars??16000,Number.MAX_SAFE_INTEGER,1);
-        return research(c).inspectFunctions(scope(o),{function:address(o.address),fields:'entry_point,signature,decompiled_code'},{limit,offset:number(o.offsetChars??0,Number.MAX_SAFE_INTEGER),total:limit});
-      },{permission:Permission.ReadOnly,options:[...scoped,at,{flags:'--limit-chars <count>',description:'Unicode characters to return; text.nextOffset continues',defaultValue:16000},{flags:'--offset-chars <count>',description:'Skip Unicode characters in the returned native text',defaultValue:0}]}),
+        const limit=number(o.limitChars??16000,Number.MAX_SAFE_INTEGER,1),who=scope(o);
+        const result=research(c).inspectFunctions(who,{function:address(o.address),fields:'entry_point,signature,decompiled_code'},{limit,offset:number(o.offsetChars??0,Number.MAX_SAFE_INTEGER),total:limit});
+        if(!o.brief)return result;
+        // Only what an agent reads: the name, the signature and the code; nextOffset when the code continues.
+        return result.then(r=>{const v=object((r as {value?:unknown}).value),text=v.text===undefined?{}:object(v.text);
+          return {...who,name:v.name,address:v.address,signature:v.signature,code:v.decompiled_code,...(text.truncated?{nextOffset:text.nextOffset}:{})};});
+      },{permission:Permission.ReadOnly,options:[...scoped,at,{flags:'--brief',description:'Only the name, signature and code (nextOffset when the code is cut)'},{flags:'--limit-chars <count>',description:'Unicode characters to return; text.nextOffset continues',defaultValue:16000},{flags:'--offset-chars <count>',description:'Skip Unicode characters in the returned native text',defaultValue:0}],
+        examples:['ghidra functions decompile --session S --target T --address 0x140002444 --brief']}),
       command('rename','Rename a function in the working copy',({options:o},c)=>{
         const name=text(o.name,512);if(name!==name.trim())fail('invalid','Function name may not have leading or trailing whitespace.');
         return research(c).edit(scope(o),address(o.address),'function.name',name);
@@ -324,6 +334,7 @@ function researchCommands(owner:Owner):CommandDefinition[] {
   ];
 }
 
+type SessionRow={session:string;target:string;name?:string;project?:string;state:string;worker:string;lastUse:string;lease?:string;keptAsideReason?:string};
 /** The few lines an agent needs before anything else, shown after the root and `ghidra` help. */
 const ghidraRecipe=[
   'skill insight-ghidra                                 # read first: sessions, publishing, the copy pool',
@@ -380,13 +391,20 @@ export function createDefinition(options: Options = {}): CliDefinition {
         command('show <target>','Show an input identity',({args},c)=>targetView(workspace(c).target(id(args.target,'target'))),{permission:Permission.ReadOnly}),
       ]),
       command('sessions','Ghidra sessions on this machine',[
-        command('list','List sessions and their contexts',async(_input,c)=>{
+        command('list','List sessions and their contexts; --target or --session narrow it',async({options:o},c)=>{
           // Each context's state and, for a pooled copy, its lease (#201): who works where, and what the next open can take.
           const sessions=new Map<string,Awaited<ReturnType<Coordinator['contexts']>>>();
-          for(const r of await owner.core(c).contexts())sessions.set(r.session,[...sessions.get(r.session)??[],r]);
+          for(const r of await owner.core(c).contexts(o.session===undefined?undefined:id(o.session,'--session')))
+            if(o.target===undefined||r.target===o.target)sessions.set(r.session,[...sessions.get(r.session)??[],r]);
           return {items:[...sessions].map(([session,contexts])=>({session,targets:contexts.map(r=>r.target),
             contexts:contexts.map(r=>({target:r.target,name:r.name,project:r.project,state:r.closedAt?'closed':'open',worker:r.worker,lastUse:r.lastUse,...pooled(r)}))}))};
-        },{permission:Permission.ReadOnly}),
+        },{permission:Permission.ReadOnly,options:[{flags:'--session <id>',description:'Only this session'},{flags:'--target <id>',description:'Only contexts of this target'}],
+          // One line per context, newest first; JSON keeps the per-session shape.
+          view:tableView<SessionRow,{items:{session:string;contexts:Omit<SessionRow,'session'>[]}[]}>({
+            rows:x=>x.items.flatMap(s=>s.contexts.map(r=>({session:s.session,...r}))).sort((a,b)=>b.lastUse.localeCompare(a.lastUse)),
+            columns:[{header:'Session',value:r=>r.session},{header:'Program',value:r=>r.name??r.target},{header:'Project',value:r=>r.project??''},
+              {header:'State',value:r=>r.state},{header:'Worker',value:r=>r.worker},{header:'Lease',value:r=>r.lease?r.lease+(r.keptAsideReason?' ('+r.keptAsideReason+')':''):''},
+              {header:'Last use',value:r=>r.lastUse}],empty:'No sessions on this machine.'})}),
         command('status <session>','List the contexts of one session',async({args},c)=>{
           const session=id(args.session,'session'),contexts=await owner.core(c).contexts(session);
           return {session,contexts:contexts.map(r=>({target:r.target,name:r.name,project:r.project,sha256:r.sha256,mode:r.mode,state:r.closedAt?'closed':'open',worker:r.worker,lastUse:r.lastUse,...pooled(r)}))};

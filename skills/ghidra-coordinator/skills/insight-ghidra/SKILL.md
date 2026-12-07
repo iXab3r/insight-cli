@@ -22,7 +22,7 @@ changed.
   session and is not handed on.
 - After `close` the session is finished. `coordinator.closed`, or `coordinator.notFound` once another session took
   the copy, means: open a new session; do not retry the old one.
-- `sessions list` shows each copy's lease:
+- `sessions list [--target T]` shows each copy's lease:
   - `leased`: in use;
   - `free`: closed;
   - `expired`: idle for 4 h or since before a reboot; the next open takes it;
@@ -53,19 +53,19 @@ Recipes (all take `--session S --target T`):
   `ghidra open --project P --target T --session new`; the session remembers it.
 - `open` gives the latest version; `refresh` only to receive what others published while your session is open.
 - What others did: `functions search --has-custom-name true` lists renamed functions; the hub keeps every version.
-- Callers of an API: `listing list-program-items --kind imports` gives its `EXTERNAL:n` address;
-  `xrefs to --address EXTERNAL:n` lists the call sites with their functions.
+- Callers of an API: `xrefs to --import CreateFileA` lists the call sites with their functions
+  (`listing list-program-items --kind imports` lists the imports).
 - `main` of a C program: `functions decompile --address <entry>` (`listing list-program-items --kind exports`),
   then follow the CRT startup call that passes argc/argv.
 - Functions: `functions search --name-pattern` is a case-sensitive substring (`--regex true` for a regex);
-  `--sort-by xref_count` finds the busiest ones. Read one with `functions decompile --address A`.
+  `--sort-by xref_count` finds the busiest ones. Read one with `functions decompile --address A --brief`.
 - Text: `strings search --contains` searches defined strings; usage text is often in message resources, so
   follow the code that prints it instead. Raw bytes: `strings anchors` with a `--scan-from/--scan-through` range.
 - Globals: `listing list-globals` lists named globals only; name a `DAT_` global by address with
   `symbols rename-symbol --symbol 0xADDR --new-name N`. Parameters and locals: `functions rename-variables`
   `--function A --variable-renames '{"param_1":"file_name"}'`.
 - Rename a function: `functions rename --address A --name N` (`symbols rename-symbol` on a function creates a label).
-- Unpublished edits: `changes compare` lists them. Abandoning a task: `changes discard`, then `close`.
+- Unpublished edits: `changes compare` lists them with before/after and the base version. Abandoning a task: `changes discard`, then `close`.
 - Conflict on `merge` (another agent changed the same place first): `changes compare` to see your edits,
   `changes discard` to take the latest version, apply your edits again on top of it, `merge`. Read what the
   other agent published before overwriting it.

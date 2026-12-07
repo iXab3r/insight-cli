@@ -149,6 +149,15 @@ export class Research {
   async read(selected:Scope,operation:string,parameters:Record<string,unknown>) {
     return this.using(selected,backend=>backend.call(selected,operation,parameters));
   }
+  /** The EXTERNAL address of an imported function, by its exact name (#203): `xrefs to --import`. */
+  async importAddress(selected:Scope,name:string) {
+    for(let offset=0;;offset+=1000){
+      const page=object(await this.read(selected,'/list_program_items',{kind:'imports',offset,limit:1000})),items=Array.isArray(page.items)?page.items.map(object):[];
+      const found=items.find(item=>item.name===name);
+      if(found)return String(found.address);
+      if(items.length<1000)fail('notFound',`No import named ${name}; listing list-program-items --kind imports lists them.`);
+    }
+  }
   /** Installation, managed extension and context scripts (`ghidra_scripts` in the working copy). */
   async scripts(selected:Scope,filter:string,limit:number,offset:number) {
     await this.core.use(selected);
@@ -156,21 +165,22 @@ export class Research {
     return scriptInventory(native.ghidraHome,await this.core.copyRoot(selected),filter,limit,offset,[...native.extensionRoots??[]]);
   }
   /** A GZF of `other` (another context, or this copy's base version) imported next to the selected program for one comparison. */
-  private async peer<T>(selected:Scope,other:Scope|'base',action:(worker:NativeWorker,peer:string)=>Promise<T>):Promise<T> {
+  private async peer<T>(selected:Scope,other:Scope|'base',action:(worker:NativeWorker,peer:string,base?:number)=>Promise<T>):Promise<T> {
     if(other!=='base'&&other.session===selected.session&&other.target===selected.target)fail('invalid','Select two different contexts, or omit --other-target to compare with the base version.');
     await this.core.use(selected);
     const directory=await this.core.copyScratch(selected),gzf=join(directory,'peer.gzf');
     try{
-      if(other==='base')await this.core.exportBase(selected,gzf);else await this.core.exportProgram(other,gzf);
-      return await this.core.withWorker(selected,worker=>withPeer(worker,gzf,peer=>action(worker,peer)));
+      const base=other==='base'?(await this.core.exportBase(selected,gzf)).version:(await this.core.exportProgram(other,gzf),undefined);
+      return await this.core.withWorker(selected,worker=>withPeer(worker,gzf,peer=>action(worker,peer,base)));
     }finally{await rm(directory,{recursive:true,force:true}).catch(()=>{});}
   }
   /** Read-only comparison of two contexts, or of a context with its base version (`/sdk/changes` only). */
   async crossRead(selected:Scope,other:Scope|'base',operation:string,parameters:Record<string,unknown>):Promise<unknown> {
     if(other==='base'&&operation!=='/sdk/changes')fail('invalid','Only changes compare can use the base version.');
-    return this.peer(selected,other,async(worker,peer)=>{
+    return this.peer(selected,other,async(worker,peer,base)=>{
       const program=worker.program??'/'+selected.target+'.bin',otherScope=other==='base'?selected:other;
-      if(operation==='/sdk/changes')return nativeQuery(worker,operation,{...parameters,peer_program:peer});
+      // The base version compared against, so `before` values can be placed in history.
+      if(operation==='/sdk/changes')return {...(base===undefined?{}:{base_version:base}),...object(await nativeQuery(worker,operation,{...parameters,peer_program:peer}))};
       let routing:Record<string,string>;
       if(operation==='/diff_functions')routing={program_a:program,program_b:peer};
       else if(operation==='/compare_programs_documentation')routing={program};

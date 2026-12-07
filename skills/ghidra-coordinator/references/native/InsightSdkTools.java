@@ -253,6 +253,10 @@ public class InsightSdkTools {
             return out;
         } finally {decompiler.dispose();}
     }
+    private static void change(List<Object> changes,Address at,String field,String before,String after){
+        if(Objects.equals(before,after))return;
+        Map<String,Object> row=new LinkedHashMap<>();row.put("address",at.toString());row.put("field",field);row.put("before",before);row.put("after",after);changes.add(row);
+    }
     public static Object compare(Program first,Program second,JsonObject p,TaskMonitor monitor) throws Exception {
         Map<String,Integer> categories=new LinkedHashMap<>();categories.put("bytes",ProgramDiffFilter.BYTE_DIFFS);categories.put("code_units",ProgramDiffFilter.CODE_UNIT_DIFFS);
         categories.put("comments",ProgramDiffFilter.COMMENT_DIFFS);categories.put("symbols",ProgramDiffFilter.SYMBOL_DIFFS);categories.put("functions",ProgramDiffFilter.FUNCTION_DIFFS);
@@ -264,7 +268,22 @@ public class InsightSdkTools {
         for(JsonElement item:requested){String category=item.getAsString();Integer filter=categories.get(category);if(filter==null)throw new IllegalArgumentException("Unknown diff category");
             AddressSetView differences=diff.getDifferences(new ProgramDiffFilter(filter),monitor);List<Object> ranges=new ArrayList<>();
             for(AddressRange range:differences.getAddressRanges())ranges.add(Map.of("start",range.getMinAddress().toString(),"end",range.getMaxAddress().toString(),"length",Long.toUnsignedString(range.getLength())));
-            rows.add(Map.of("category",category,"ranges",ranges,"complete",true));}
+            Map<String,Object> row=new LinkedHashMap<>();row.put("category",category);row.put("ranges",ranges);row.put("complete",true);
+            // What changed, not only where: `before` is the base version (or the other context), `after` this working copy.
+            if(category.equals("comments")||category.equals("symbols")||category.equals("functions")){
+                List<Object> changes=new ArrayList<>();boolean more=false;
+                for(Address a:differences.getAddresses(true)){
+                    if(changes.size()>=200){more=true;break;}monitor.checkCancelled();
+                    if(category.equals("comments"))for(CommentType kind:CommentType.values())
+                        change(changes,a,kind.name().toLowerCase(Locale.ROOT),second.getListing().getComment(kind,a),first.getListing().getComment(kind,a));
+                    else if(category.equals("symbols")){Symbol was=second.getSymbolTable().getPrimarySymbol(a),now=first.getSymbolTable().getPrimarySymbol(a);
+                        change(changes,a,"name",was==null?null:was.getName(true),now==null?null:now.getName(true));}
+                    else{Function was=second.getFunctionManager().getFunctionAt(a),now=first.getFunctionManager().getFunctionAt(a);
+                        change(changes,a,"signature",was==null?null:was.getPrototypeString(false,false),now==null?null:now.getPrototypeString(false,false));}
+                }
+                row.put("changes",changes);if(more)row.put("changes_truncated",true);
+            }
+            rows.add(row);}
         return Map.of("algorithm","ghidra.ProgramDiff","categories",rows,"complete",true,"read_only",true,
             "memory_only_first",first.getMemory().subtract(second.getMemory()).toString(),"memory_only_second",second.getMemory().subtract(first.getMemory()).toString());
     }
