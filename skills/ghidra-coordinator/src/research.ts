@@ -180,7 +180,12 @@ export class Research {
     return this.peer(selected,other,async(worker,peer,base)=>{
       const program=worker.program??'/'+selected.target+'.bin',otherScope=other==='base'?selected:other;
       // The base version compared against, so `before` values can be placed in history.
-      if(operation==='/sdk/changes')return {...(base===undefined?{}:{base_version:base}),...object(await nativeQuery(worker,operation,{...parameters,peer_program:peer}))};
+      if(operation==='/sdk/changes'){
+        // Only categories that changed (or could not be compared in full); agents read the empty ones as noise.
+        const changes=object(await nativeQuery(worker,operation,{...parameters,peer_program:peer})),empty=(v:unknown)=>!Array.isArray(v)||v.length===0;
+        const categories=Array.isArray(changes.categories)?changes.categories.filter(c=>{const v=object(c);return v.complete!==true||!empty(v.ranges)||!empty(v.changes);}):changes.categories;
+        return {...(base===undefined?{}:{base_version:base}),...changes,categories};
+      }
       let routing:Record<string,string>;
       if(operation==='/diff_functions')routing={program_a:program,program_b:peer};
       else if(operation==='/compare_programs_documentation')routing={program};

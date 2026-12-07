@@ -44,7 +44,7 @@ changed.
   `ghidra merge`, then `work submit`, and `ghidra refresh` before the next `work next`.
 - Debugger, GUI, version tracking and archive commands report `not_available` in this build.
 
-Recipes (all take `--session S --target T`):
+Recipes (`ghidra` subcommands: `insight-cli ghidra listing ...`; all take `--session S --target T`):
 - Addresses are hexadecimal everywhere, printed with or without `0x` (`140002444` = `0x140002444`); input takes both.
 - `comments set` replaces the whole comment of that kind: to add a sentence, start from `comments get`.
 - Upstream queries (search, list, graph) may scan the whole program whatever `--limit` says: narrow them by
@@ -52,13 +52,16 @@ Recipes (all take `--session S --target T`):
 - Hub project: the profile's (`profile show`) unless `--project P` is given; `hub targets list --project P`, then
   `ghidra open --project P --target T --session new`; the session remembers it.
 - `open` gives the latest version; `refresh` only to receive what others published while your session is open.
-- What others did: `functions search --has-custom-name true` lists renamed functions; the hub keeps every version.
+- What others did: `functions search --has-custom-name true` lists every non-`FUN_` name (also `entry` and names from
+  imports and analysis); the hub keeps every version. Lists stop at `--limit` (default 100): `total` says how many
+  there are, `--offset` gives the rest.
 - Callers of an API: `xrefs to --import CreateFileA` lists the call sites with their functions
   (`listing list-program-items --kind imports` lists the imports).
 - `main` of a C program: `functions decompile --address <entry>` (`listing list-program-items --kind exports`),
-  then follow the CRT startup call that passes argc/argv.
+  then follow the CRT startup call that passes argc/argv (it may be one function deeper than `entry`).
 - Functions: `functions search --name-pattern` is a case-sensitive substring (`--regex true` for a regex);
-  `--sort-by xref_count` finds the busiest ones. Read one with `functions decompile --address A --brief`.
+  `--sort-by xref_count` finds the busiest ones. Read one with `functions decompile --address A --brief`; a long
+  function is cut and its `next` is the command for the rest.
 - Text: `strings search --contains` searches defined strings; usage text is often in message resources, so
   follow the code that prints it instead. Raw bytes: `strings anchors` with a `--scan-from/--scan-through` range.
 - Globals: `listing list-globals` lists named globals only; name a `DAT_` global by address with
@@ -66,9 +69,9 @@ Recipes (all take `--session S --target T`):
   `--function A --variable-renames '{"param_1":"file_name"}'`.
 - Rename a function: `functions rename --address A --name N` (`symbols rename-symbol` on a function creates a label).
 - Unpublished edits: `changes compare` lists them with before/after and the base version. Abandoning a task: `changes discard`, then `close`.
-- Conflict on `merge` (another agent changed the same place first): `changes compare` to see your edits,
-  `changes discard` to take the latest version, apply your edits again on top of it, `merge`. Read what the
-  other agent published before overwriting it.
+- Conflict on `merge` (another agent changed the same place first): `changes compare` shows your edits (not
+  theirs), so note them; `changes discard` takes the latest version, `comments get` (or the like) shows what
+  the other agent published; apply your edits again on top of it and `merge`.
 - Comments of many addresses: `comments inspect --addresses A,B,C --only-with-comments true`.
 - `analysis status` says whether auto-analysis ran; without it (the default import) cross references are sparse.
 

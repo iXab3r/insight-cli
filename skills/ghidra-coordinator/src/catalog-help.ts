@@ -4,7 +4,7 @@ import type {OptionDefinition} from '@eyeauras/cli-factory';
 export const parameterHelp:Record<string,Record<string,string>>={
   '/find_functions':{name_pattern:'Case-sensitive substring of the function name (FUN_1400 matches default names); --regex true for a regular expression',
     regex:'true: --name-pattern is a regular expression',sort_by:'address, name or xref_count',min_xrefs:'Only functions with at least this many references',
-    max_xrefs:'Only functions with at most this many references',has_custom_name:'true: only renamed functions; false: only default FUN_ names',
+    max_xrefs:'Only functions with at most this many references',has_custom_name:'true: names other than the default FUN_ ones (agents\' names, but also entry and names from imports and analysis); false: only FUN_ names',
     is_thunk:'true: only thunks; false: no thunks',is_external:'true: only external (imported) functions',calling_convention:'Only this calling convention',tag:'Only functions with this tag'},
   '/list_program_items':{kind:'imports, exports, segments, namespaces, classes, methods, external_locations or data_items'},
   '/get_full_call_graph':{format:'edges (caller -> callee pairs as name@address; imports as DLL::name@EXTERNAL:n)',limit:'Maximum edges (default 1000); a full graph may be larger'},
