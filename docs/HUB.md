@@ -148,7 +148,7 @@ GC runs on both sides and only removes what nothing references:
 |---|---|
 | `hub gc` | Ghidra items of deleted targets; binaries and files that no target, no `hub s3` object and no extension data (Work ledger attachments) references; tombstones older than their notice period |
 | `hub gc --versions <keep>` | Older Ghidra versions of each program beyond `<keep>` (explicit only) |
-| `gc` (machine) | Unmodified working copies of closed contexts and of contexts without a running worker not used for a day (released on the server and deleted; `open` runs it at most hourly per profile in the background); cached binaries that no open context of this profile uses and that were not used for a day (the cache is shared by the installation's profiles; files in use are skipped) |
+| `gc` (machine) | Unmodified working copies, closed or open, without a running worker and not used for a day (released on the server and deleted; `open` runs it at most hourly per profile in the background); cached binaries that no open context of this profile uses and that were not used for a day (the cache is shared by the installation's profiles; files in use are skipped) |
 
 Checkouts left by a machine that no longer exists are listed by `hub checkouts` and released by
 `hub checkouts release` (explicit). GC never deletes unpublished work.
@@ -174,9 +174,84 @@ listen address and port. Profile setting: project name on the hub.
 
 ## Machine-local state
 
-Sessions, contexts and working copies (checkouts), the
+Sessions and contexts (`contexts/<session>/<target>.json`), working copies (`copies/<target>/<id>`, see
+[Working copies](#working-copies-sessions-and-the-copy-pool)), the
 Ghidra/JDK runtime, and a cache of downloaded binaries. Saved artifacts stay local until moved to
 the hub.
+
+## Working copies: sessions and the copy pool
+
+A **session** is an id an agent holds; a **context** is a session and a target; its **working copy** is a
+Ghidra project with a checkout of the target's program on this machine. Checking out downloads and writes the
+whole program, so copies are reused through a pool (#201). The pool is only an optimisation: without a free
+copy everything works as a new checkout, and nothing limits the number of copies.
+
+### Agent workflow
+
+```
+ghidra open --target T --session new     # takes a free copy, or checks out
+... research and edits with --session S --target T ...
+ghidra merge --session S --target T      # publish; repeat per batch of items
+ghidra close --session S --target T      # done: the copy goes back to the pool
+```
+
+- One session per task or per run, as convenient; `open --session new` is cheap when a free copy exists.
+- `close` ends the work. Do not add `--release`: it deletes the copy, and the next agent downloads the program
+  again. `merge --close` is `merge`, then `close`.
+- After `close` the session is finished. Its commands answer `coordinator.closed`, and once another session took
+  the copy, `coordinator.notFound`. Open a new session instead of reopening an old one.
+- Unpublished edits are never handed on: they stay with the session that made them. Publish (`merge`) or drop
+  them (`changes discard`) before `close`.
+
+### Leases
+
+The lease is derived from the context record and never stored: last use (the record's modification time; any
+command on the context is a use), whether its worker runs, and when the machine booted.
+
+| Lease | When | `open --session new` |
+|---|---|---|
+| `leased` | open, and its worker runs or it was used within 4 hours since boot | does not touch it |
+| `free` | closed | takes it |
+| `expired` | open, no worker, not used for 4 hours or not since the machine booted | takes it |
+| `aside` | Ghidra refused to hand it on (`keptAsideReason`) | does not touch it |
+
+`sessions list` and `sessions status <session>` show `state`, `worker`, `lastUse`, `lease` and
+`keptAsideReason` for every context; `diagnostics` shows the same per context. Contexts opened by versions
+before #201 show no lease and are never handed out.
+
+### Hand-out
+
+`open --session new` tries free and expired copies of the same hub project and target on this machine, most
+recently used first (the smallest Update), skipping one that another command is using. For each, in the copy's
+own order, one native step (`adopt`) decides:
+
+- unpublished changes, Ghidra recovery data, or files only the copy holds (context scripts, other programs):
+  refused; the copy is marked `aside` with the reason and stays with its session;
+- otherwise Ghidra's Update of the clean checkout, which takes only the buffers changed since the copy's version;
+  the record moves to the new session, with the same copy and checkout, and the session's own mode (headless
+  unless `--mode`); the previous holder's `tmp/` and `debugger-run/` are removed.
+
+When no copy is taken, `open` checks out as before. An unavailable hub fails the `open` and leaves the copy free.
+Copies live under `copies/<target>/<id>` in the profile's analysis directory, independent of sessions, so a
+session reopened by id after its copy was handed on gets a new copy, never the old one.
+
+### When something goes wrong
+
+| Situation | What happens |
+|---|---|
+| An agent forgets `close` or crashes | Its worker saves and stops after 15 idle minutes. After 4 idle hours the copy is `expired` and the next `open --session new` takes it if it is clean, or marks it `aside`. |
+| The machine rebooted | Every open context is `expired`: nobody holds a lease. |
+| An agent keeps using a closed or handed-on session | `coordinator.closed` or `coordinator.notFound`; it never reaches the new holder's copy. |
+| An agent closes a copy with unpublished edits | `close` succeeds; the next hand-out marks it `aside`. Reopen that session (`ghidra open --session S --target T`), then `merge` or `changes discard`, and `close`: the copy rejoins the pool. |
+| Two agents open at once | They never get the same copy: one takes it, the other another copy or a new checkout. |
+| Ghidra cannot update a copy | It is marked `aside`; the agent gets another copy or a new checkout. |
+| A transient failure (server, JVM, disk) during a hand-out | The copy stays free; the agent gets another copy or a new checkout. The pool never fails an `open` that a checkout could serve. |
+
+### Cleanup
+
+`gc` releases copies, closed or open, without a running worker and not used for a day: their checkout ends on
+the server and the directory is deleted. Copies with unpublished changes or local files are kept. `open` starts
+gc in the background at most hourly. `close --release [--force]` releases one copy explicitly.
 
 ## Identity
 
@@ -305,7 +380,9 @@ function databases, version tracking), each request on its own thread. It starts
 request and stops after 10 minutes without one, when the owner exits, or before a runtime or profile
 change; on stop, running operations finish first.
 
-**Cleanup.** Working copies: `merge --close`, idle cool-down (the worker stops), and `gc`, which `open` also starts in the background at most hourly: it releases unmodified copies of closed contexts and of contexts not used for a day (any command on a context is a use). A copy with unpublished changes or with files only it holds (context scripts, other programs in its project) is never released without `--force`, by gc or by `close --release`. Binary cache: an
+**Copy pool.** `open --session new` reuses a free working copy of the program; see [Working copies](#working-copies-sessions-and-the-copy-pool).
+
+**Cleanup.** Working copies: `close` and `merge --close` keep the copy for the pool, idle cool-down stops the worker, and `gc` (also started by `open` at most hourly) releases unmodified copies, closed or open, not used for a day. A copy with unpublished changes or with files only it holds (context scripts, other programs in its project) is never released without `--force`, by gc or by `close --release`. Binary cache: an
 entry may be removed when no context uses its target; it can be downloaded again. The hub deletes
 nothing by itself: removing a target, a project or history is an explicit command; a binary is
 removed with the last target that references it. Checkouts left by a machine that disappeared are

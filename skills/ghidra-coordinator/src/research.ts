@@ -134,7 +134,7 @@ export class Research {
     if(operation==='/run_ghidra_script'){
       const native=await this.native(),script=String(parameters.script_name);
       if(!native.ghidraHome)fail('configuration','The native layer does not expose its installation.');
-      const path=await scriptPath(native.ghidraHome,this.core.copyRoot(selected),script,[...native.extensionRoots??[]]);
+      const path=await scriptPath(native.ghidraHome,await this.core.copyRoot(selected),script,[...native.extensionRoots??[]]);
       const value=object(await worker.request(method,operation,{...parameters,script_name:path,...(worker.program?{program:worker.program}:{})}));
       delete value.script_path;value.script_name=script;return value;
     }
@@ -153,7 +153,7 @@ export class Research {
   async scripts(selected:Scope,filter:string,limit:number,offset:number) {
     await this.core.use(selected);
     const native=await this.native();if(!native.ghidraHome)fail('configuration','The native layer does not expose its installation.');
-    return scriptInventory(native.ghidraHome,this.core.copyRoot(selected),filter,limit,offset,[...native.extensionRoots??[]]);
+    return scriptInventory(native.ghidraHome,await this.core.copyRoot(selected),filter,limit,offset,[...native.extensionRoots??[]]);
   }
   /** A GZF of `other` (another context, or this copy's base version) imported next to the selected program for one comparison. */
   private async peer<T>(selected:Scope,other:Scope|'base',action:(worker:NativeWorker,peer:string)=>Promise<T>):Promise<T> {

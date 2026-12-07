@@ -41,7 +41,7 @@ import {codeReferenceCommands} from './code-references.js';
 import {stringAnchorCommands} from './string-anchors.js';
 import {contextDiagnosticCommands} from './context-diagnostics.js';
 import {ActivityAudit} from './audit-commands.js';
-import {Coordinator,type ToolMode} from './core/coordinator.js';
+import {Coordinator,pooled,type ToolMode} from './core/coordinator.js';
 import {connectHub,hubCommands} from './hub/index.js';
 import {createNativeGhidra} from './native/index.js';
 import type {HubClient} from './hub/contract.js';
@@ -233,14 +233,14 @@ function coreCommands(owner:Owner,options:Options):CommandDefinition[] {
       },{permission:Permission.ReadOnly,options:scoped.map(({required:_,...option})=>option)}),
     ]),
     command('merge','Publish the working copy with Ghidra\'s merge; an unmodified copy returns unchanged',({options:o},c)=>core(c).merge(scope(o),{...(o.comment===undefined?{}:{comment:text(o.comment,4096)}),close:Boolean(o.close)}),
-      {permission:Permission.Update,options:[...scoped,{flags:'--comment <text>',description:'Check-in comment'},{flags:'--close',description:'Release the working copy after publishing'}]}),
+      {permission:Permission.Update,options:[...scoped,{flags:'--comment <text>',description:'Check-in comment'},{flags:'--close',description:'Close after publishing; the copy stays for the next --session new'}]}),
     command('refresh','Merge newer published versions into the working copy',({options:o},c)=>core(c).refresh(scope(o)),{permission:Permission.Update,options:scoped}),
     command('changes','Local changes of a working copy',[
       command('discard','Drop local changes and check out the latest version again',({options:o},c)=>core(c).discard(scope(o)),{permission:'Destructive',options:scoped}),
     ]),
-    command('close','Stop the context worker; --release also ends the checkout and deletes the copy',({options:o},c)=>core(c).close(scope(o),{release:Boolean(o.release),force:Boolean(o.force)}),
+    command('close','Stop the context worker; the copy stays for the next --session new. --release ends the checkout and deletes the copy',({options:o},c)=>core(c).close(scope(o),{release:Boolean(o.release),force:Boolean(o.force)}),
       {permission:Permission.Update,options:[...scoped,{flags:'--release',description:'End the checkout and delete the working copy'},{flags:'--force',description:'With --release, discard unpublished changes'}]}),
-    command('gc','Release unmodified copies of closed contexts and of contexts idle for a day, and cached binaries no open context uses (open runs it hourly)',({options:o},c)=>core(c).gc({dryRun:Boolean(o.dryRun)}),
+    command('gc','Release unmodified copies, closed or open, unused for a day, and cached binaries no open context uses (open runs it hourly)',({options:o},c)=>core(c).gc({dryRun:Boolean(o.dryRun)}),
       {permission:Permission.Update,options:[{flags:'--dry-run',description:'Report what would be removed'}]}),
   ];
 }
@@ -366,12 +366,15 @@ export function createDefinition(options: Options = {}): CliDefinition {
       ]),
       command('sessions','Ghidra sessions on this machine',[
         command('list','List sessions and their contexts',async(_input,c)=>{
-          const sessions=new Map<string,string[]>();for(const r of await owner.core(c).contexts())sessions.set(r.session,[...sessions.get(r.session)??[],r.target]);
-          return {items:[...sessions].map(([session,targets])=>({session,targets}))};
+          // Each context's state and, for a pooled copy, its lease (#201): who works where, and what the next open can take.
+          const sessions=new Map<string,Awaited<ReturnType<Coordinator['contexts']>>>();
+          for(const r of await owner.core(c).contexts())sessions.set(r.session,[...sessions.get(r.session)??[],r]);
+          return {items:[...sessions].map(([session,contexts])=>({session,targets:contexts.map(r=>r.target),
+            contexts:contexts.map(r=>({target:r.target,state:r.closedAt?'closed':'open',worker:r.worker,lastUse:r.lastUse,...pooled(r)}))}))};
         },{permission:Permission.ReadOnly}),
         command('status <session>','List the contexts of one session',async({args},c)=>{
           const session=id(args.session,'session'),contexts=await owner.core(c).contexts(session);
-          return {session,contexts:contexts.map(r=>({target:r.target,name:r.name,sha256:r.sha256,mode:r.mode,state:r.closedAt?'closed':'open',worker:r.worker}))};
+          return {session,contexts:contexts.map(r=>({target:r.target,name:r.name,sha256:r.sha256,mode:r.mode,state:r.closedAt?'closed':'open',worker:r.worker,lastUse:r.lastUse,...pooled(r)}))};
         },{permission:Permission.ReadOnly}),
       ]),
       hubCommands(targetCommands(owner)),

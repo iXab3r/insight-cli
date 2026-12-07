@@ -47,7 +47,11 @@ insight-cli ghidra strings anchors --session SESSION --target TARGET \
   --text config --encodings ascii,utf16le --json
 insight-cli ghidra status --session SESSION --target TARGET --json
 insight-cli ghidra merge --session SESSION --target TARGET --json
+insight-cli ghidra close --session SESSION --target TARGET --json
 ```
+
+`close` keeps the working copy for the next `--session new` on this machine, which updates it instead of
+downloading the whole program ([working copies](docs/HUB.md#working-copies-sessions-and-the-copy-pool)).
 
 The search reads raw literal bytes, so it does not require defined Ghidra strings.
 Results include scan coverage and a continuation cursor when incomplete. New imports

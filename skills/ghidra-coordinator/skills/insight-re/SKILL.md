@@ -3,7 +3,7 @@ name: insight-re
 description: Investigate shipped programs and binary artifacts with insight-cli and other available tools; retain ordinary research files, coordinate independent agents and publish Ghidra annotations. Use for reverse engineering behavior, not ordinary source-repository browsing.
 ---
 
-# Insight RE 0.9.7
+# Insight RE 0.9.8
 
 Discover capabilities with `insight-cli tools list --json` and `insight-cli tools show <tool> --json`;
 each tool names its skill (`insight-cli skill <name>`). Update permission is required for tool preparation,
@@ -32,13 +32,21 @@ with these points gave about twice the confirmed fields:
    the untried leads.
 5. Keep the evidence standard: one readable piece of evidence on the item's own path; a different worker reviews.
 6. Ask for a per-item attempt log (leads tried, dead end) so stalls are visible.
-For many agents: plan tasks centrally and give each agent its task ids to `work claim`; one Ghidra session per
-agent for the whole run, closed with `ghidra close --release` at the end.
+For many agents: plan tasks centrally and give each agent its task ids to `work claim`. Working copies:
+- Brief every agent: `ghidra open --target T --session new` per task, `ghidra merge`, then `ghidra close`, never
+  `--release`. The next `--session new` on that machine takes the closed copy and updates it instead of
+  downloading the whole program, so the number of copies stays near the number of agents working at once.
+- An agent publishes or discards before `close`: unpublished edits keep the copy `aside` with its session.
+- Check `sessions list` before a run, and after a reboot or a crashed agent:
+  - `aside` copies hold someone's unpublished edits (`keptAsideReason`): reopen that session, `merge` or discard,
+    then `close`;
+  - `expired` copies (idle 4 h, or before a reboot) are taken by the next open; nothing to do.
+- A closed or handed-on session answers `coordinator.closed` or `coordinator.notFound`: the agent opens a new one.
 
 **Publication budget.** Every `ghidra merge` of a copy that is behind the latest version holds the program's
 check-in lock while Ghidra merges whole versions: about 40 s for a 200 MB program, one publication at a time.
-Every new session downloads and writes the whole program. So for one program:
-- keep each agent in its own session for the whole run;
+A new session without a free copy to take downloads and writes the whole program. So for one program:
+- close sessions when done, without `--release`, so their copies are reused;
 - merge once per several items, not per item; plan at most ~60 publications per hour across all agents;
 - use about 5–8 parallel authors;
 - keep free disk space for sessions × program size and the check-ins.
