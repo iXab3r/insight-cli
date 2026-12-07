@@ -32,10 +32,16 @@ with these points gave about twice the confirmed fields:
    the untried leads.
 5. Keep the evidence standard: one readable piece of evidence on the item's own path; a different worker reviews.
 6. Ask for a per-item attempt log (leads tried, dead end) so stalls are visible.
-For many agents: plan tasks centrally and give each agent its task ids to `work claim`. Each agent opens with
-`ghidra open --target T --session new`, publishes with `ghidra merge` and ends with `ghidra close` (not `--release`):
-the next `--session new` on this machine takes that closed copy and updates it to the latest version instead of
-downloading the whole program. A copy with unpublished changes is not handed on; it stays with its session.
+For many agents: plan tasks centrally and give each agent its task ids to `work claim`. Working copies:
+- Brief every agent: `ghidra open --target T --session new` per task, `ghidra merge`, then `ghidra close`, never
+  `--release`. The next `--session new` on that machine takes the closed copy and updates it instead of
+  downloading the whole program, so the number of copies stays near the number of agents working at once.
+- An agent publishes or discards before `close`: unpublished edits keep the copy `aside` with its session.
+- Check `sessions list` before a run, and after a reboot or a crashed agent:
+  - `aside` copies hold someone's unpublished edits (`keptAsideReason`): reopen that session, `merge` or discard,
+    then `close`;
+  - `expired` copies (idle 4 h, or before a reboot) are taken by the next open; nothing to do.
+- A closed or handed-on session answers `coordinator.closed` or `coordinator.notFound`: the agent opens a new one.
 
 **Publication budget.** Every `ghidra merge` of a copy that is behind the latest version holds the program's
 check-in lock while Ghidra merges whole versions: about 40 s for a 200 MB program, one publication at a time.
