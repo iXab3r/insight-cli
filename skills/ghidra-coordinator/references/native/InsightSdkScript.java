@@ -14,9 +14,12 @@ public class InsightSdkScript extends GhidraScript {
             JsonObject p=request.getAsJsonObject("parameters");String operation=request.get("operation").getAsString().substring(5);
             Object value;
             if(operation.equals("changes")){
-                var file=currentProgram.getDomainFile().getParent().getProjectData().getFile(p.get("peer_program").getAsString());
-                if(file==null)throw new IllegalArgumentException("Owned peer snapshot is absent");
-                peer=(Program)file.getReadOnlyDomainObject(consumer,-1,monitor);value=InsightSdkTools.compare(currentProgram,peer,p,monitor);
+                // The base version comes from the repository the working copy is checked out from, without a copy of it.
+                if(p.has("base_version"))peer=(Program)currentProgram.getDomainFile().getReadOnlyDomainObject(consumer,p.get("base_version").getAsInt(),monitor);
+                else{var file=currentProgram.getDomainFile().getParent().getProjectData().getFile(p.get("peer_program").getAsString());
+                    if(file==null)throw new IllegalArgumentException("Owned peer snapshot is absent");
+                    peer=(Program)file.getReadOnlyDomainObject(consumer,-1,monitor);}
+                value=InsightSdkTools.compare(currentProgram,peer,p,monitor);
             } else if(request.has("write")&&request.get("write").getAsBoolean())value=InsightSdkTools.mutate(currentProgram,operation,p,monitor);
             else value=InsightSdkTools.read(currentProgram,operation,p,monitor);
             println("INSIGHT_QUERY:"+new GsonBuilder().serializeNulls().create().toJson(Map.of("value",value)));

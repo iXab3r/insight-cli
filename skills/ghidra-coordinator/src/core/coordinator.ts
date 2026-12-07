@@ -355,14 +355,14 @@ export class Coordinator {
     });
   }
   /** Writes the version the working copy is based on (or `version`) from the repository as a GZF at `output`. Needs the hub. */
-  async exportBase(s:Scope,output:string,version?:number):Promise<{version:number;output:string}> {
+  /** Ghidra's checkout state of a context's working copy: its version and whether it holds changes. */
+  async checkoutState(s:Scope):Promise<{version:number;modified:boolean}> {
     try{
       const record=await this.use(s);const {native,ref}=await this.repository(record.project);
-      if(!native.exportVersion)failure('coordinator.unsupported','This native layer cannot export repository versions.');
-      const base=version??(await native.status(ref,this.copy(record))).version;
-      if(!base)failure('coordinator.notFound','The working copy has no checkout to compare with.',{...s});
-      await mkdir(dirname(output),{recursive:true});
-      return {version:(await native.exportVersion(ref,programPath(s.target),base,output)).version,output};
+      // With the running worker's unsaved edits, as ghidra status reports them.
+      const status=await this.modified(s,await native.status(ref,this.copy(record)));
+      if(!status.version)failure('coordinator.notFound','The working copy has no checkout to compare with.',{...s});
+      return {version:status.version,modified:status.modified};
     }catch(error){throw this.surface(error);}
   }
   /** Saves every running worker of a session into its working copy. */

@@ -20,7 +20,6 @@ export class FeatureNative implements NativeGhidra {
   readonly base=new FakeNative();
   readonly requests:Recorded[]=[];
   readonly helpers:{main:string;request:Record<string,unknown>}[]=[];
-  readonly exported:{repository:string;programPath:string;version:number;output:string}[]=[];
   readonly loaders:unknown[]=[];
   readonly traces:Record<string,unknown>[]=[];
   readonly replies=new Map<string,Reply>();
@@ -40,9 +39,6 @@ export class FeatureNative implements NativeGhidra {
     const value=this.helperReply(main,request);
     if(request.output)await writeFile(String(request.output),'native output');
     return value;
-  }
-  async exportVersion(repository:RepositoryRef,programPath:string,version:number,output:string){
-    this.exported.push({repository:repository.repository,programPath,version,output});await writeFile(output,'version '+version);return {version};
   }
   /** Script calls answered by default: INSIGHT_QUERY helpers echo their operation, InsightPlugins lists nothing. */
   private script(p:Record<string,unknown>){

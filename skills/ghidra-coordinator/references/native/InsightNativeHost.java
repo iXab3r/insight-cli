@@ -53,7 +53,7 @@ public final class InsightNativeHost {
     static final java.util.concurrent.atomic.AtomicInteger running=new java.util.concurrent.atomic.AtomicInteger();
     /** Set by requests that write working copies or projects (see releaseLeftovers). */
     static final java.util.concurrent.atomic.AtomicBoolean wrote=new java.util.concurrent.atomic.AtomicBoolean();
-    static final Set<String> READS=Set.of("status","exists","export");
+    static final Set<String> READS=Set.of("status","exists");
     /**
      * After a save or a checkout update Ghidra starts a background "Pre-Save" copy of the database on a buffer file nobody
      * else holds (LocalManagedBufferFile.saveCompleted -> setReadOnly; PrivateDatabase.updateCheckoutCopy closes only its

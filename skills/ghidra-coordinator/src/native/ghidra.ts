@@ -32,10 +32,6 @@ export class JvmNativeGhidra implements NativeGhidra {
   get java(){return this.runtime.java;}
   get extensionRoots(){return this.runtime.extensionRoots??[];}
   helper(main:string,request:Record<string,unknown>){return runHelper(this.host,main,request);}
-  async exportVersion(repository:RepositoryRef,programPath:string,version:number,output:string){
-    const result=await runOperation(this.host,this.runtime,{operation:'export',...repositoryRequest(repository),programPath,version,output:resolve(output)});
-    return {version:result.version as number};
-  }
   private copy(operation:string,repository:RepositoryRef,copy:WorkingCopy,extra:Record<string,unknown>={}){
     return runOperation(this.host,this.runtime,{operation,...repositoryRequest(repository),root:resolve(copy.root),programPath:copy.programPath,...extra});
   }

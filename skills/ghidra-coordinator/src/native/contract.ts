@@ -63,8 +63,6 @@ export interface NativeGhidra {
   readonly extensionRoots?:readonly string[];
   /** Runs one file-level helper (InsightSdkFiles, InsightFunctionDatabases, InsightVersionTracking) in the native host; returns its value. */
   helper?(main:string,request:Record<string,unknown>):Promise<unknown>;
-  /** Writes version `version` (0 = latest) of programPath from the repository as a packed GZF file. */
-  exportVersion?(repository:RepositoryRef,programPath:string,version:number,output:string):Promise<{version:number}>;
   /** True if the program exists in the repository. */
   exists(repository:RepositoryRef,programPath:string):Promise<boolean>;
   /**

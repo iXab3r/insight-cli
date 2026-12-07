@@ -84,14 +84,17 @@ test('formats, type archives, libraries and capabilities run file-level helpers 
 
 test('changes compare diffs the working copy against its base version, or another context, inside the worker',async t=>{
   const w=await world(t),a=await w.open('a.exe'),b=await w.open('b.exe');
+  // An unchanged copy equals its base: the worker is not asked.
+  const before=w.native.requests.length;
+  assert.deepEqual((await w.json(['ghidra','changes','compare',...a.selected])).value,{base_version:1,categories:[],complete:true,read_only:true});
+  assert.equal(w.native.requests.length,before);
+  for(const copy of w.native.base.copies.values())copy.modified=true;
+  // A changed copy: the worker opens the base version from its repository (no export, no imported peer) and diffs there.
   const base=await w.json(['ghidra','changes','compare',...a.selected,'--categories','["bytes"]']);
-  assert.deepEqual(w.native.exported.map(e=>[e.programPath,e.version]),[['/'+a.target+'.bin',1]]);
   const value=base.value as Record<string,any>;
-  assert.equal(value.helper,'InsightSdkScript');assert.equal(value.operation,'/sdk/changes');assert.match(value.parameters.peer_program,/^\/__insight_peer_[a-f0-9]{32}$/);
-  assert.deepEqual(value.parameters.categories,['bytes']);assert.equal(base.other,'base');
-  const peer=value.parameters.peer_program,paths=w.native.requests.map(r=>r.path);
-  assert.deepEqual(paths.filter(p=>['/import_program','/open_program','/close_program','/delete_file'].includes(p)),['/import_program','/open_program','/close_program','/delete_file']);
-  assert.equal(w.native.requests.find(r=>r.path==='/delete_file')!.parameters.filePath,peer);
+  assert.equal(value.helper,'InsightSdkScript');assert.equal(value.operation,'/sdk/changes');assert.equal(value.base_version,1);
+  assert.deepEqual(value.parameters,{categories:['bytes'],base_version:1});assert.equal(base.other,'base');
+  assert.deepEqual(w.native.requests.map(r=>r.path).filter(p=>['/export_program','/import_program','/open_program','/close_program','/delete_file'].includes(p)),[]);
   const other=await w.json(['ghidra','changes','compare',...a.selected,'--other-target',b.target,'--other-session',b.session]);
   assert.deepEqual(other.other,{session:b.session,target:b.target});
   assert.ok(w.native.requests.some(r=>r.path==='/export_program'&&r.program==='/'+b.target+'.bin'),'the other context exports its working copy');

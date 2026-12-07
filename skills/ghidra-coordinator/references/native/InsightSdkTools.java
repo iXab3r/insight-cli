@@ -257,6 +257,15 @@ public class InsightSdkTools {
         if(Objects.equals(before,after))return;
         Map<String,Object> row=new LinkedHashMap<>();row.put("address",at.toString());row.put("field",field);row.put("before",before);row.put("after",after);changes.add(row);
     }
+    /** Addresses this checkout changed since its version: Ghidra's change set, plus the addresses of changed and added symbols. */
+    private static AddressSet changed(Program copy,Program base){
+        ProgramChangeSet changes=copy.getChanges();AddressSet set=new AddressSet(changes.getAddressSet());
+        for(long[] ids:List.of(changes.getSymbolChanges(),changes.getSymbolAdditions()))for(long id:ids){
+            Symbol s=copy.getSymbolTable().getSymbol(id);if(s==null)s=base.getSymbolTable().getSymbol(id);
+            if(s!=null&&s.getAddress().isMemoryAddress())set.add(s.getAddress());
+        }
+        return set;
+    }
     public static Object compare(Program first,Program second,JsonObject p,TaskMonitor monitor) throws Exception {
         Map<String,Integer> categories=new LinkedHashMap<>();categories.put("bytes",ProgramDiffFilter.BYTE_DIFFS);categories.put("code_units",ProgramDiffFilter.CODE_UNIT_DIFFS);
         categories.put("comments",ProgramDiffFilter.COMMENT_DIFFS);categories.put("symbols",ProgramDiffFilter.SYMBOL_DIFFS);categories.put("functions",ProgramDiffFilter.FUNCTION_DIFFS);
@@ -264,7 +273,9 @@ public class InsightSdkTools {
         JsonArray requested=p.has("categories")?p.getAsJsonArray("categories"):new Gson().toJsonTree(List.copyOf(categories.keySet())).getAsJsonArray();
         if(requested.isEmpty()||requested.size()>categories.size())throw new IllegalArgumentException("Select 1–8 diff categories");
         List<Object> rows=new ArrayList<>();
-        ProgramDiff diff=new ProgramDiff(first,second);
+        // Against the base version only what this checkout changed can differ: Ghidra's own change set bounds the diff, so a
+        // large program is not compared address by address (a whole-program diff of a big target outlasts the 300 s helper limit).
+        ProgramDiff diff=p.has("base_version")?new ProgramDiff(first,second,changed(first,second)):new ProgramDiff(first,second);
         for(JsonElement item:requested){String category=item.getAsString();Integer filter=categories.get(category);if(filter==null)throw new IllegalArgumentException("Unknown diff category");
             AddressSetView differences=diff.getDifferences(new ProgramDiffFilter(filter),monitor);List<Object> ranges=new ArrayList<>();
             for(AddressRange range:differences.getAddressRanges())ranges.add(Map.of("start",range.getMinAddress().toString(),"end",range.getMaxAddress().toString(),"length",Long.toUnsignedString(range.getLength())));
