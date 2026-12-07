@@ -164,28 +164,34 @@ export class Research {
     const native=await this.native();if(!native.ghidraHome)fail('configuration','The native layer does not expose its installation.');
     return scriptInventory(native.ghidraHome,await this.core.copyRoot(selected),filter,limit,offset,[...native.extensionRoots??[]]);
   }
-  /** A GZF of `other` (another context, or this copy's base version) imported next to the selected program for one comparison. */
-  private async peer<T>(selected:Scope,other:Scope|'base',action:(worker:NativeWorker,peer:string,base?:number)=>Promise<T>):Promise<T> {
-    if(other!=='base'&&other.session===selected.session&&other.target===selected.target)fail('invalid','Select two different contexts, or omit --other-target to compare with the base version.');
+  /** A GZF of another context imported next to the selected program for one comparison. */
+  private async peer<T>(selected:Scope,other:Scope,action:(worker:NativeWorker,peer:string)=>Promise<T>):Promise<T> {
+    if(other.session===selected.session&&other.target===selected.target)fail('invalid','Select two different contexts, or omit --other-target to compare with the base version.');
     await this.core.use(selected);
     const directory=await this.core.copyScratch(selected),gzf=join(directory,'peer.gzf');
     try{
-      const base=other==='base'?(await this.core.exportBase(selected,gzf)).version:(await this.core.exportProgram(other,gzf),undefined);
-      return await this.core.withWorker(selected,worker=>withPeer(worker,gzf,peer=>action(worker,peer,base)));
+      await this.core.exportProgram(other,gzf);
+      return await this.core.withWorker(selected,worker=>withPeer(worker,gzf,peer=>action(worker,peer)));
     }finally{await rm(directory,{recursive:true,force:true}).catch(()=>{});}
+  }
+  /** Only categories that changed (or could not be compared in full); agents read the empty ones as noise. */
+  private changes(value:unknown){
+    const changes=object(value),empty=(v:unknown)=>!Array.isArray(v)||v.length===0;
+    return {...changes,categories:Array.isArray(changes.categories)?changes.categories.filter(c=>{const v=object(c);return v.complete!==true||!empty(v.ranges)||!empty(v.changes);}):changes.categories};
   }
   /** Read-only comparison of two contexts, or of a context with its base version (`/sdk/changes` only). */
   async crossRead(selected:Scope,other:Scope|'base',operation:string,parameters:Record<string,unknown>):Promise<unknown> {
-    if(other==='base'&&operation!=='/sdk/changes')fail('invalid','Only changes compare can use the base version.');
-    return this.peer(selected,other,async(worker,peer,base)=>{
-      const program=worker.program??'/'+selected.target+'.bin',otherScope=other==='base'?selected:other;
-      // The base version compared against, so `before` values can be placed in history.
-      if(operation==='/sdk/changes'){
-        // Only categories that changed (or could not be compared in full); agents read the empty ones as noise.
-        const changes=object(await nativeQuery(worker,operation,{...parameters,peer_program:peer})),empty=(v:unknown)=>!Array.isArray(v)||v.length===0;
-        const categories=Array.isArray(changes.categories)?changes.categories.filter(c=>{const v=object(c);return v.complete!==true||!empty(v.ranges)||!empty(v.changes);}):changes.categories;
-        return {...(base===undefined?{}:{base_version:base}),...changes,categories};
-      }
+    if(other==='base'){
+      if(operation!=='/sdk/changes')fail('invalid','Only changes compare can use the base version.');
+      // An unchanged copy equals its base version. Otherwise the worker opens the base version from the repository and
+      // diffs only what Ghidra's change set of this checkout names; `before` values are placed in history by base_version.
+      const checkout=await this.core.checkoutState(selected);
+      if(!checkout.modified)return {base_version:checkout.version,categories:[],complete:true,read_only:true};
+      return {base_version:checkout.version,...this.changes(await this.core.withWorker(selected,worker=>nativeQuery(worker,operation,{...parameters,base_version:checkout.version})))};
+    }
+    return this.peer(selected,other,async(worker,peer)=>{
+      if(operation==='/sdk/changes')return this.changes(await nativeQuery(worker,operation,{...parameters,peer_program:peer}));
+      const program=worker.program??'/'+selected.target+'.bin';
       let routing:Record<string,string>;
       if(operation==='/diff_functions')routing={program_a:program,program_b:peer};
       else if(operation==='/compare_programs_documentation')routing={program};
@@ -193,10 +199,10 @@ export class Research {
       else fail('invalid','Unsupported cross-target comparison.');
       const value=object(await worker.request('GET',operation,{...parameters,...routing}));
       if(operation==='/compare_programs_documentation'&&Array.isArray(value.programs)){
-        value.programs=value.programs.map(raw=>{const row=object(raw),who=row.path===program?selected:otherScope;
+        value.programs=value.programs.map(raw=>{const row=object(raw),who=row.path===program?selected:other;
           const {name:_n,path:_p,is_current:_c,...counts}=row;return {...who,...counts};});
       }
-      return logicalPrograms(value,new Map([[program,selected],['program',selected],[peer,otherScope],[peer.slice(1),otherScope]]));
+      return logicalPrograms(value,new Map([[program,selected],['program',selected],[peer,other],[peer.slice(1),other]]));
     });
   }
   /** Copies documentation from another context into this working copy (Ghidra's merge_program_documentation). */

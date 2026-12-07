@@ -142,7 +142,7 @@ export class NativeHost {
 }
 
 /** Operations that stage files (a temporary Ghidra project, the input copy) in a private scratch directory. */
-const scratchOperations=new Set(['import','export']);
+const scratchOperations=new Set(['import']);
 /** Runs one InsightWcOps request in the host; import and export get a private scratch directory. */
 export async function runOperation(host:NativeHost,r:NativeRuntime,request:Record<string,unknown>):Promise<Record<string,unknown>>{
   let temp:string|undefined;

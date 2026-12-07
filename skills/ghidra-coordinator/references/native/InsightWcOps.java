@@ -321,21 +321,6 @@ public final class InsightWcOps {
         catch(Exception invalid){throw new Refusal("invalid","Image base "+hex+" cannot be applied: "+invalid.getMessage());}
         finally{program.endTransaction(tx,ok);}
     }
-    /** Writes one repository version of the program as a packed file. */
-    static Map<String,Object> export(JsonObject q)throws Exception {
-        String path=text(q,"programPath");RepositoryAdapter repository=repository(q);Project project=null;
-        try{
-            var item=repository.getItem(parent(path),leaf(path));
-            if(item==null)throw new Refusal("not_found","Program "+path+" does not exist in repository "+repository.getName());
-            int version=q.has("version")&&q.get("version").getAsInt()>0?q.get("version").getAsInt():item.getVersion();
-            if(version>item.getVersion())throw new Refusal("not_found","Version "+version+" of "+path+" does not exist");
-            project=new Manager().createProject(new ProjectLocator(Path.of(text(q,"temp")).toAbsolutePath().toString(),"export"),repository,false);
-            DomainFile file=file(project,path);if(file==null)throw new Refusal("not_found","Program "+path+" is not visible in the repository");
-            Object consumer=new Object();DomainObject program=file.getReadOnlyDomainObject(consumer,version,MONITOR);
-            try{program.saveToPackedFile(Path.of(text(q,"output")).toFile(),MONITOR);}finally{program.release(consumer);}
-            return Map.of("version",version);
-        }finally{if(project!=null)project.close();repository.disconnect();}
-    }
     /** After a refused publish: removes this user's stages of the program that interrupted imports left behind. */
     static void sweepStages(RepositoryAdapter repository,String folderPath,String prefix,Exception refused){
         try{
@@ -544,7 +529,6 @@ public final class InsightWcOps {
         String operation=text(q,"operation");
         if(operation.equals("exists"))return exists(q);
         if(operation.equals("import"))return importPublish(q);
-        if(operation.equals("export"))return export(q);
         return copy(q,operation);
     }
     public static void main(String[] args){
