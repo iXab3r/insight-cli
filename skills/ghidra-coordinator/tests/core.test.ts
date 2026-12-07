@@ -398,3 +398,15 @@ test('a pooled copy Ghidra cannot update is kept aside; an unavailable hub fails
   assert.notEqual(await a.copyRoot(next),await a.copyRoot(first));
   w.native.adopt=adopt;
 });
+
+test('a transient failure leaves a pooled copy free and the open checks out; a handed-out copy keeps none of its holder\'s mode (#201)',async t=>{
+  const w=await world(t),a=w.machine('a');
+  const first=scopeOf(await a.open({file:w.file.path,session:'new',mode:'gui'}));await a.close(first);
+  const adopt=w.native.adopt.bind(w.native);
+  w.native.adopt=async()=>{throw Object.assign(new Error('connection reset'),{code:'native.failed'});};
+  const checkouts=w.native.checkouts,other=scopeOf(await a.open({target:first.target,session:'new'}));
+  assert.equal(w.native.checkouts,checkouts+1);assert.equal((await a.contexts()).find(r=>r.session===first.session)?.lease,'free');
+  await a.close(other);w.native.adopt=adopt;
+  const taken=await a.open({target:first.target,session:'new'});
+  assert.equal(taken.mode,'headless','the GUI mode of an earlier holder is not inherited');
+});

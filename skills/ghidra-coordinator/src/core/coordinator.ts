@@ -2,7 +2,7 @@
 // receipts, request ids or tokens. Every command reads that truth and acts on it, so repeating one converges.
 import {createHash,randomBytes} from 'node:crypto';
 import {createReadStream} from 'node:fs';
-import {copyFile,mkdir,mkdtemp,readdir,readFile,rename,rm,rmdir,stat,utimes,writeFile} from 'node:fs/promises';
+import {copyFile,mkdir,mkdtemp,readdir,readFile,rename,rm,stat,utimes,writeFile} from 'node:fs/promises';
 import {uptime} from 'node:os';
 import {basename,dirname,join} from 'node:path';
 import {CliError} from '@eyeauras/cli-factory';
@@ -94,7 +94,10 @@ export class Coordinator {
   /** The record's working copy; a record of an older version keeps its copy at `contexts/<session>/<target>`. */
   private copy(r:Scope&{copy?:string}):WorkingCopy{return {root:r.copy?join(this.o.analysis,r.copy):this.paths.context(r.session,r.target),programPath:programPath(r.target)};}
   /** The working copy of a context, from its record. */
-  private async copyOf(s:Scope):Promise<WorkingCopy>{return this.copy((await this.record(s))??s);}
+  private async copyOf(s:Scope):Promise<WorkingCopy>{
+    const record=await this.record(s);if(!record)failure('coordinator.notFound','No context for this session and target.',{...s});
+    return this.copy(record);
+  }
   private recordPath(s:Scope){return join(this.paths.contexts,s.session,s.target+'.json');}
   /** Commands on one context run one at a time; other contexts are independent. */
   private async ordered<T>(s:Scope,action:()=>Promise<T>):Promise<T> {
@@ -227,11 +230,12 @@ export class Coordinator {
       const opened=await this.ordered(s,async()=>{
         // A new session takes a free pooled copy of this program when there is one; otherwise it checks out (#201).
         const handed=input.session==='new'?await this.handOut(s,project.id,native,ref):undefined;
-        const previous=await this.record(s),mode=input.mode??previous?.mode??'headless',key=this.key(s),current=this.running.get(key);
+        // A handed-out copy brings only its copy: mode and openedAt are the new session's own.
+        const previous=await this.record(s),own=handed?undefined:previous,mode=input.mode??own?.mode??'headless',key=this.key(s),current=this.running.get(key);
         if(current&&current.mode!==mode)await this.stopWorker(s);
         const copy=previous?previous.copy:'copies/'+target.id+'/'+randomBytes(6).toString('hex');
         // Reopening clears keptAside: the holder publishes or discards, and its next close returns the copy to the pool.
-        const record:ContextRecord={session,target:target.id,name:target.name,sha256:target.sha256,mode,openedAt:previous&&!previous.closedAt?previous.openedAt:new Date().toISOString(),
+        const record:ContextRecord={session,target:target.id,name:target.name,sha256:target.sha256,mode,openedAt:own&&!own.closedAt?own.openedAt:new Date().toISOString(),
           project:projectName,projectId:project.id,...(copy===undefined?{}:{copy})};
         // A running worker holds the copy, which is checked out already: reopening only reads its status and keeps the worker.
         const reuse=this.running.has(key),status=reuse?await this.modified(s,await native.status(ref,this.copy(record))):handed??await native.checkout(ref,this.copy(record));
@@ -255,24 +259,30 @@ export class Coordinator {
   private async handOut(s:Scope,projectId:string,native:NativeGhidra,ref:RepositoryRef):Promise<CheckoutStatus|undefined>{
     if(!native.adopt)return;
     const free=(r:{lease?:LeaseState})=>r.lease==='free'||r.lease==='expired';
-    const candidates=(await this.contexts()).filter(r=>r.target===s.target&&r.projectId===projectId&&free(r)&&!this.queues.has(this.key(r)))
-      .sort((x,y)=>y.lastUse.localeCompare(x.lastUse));
+    // The pool never blocks work: anything but an unavailable hub (which a checkout needs too) moves on to the next
+    // candidate, and in the end to a new checkout.
+    const onward=(error:unknown)=>{if(hubCode(error)==='hub.unavailable')throw error;return undefined;};
+    const candidates=await this.contexts().then(all=>all.filter(r=>r.target===s.target&&r.projectId===projectId&&free(r)&&!this.queues.has(this.key(r)))
+      .sort((x,y)=>y.lastUse.localeCompare(x.lastUse)),onward)??[];
     for(const candidate of candidates){
       const status=await this.ordered(candidate,async()=>{
         // Another open may have taken it, or its holder used it, while this one waited.
         const record=await this.record(candidate);if(!record)return;
         const lastUse=await stat(this.recordPath(candidate)).then(st=>st.mtimeMs,()=>undefined);
         if(lastUse===undefined||!free({lease:this.lease(record,lastUse)}))return;
-        let adopted:CheckoutStatus;
-        try{adopted=await native.adopt!(ref,this.copy(record));}
+        const copy=this.copy(record);let adopted:CheckoutStatus;
+        try{adopted=await native.adopt!(ref,copy);}
         catch(error){
-          if(hubCode(error)==='hub.unavailable')throw error;
+          // Ghidra's refusal (unpublished changes or local files, no checkout or project, an Update it could not do)
+          // keeps the copy with its session; a transient failure leaves it free for the next open.
+          if(!['native.modified','native.invalid','native.not_found'].includes(String((error as {code?:unknown}).code)))throw error;
           await this.save({...record,keptAside:{reason:error instanceof Error?error.message:String(error),at:new Date().toISOString()}});return;
         }
         await mkdir(dirname(this.recordPath(s)),{recursive:true});await rename(this.recordPath(candidate),this.recordPath(s));
-        await rmdir(dirname(this.recordPath(candidate))).catch(()=>{});
+        // The previous session's scratch and staged debugger runs are not the new holder's.
+        for(const leftover of ['tmp','debugger-run'])await rm(join(copy.root,leftover),{recursive:true,force:true}).catch(()=>{});
         return adopted;
-      });
+      }).catch(onward);
       if(status)return status;
     }
   }

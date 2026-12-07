@@ -233,14 +233,14 @@ function coreCommands(owner:Owner,options:Options):CommandDefinition[] {
       },{permission:Permission.ReadOnly,options:scoped.map(({required:_,...option})=>option)}),
     ]),
     command('merge','Publish the working copy with Ghidra\'s merge; an unmodified copy returns unchanged',({options:o},c)=>core(c).merge(scope(o),{...(o.comment===undefined?{}:{comment:text(o.comment,4096)}),close:Boolean(o.close)}),
-      {permission:Permission.Update,options:[...scoped,{flags:'--comment <text>',description:'Check-in comment'},{flags:'--close',description:'Release the working copy after publishing'}]}),
+      {permission:Permission.Update,options:[...scoped,{flags:'--comment <text>',description:'Check-in comment'},{flags:'--close',description:'Close after publishing; the copy stays for the next --session new'}]}),
     command('refresh','Merge newer published versions into the working copy',({options:o},c)=>core(c).refresh(scope(o)),{permission:Permission.Update,options:scoped}),
     command('changes','Local changes of a working copy',[
       command('discard','Drop local changes and check out the latest version again',({options:o},c)=>core(c).discard(scope(o)),{permission:'Destructive',options:scoped}),
     ]),
-    command('close','Stop the context worker; --release also ends the checkout and deletes the copy',({options:o},c)=>core(c).close(scope(o),{release:Boolean(o.release),force:Boolean(o.force)}),
+    command('close','Stop the context worker; the copy stays for the next --session new. --release ends the checkout and deletes the copy',({options:o},c)=>core(c).close(scope(o),{release:Boolean(o.release),force:Boolean(o.force)}),
       {permission:Permission.Update,options:[...scoped,{flags:'--release',description:'End the checkout and delete the working copy'},{flags:'--force',description:'With --release, discard unpublished changes'}]}),
-    command('gc','Release unmodified copies of closed contexts and of contexts idle for a day, and cached binaries no open context uses (open runs it hourly)',({options:o},c)=>core(c).gc({dryRun:Boolean(o.dryRun)}),
+    command('gc','Release unmodified copies, closed or open, unused for a day, and cached binaries no open context uses (open runs it hourly)',({options:o},c)=>core(c).gc({dryRun:Boolean(o.dryRun)}),
       {permission:Permission.Update,options:[{flags:'--dry-run',description:'Report what would be removed'}]}),
   ];
 }

@@ -228,7 +228,8 @@ own order, one native step (`adopt`) decides:
 - unpublished changes, Ghidra recovery data, or files only the copy holds (context scripts, other programs):
   refused; the copy is marked `aside` with the reason and stays with its session;
 - otherwise Ghidra's Update of the clean checkout, which takes only the buffers changed since the copy's version;
-  the record moves to the new session, with the same copy and checkout.
+  the record moves to the new session, with the same copy and checkout, and the session's own mode (headless
+  unless `--mode`); the previous holder's `tmp/` and `debugger-run/` are removed.
 
 When no copy is taken, `open` checks out as before. An unavailable hub fails the `open` and leaves the copy free.
 Copies live under `copies/<target>/<id>` in the profile's analysis directory, independent of sessions, so a
@@ -243,7 +244,8 @@ session reopened by id after its copy was handed on gets a new copy, never the o
 | An agent keeps using a closed or handed-on session | `coordinator.closed` or `coordinator.notFound`; it never reaches the new holder's copy. |
 | An agent closes a copy with unpublished edits | `close` succeeds; the next hand-out marks it `aside`. Reopen that session (`ghidra open --session S --target T`), then `merge` or `changes discard`, and `close`: the copy rejoins the pool. |
 | Two agents open at once | They never get the same copy: one takes it, the other another copy or a new checkout. |
-| A copy cannot be updated | It is marked `aside`; the agent gets another copy or a new checkout. |
+| Ghidra cannot update a copy | It is marked `aside`; the agent gets another copy or a new checkout. |
+| A transient failure (server, JVM, disk) during a hand-out | The copy stays free; the agent gets another copy or a new checkout. The pool never fails an `open` that a checkout could serve. |
 
 ### Cleanup
 
