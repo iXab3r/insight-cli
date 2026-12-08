@@ -12,6 +12,7 @@ const networkCodes=new Set([
 ]);
 const names=new Set(['Error','TypeError','RangeError','SyntaxError','AggregateError','AbortError','TimeoutError']);
 const errorCodes=new Set([
+ 'hub.unavailable','hub.refused','hub.incompatible','hub.not_found','hub.invalid','hub.runtime_mismatch','hub.runtime_missing',
  'coordinator.credentials','coordinator.idempotency','coordinator.unsupported','audit.unavailable','audit.invalid','storage.aliases','storage.binding','storage.busy','storage.capacity','storage.changed','storage.configuration','storage.data','storage.destination','storage.journal','storage.limit','storage.link','storage.missing','storage.path','storage.pending','storage.repair','storage.retention','storage.type','storage.unavailable','storage.verification','storage.volume',
  'coordinator.transport','coordinator.timeout','coordinator.cancelled','coordinator.remote','coordinator.malformed',
  'coordinator.limit','coordinator.schema','coordinator.binding','coordinator.unknown','coordinator.blocked',

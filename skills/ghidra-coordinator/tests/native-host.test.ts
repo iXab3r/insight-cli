@@ -4,6 +4,7 @@ import {mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {NativeHost} from '../src/native/host.js';
+import {mergeAudit} from '../src/merge-audit.js';
 import {JvmNativeGhidra} from '../src/native/ghidra.js';
 
 // The host protocol against a stand-in process: what InsightNativeHost does, without Ghidra.
@@ -16,6 +17,7 @@ rl.on('line',line=>{
   const done=v=>{send({id:q.id,...v});running--;if(closing&&!running)process.exit(0);};
   if(mode==='crash'){process.stderr.write('java.lang.OutOfMemoryError: boom\\n');process.exit(3);}
   if(mode==='hang')return;
+  if(q.request?.traceMerge)setTimeout(()=>send({id:q.id,phase:'checkin',data:{baseVersion:q.request.value}}),q.request.delay/2);
   if(q.request?.operation==='import')return setTimeout(()=>done({value:{state:'published',version:++imports}}),300);
   if(mode==='refuse')return done({error:'busy',message:'open in a worker'});
   if(mode==='doubt')return done({value:{echo:'conflict',pid:process.pid},recycle:true});
@@ -24,6 +26,16 @@ rl.on('line',line=>{
 rl.on('close',()=>{closing=true;if(!running)process.exit(0);});
 `;
 const runtime=(temp:string)=>({java:'unused',ghidraHome:'unused',classpath:'',jvm:[],user:'u',temp});
+
+test('concurrent check-in progress follows the request that sent it',async t=>{
+  const {op}=await fixture(t);
+  const check=async(value:number,delay:number)=>{
+    const seen:unknown[]=[];
+    await mergeAudit.run((phase,data)=>seen.push([phase,data]),()=>op({operation:'checkin',value,delay}));
+    assert.deepEqual(seen,[['checkin',{baseVersion:value}]]);
+  };
+  await Promise.all([check(1,60),check(2,10)]);
+});
 
 async function fixture(t:{after:(f:()=>Promise<void>)=>void},idleMs=60_000){
   const dir=await mkdtemp(join(tmpdir(),'insight-host-')),script=join(dir,'stand-in.cjs');await writeFile(script,STAND_IN);

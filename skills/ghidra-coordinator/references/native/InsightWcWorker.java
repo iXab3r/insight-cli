@@ -63,24 +63,24 @@ public final class InsightWcWorker {
         ServerInfo bound=repository.getServerInfo();
         // A new address needs a re-bind, which reopens the project: the owner does that with the program closed.
         if(!bound.getServerName().equalsIgnoreCase(InsightWcOps.text(q,"host"))||bound.getPortNumber()!=q.get("port").getAsInt()
-            ||!repository.getName().equals(InsightWcOps.text(q,"repository")))return Map.of("state","reopen");
+            ||!repository.getName().equals(InsightWcOps.text(q,"repository")))return InsightWcOps.reopen("repository-rebind");
         try{if(!repository.isConnected())repository.connect();}
         catch(IOException unreachable){throw new InsightWcOps.Refusal("unavailable","Ghidra Server "+bound+" is not reachable");}
         if(!repository.isConnected())throw new InsightWcOps.Refusal("unavailable","Ghidra Server "+bound+" is not reachable");
         DomainFile file=InsightWcOps.file(project,path);
         if(file==null||!file.isCheckedOut())throw new InsightWcOps.Refusal("not_found","The working copy has no checkout");
         // Unsaved changes would be left out of the check-in; with an open transaction Ghidra refuses to move the open program.
-        if(file.isChanged())return Map.of("state","reopen");
+        if(file.isChanged())return InsightWcOps.reopen("unsaved-changes");
         try{
             return switch(InsightWcOps.text(q,"operation")){
                 case "checkin"->InsightWcOps.checkin(project,repository,file,path,InsightWcOps.text(q,"comment"),true);
                 case "update"->InsightWcOps.update(project,repository,file,path);
                 default->throw new InsightWcOps.Refusal("invalid","Unknown worker operation");
             };
-        }catch(FileInUseException busy){return Map.of("state","reopen");}
+        }catch(FileInUseException busy){return InsightWcOps.reopen("file-in-use");}
     }
-    static Map<String,Object> reply(Project project,String path,String line){
-        try{return operate(project,path,JsonParser.parseString(line).getAsJsonObject());}
+    static Map<String,Object> reply(Project project,String path,String line,PrintStream out){
+        try{JsonObject q=JsonParser.parseString(line).getAsJsonObject();return InsightWcOps.traced(q,out,null,()->operate(project,path,q));}
         catch(InsightWcOps.Refusal refusal){return Map.of("error",refusal.code,"message",refusal.getMessage());}
         catch(Throwable failure){failure.printStackTrace(System.err);
             return Map.of("error","failed","message",InsightWcOps.describe(failure));}
@@ -141,7 +141,7 @@ public final class InsightWcWorker {
             out.println("INSIGHT_WC_READY "+InsightWcOps.GSON.toJson(ready));out.flush();
             try(var input=new BufferedReader(new InputStreamReader(System.in,StandardCharsets.UTF_8))){
                 for(String line;(line=input.readLine())!=null&&!line.trim().equals("stop");)
-                    if(line.trim().startsWith("{")){out.println("INSIGHT_WC_REPLY "+InsightWcOps.GSON.toJson(reply(active[0],path,line)));out.flush();}
+                    if(line.trim().startsWith("{")){out.println("INSIGHT_WC_REPLY "+InsightWcOps.GSON.toJson(reply(active[0],path,line,out)));out.flush();}
             }catch(IOException closed){/* The owner is gone: stop as if asked. */}
             stop.run();
             // Leave Ghidra Server now instead of when its RMI lease of this client expires.

@@ -1,6 +1,7 @@
 // The long-lived Ghidra JVMs of a native layer (#161): working-copy operations and file-level helpers run here, so a
 // command pays no JVM start. A small pool per JvmNativeGhidra; hosts start on demand and exit when idle or when their owner goes.
 import {spawn,type ChildProcess} from 'node:child_process';
+import {mergeAudit,type MergeAudit} from '../merge-audit.js';
 import {mkdir,mkdtemp,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {javaClasspathArguments} from '../tool-runtime/java-arguments.js';
@@ -12,7 +13,7 @@ export const NATIVE_HOST_IDLE_MS=10*60_000;
 export const NATIVE_HOSTS=2;
 
 export type HostRequest={kind:'op';request:Record<string,unknown>}|{kind:'helper';main:string;request:Record<string,unknown>}|{kind:'wheels';args:string[]};
-interface Pending {resolve:(value:unknown)=>void;reject:(error:Error)=>void}
+interface Pending {resolve:(value:unknown)=>void;reject:(error:Error)=>void;progress?:MergeAudit}
 interface Running {child:ChildProcess;temp:string;stderr:Tail;pending:Map<number,Pending>;exited:Promise<void>;idle?:NodeJS.Timeout}
 
 const codes:readonly NativeCode[]=['busy','not_found','modified','invalid','unavailable','failed'];
@@ -42,7 +43,12 @@ export class NativeHost {
     const host=this.pick()??await this.launched();
     if(host.idle){clearTimeout(host.idle);host.idle=undefined;}
     const id=this.next++;
-    const answer=new Promise<unknown>((resolve,reject)=>{host.pending.set(id,{resolve,reject});});
+    let progress:MergeAudit|undefined;
+    if(request.kind==='op'&&request.request.operation==='checkin'){
+      progress=mergeAudit.getStore();
+      if(progress)request={...request,request:{...request.request,traceMerge:true}};
+    }
+    const answer=new Promise<unknown>((resolve,reject)=>{host.pending.set(id,{resolve,reject,progress});});
     this.reference(host);
     host.child.stdin!.write(JSON.stringify({id,...request})+'\n');
     return answer;
@@ -90,9 +96,10 @@ export class NativeHost {
         for(const line of parts){
           if(line==='INSIGHT_HOST_READY'){ready?.();continue;}
           if(!line.startsWith('INSIGHT_HOST '))continue;
-          let reply:{id?:unknown;value?:unknown;error?:unknown;message?:unknown;recycle?:unknown};
+          let reply:{id?:unknown;value?:unknown;error?:unknown;message?:unknown;recycle?:unknown;phase?:string;data?:Record<string,unknown>};
           try{reply=JSON.parse(line.slice(13));}catch{continue;}
           const waiting=pending.get(Number(reply.id));if(!waiting)continue;
+          if(reply.phase){waiting.progress?.(reply.phase,reply.data);continue;}
           pending.delete(Number(reply.id));
           if(reply.error!==undefined){const error=hostError(reply);if(process.env.INSIGHT_NATIVE_DEBUG)error.message+='\n'+host.stderr.text;waiting.reject(error);}
           else waiting.resolve(reply.value);

@@ -1,5 +1,6 @@
 // Workers on a working copy (#161): the GhidraMCP bridge on loopback without a token.
 import {spawn,type ChildProcess} from 'node:child_process';
+import {mergeAudit,type MergeAudit} from '../merge-audit.js';
 import {copyFile,mkdir,mkdtemp,rm} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {createServer} from 'node:net';
@@ -39,7 +40,7 @@ export function bridgeRequest(endpoint:string,method:'GET'|'POST',path:string,pa
 export class JvmWorker implements NativeWorker {
   private schema?:Map<string,Descriptor>;
   /** Requests on stdin, answered in order by `INSIGHT_WC_REPLY` lines. */
-  private readonly pending:{resolve:(value:Record<string,unknown>)=>void;reject:(error:Error)=>void}[]=[];
+  private readonly pending:{resolve:(value:Record<string,unknown>)=>void;reject:(error:Error)=>void;progress?:MergeAudit}[]=[];
   private lines='';
   readonly exited:Promise<void>;
   constructor(private readonly child:ChildProcess,readonly pid:number,readonly endpoint:string,readonly program:string,
@@ -51,7 +52,16 @@ export class JvmWorker implements NativeWorker {
     });
     child.stdout?.on('data',(chunk:Buffer)=>{
       const parts=(this.lines+chunk.toString()).split(/\r?\n/);this.lines=parts.pop()??'';
-      for(const line of parts.filter(l=>l.startsWith('INSIGHT_WC_REPLY '))){
+      for(const line of parts){
+        if(line.startsWith('INSIGHT_WC_PROGRESS ')){
+          const progress=this.pending[0]?.progress;
+          if(progress){
+            try{const {phase,data}=JSON.parse(line.slice('INSIGHT_WC_PROGRESS '.length));progress(phase,data);}
+            catch{/* An unreadable progress record does not consume the pending reply. */}
+          }
+          continue;
+        }
+        if(!line.startsWith('INSIGHT_WC_REPLY '))continue;
         const next=this.pending.shift();if(!next)continue;
         try{next.resolve(parseReply(line,'','INSIGHT_WC_REPLY'));}catch(error){next.reject(error as Error);}
       }
@@ -59,7 +69,8 @@ export class JvmWorker implements NativeWorker {
   }
   private operate(request:Record<string,unknown>):Promise<Record<string,unknown>>{
     if(!this.running||!this.child.stdin)return Promise.reject(nativeError('failed','The worker has stopped.'));
-    return new Promise((resolve,reject)=>{this.pending.push({resolve,reject});this.child.stdin!.write(JSON.stringify(request)+'\n');});
+    const progress=request.operation==='checkin'||request.operation==='save'?mergeAudit.getStore():undefined;
+    return new Promise((resolve,reject)=>{this.pending.push({resolve,reject,progress});this.child.stdin!.write(JSON.stringify(progress?{...request,traceMerge:true}:request)+'\n');});
   }
   private async versioned<S extends string>(request:Record<string,unknown>,states:readonly S[]):Promise<{state:S;version:number}|NativeConflict|undefined>{
     const value=await this.operate(request);return value.state==='reopen'?undefined:versionResult(value,states);

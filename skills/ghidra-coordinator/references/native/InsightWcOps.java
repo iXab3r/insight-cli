@@ -37,6 +37,73 @@ import java.util.concurrent.TimeUnit;
  */
 public final class InsightWcOps {
     static final TaskMonitor MONITOR=TaskMonitor.DUMMY;
+    // The host runs concurrent requests on different threads; worker requests are sequential.
+    private static final ThreadLocal<java.util.function.BiConsumer<String,Map<String,Object>>> mergeTrace=new ThreadLocal<>();
+    static void phase(String phase,Map<String,Object> fields){
+        var trace=mergeTrace.get();if(trace!=null)trace.accept(phase,fields);
+    }
+    static Map<String,Object> reopen(String reason){
+        phase("workerDeclined",Map.of("reason",reason));return Map.of("state","reopen");
+    }
+    static Map<String,Object> errorFields(Throwable failure){
+        var fields=new LinkedHashMap<String,Object>();
+        fields.put("exception",failure.getClass().getName());
+        var cause=failure.getCause();
+        if(cause!=null)fields.put("causeClass",cause.getClass().getName());
+        var frames=(cause==null?failure:cause).getStackTrace();
+        if(frames.length>0){
+            var frame=frames[0];
+            fields.put("javaSite",frame.getClassName()+"#"+frame.getMethodName()+":"+frame.getLineNumber());
+        }
+        return fields;
+    }
+    /** Keep Ghidra's progress boundaries, without retaining its free-form messages or file names. */
+    static TaskMonitor checkinMonitor(){
+        var trace=mergeTrace.get();if(trace==null)return MONITOR;
+        return new ghidra.util.task.WrappingTaskMonitor(MONITOR){
+            // In 12.1.2 LocalManagedBufferFile.createNewVersion copies the changed database
+            // blocks, then the change-data file. LocalBufferFile.copyFile reports blocks + 2.
+            int nextCopy;String copy;long maximum,started;
+            @Override public void setMessage(String message){
+                super.setMessage(message);
+                if("Opening versioned file for update...".equals(message))trace.accept("openingVersion",Map.of());
+                if("Creating new file version...".equals(message)){nextCopy=1;trace.accept("creatingVersion",Map.of());}
+                if("Updating local checkout file...".equals(message))trace.accept("updatingCheckout",Map.of());
+            }
+            @Override public void initialize(long max){
+                super.initialize(max);
+                if(nextCopy==0)return;
+                copy=nextCopy==1?"programBlocks":"changeData";nextCopy=nextCopy==1?2:0;
+                maximum=max;started=System.nanoTime();
+                trace.accept("copyStarted",Map.of("part",copy,"blocks",max-2));
+            }
+            @Override public void setProgress(long value){
+                super.setProgress(value);
+                if(copy!=null&&value==maximum){
+                    trace.accept("copyFinished",Map.of("part",copy,"durationMs",(System.nanoTime()-started)/1_000_000));
+                    copy=null;
+                }
+            }
+        };
+    }
+    static Map<String,Object> traced(JsonObject request,java.io.PrintStream out,Long hostRequest,
+            java.util.concurrent.Callable<Map<String,Object>> operation)throws Exception {
+        if(!request.has("traceMerge"))return operation.call();
+        long pid=ProcessHandle.current().pid();
+        mergeTrace.set((phase,data)->{
+            var fields=new LinkedHashMap<String,Object>(data);
+            fields.put("nativeAtMs",System.currentTimeMillis());fields.put("nativePid",pid);
+            fields.put("javaThreadId",Thread.currentThread().threadId());
+            var frame=new LinkedHashMap<String,Object>();frame.put("phase",phase);frame.put("data",fields);
+            if(hostRequest!=null)frame.put("id",hostRequest);
+            out.println((hostRequest==null?"INSIGHT_WC_PROGRESS ":"INSIGHT_HOST ")+GSON.toJson(frame));
+        });
+        try{return operation.call();}
+        catch(Exception|Error failure){
+            phase("nativeFailure",errorFields(failure));
+            throw failure;
+        }finally{mergeTrace.remove();}
+    }
     /**
      * Saves an open program into its working copy (#198). Ghidra prepares each next save in the background (the
      * pre-save copy); when that copy fails, e.g. the disk was full, it is not prepared again while the program stays open
@@ -391,23 +458,30 @@ public final class InsightWcOps {
         // The server advances this checkout's record when it creates the version, before replying.
         int lost=localBase<server.getCheckoutVersion()?lostCheckin(file,localBase,repository.getUser().getName(),marker):0;
         if(lost>0){
-            if(inUse)return Map.of("state","reopen");
+            phase("previousPublication",Map.of("version",lost,"baseVersion",localBase));
+            if(inUse)return reopen("previous-publication");
             // The server holds this exact content as version `lost`: take a fresh checkout of the latest version instead of publishing it again.
             undoCheckout(project,file,path);checkout(project,repository,file(project,path),path);
             return Map.of("state","published","version",lost);
         }
         // Ghidra Server runs one check-in of an item at a time; another agent's check-in in progress is waited out.
-        for(int pause=100;;pause=Math.min(pause*2,2000)){
-            try{file.checkin(new DefaultCheckinHandler(comment+"\n"+marker,true,false),MONITOR);break;}
-            catch(ghidra.util.exception.FileInUseException busy){
-                if(!String.valueOf(busy.getMessage()).startsWith("Another checkin is in progress"))throw busy;
-                Thread.sleep(pause);
+        phase("checkin",Map.of("baseVersion",localBase,"latestVersion",latest));
+        int waits=0;long waited=0;TaskMonitor monitor=checkinMonitor();
+        try{
+            for(int pause=100;;pause=Math.min(pause*2,2000)){
+                try{file.checkin(new DefaultCheckinHandler(comment+"\n"+marker,true,false),monitor);break;}
+                catch(ghidra.util.exception.FileInUseException busy){
+                    if(!String.valueOf(busy.getMessage()).startsWith("Another checkin is in progress"))throw busy;
+                    if(waits++==0)phase("waiting",Map.of());
+                    long started=System.nanoTime();
+                    try{Thread.sleep(pause);}finally{waited+=System.nanoTime()-started;}
+                }
+                catch(Throwable failure){
+                    var unresolved=conflict(failure);if(unresolved==null)throw failure;
+                    return conflictResult(unresolved);
+                }
             }
-            catch(Throwable failure){
-                var unresolved=conflict(failure);if(unresolved==null)throw failure;
-                return conflictResult(unresolved);
-            }
-        }
+        }finally{if(waits>0)phase("retrySummary",Map.of("busyRetries",waits,"durationMs",waited/1_000_000));}
         // Ghidra creates no version when the merged copy equals the latest one (its changes were already published).
         int published=file.getCheckoutStatus().getCheckoutVersion();
         return Map.of("state",published>latest?"published":"unchanged","version",published);

@@ -4,6 +4,7 @@ import {createHash,randomBytes} from 'node:crypto';
 import {createReadStream} from 'node:fs';
 import {copyFile,mkdir,mkdtemp,readdir,readFile,rename,rm,stat,utimes,writeFile} from 'node:fs/promises';
 import {uptime} from 'node:os';
+import {mergeAudit} from '../merge-audit.js';
 import {basename,dirname,join} from 'node:path';
 import {CliError} from '@eyeauras/cli-factory';
 import type {HubClient,HubProject,HubStatus,HubTarget,HubTargetChange} from '../hub/contract.js';
@@ -434,12 +435,15 @@ export class Coordinator {
    */
   private native<T>(s:Scope,action:(native:NativeGhidra,ref:RepositoryRef,copy:WorkingCopy)=>Promise<T>,closedOk=false,
     inWorker?:(worker:NativeWorker,ref:RepositoryRef)=>Promise<T|undefined>,dropEdits=false):Promise<T> {
+    const progress=mergeAudit.getStore();
     return this.ordered(s,async()=>{
+      progress?.('preparing');
       const record=closedOk?await this.record(s):await this.context(s);
       if(!record)failure('coordinator.notFound','No context for this session and target.',{...s});
       const {native,ref}=await this.repository(record.project);
       const current=this.running.get(this.key(s));
       if(inWorker&&current){
+        progress?.('saving');
         await current.worker.save();
         let result:T|undefined;
         // A refused native merge can leave Ghidra objects open in the worker: it stops (its copy keeps the work), and
@@ -447,6 +451,7 @@ export class Coordinator {
         try{result=await inWorker(current.worker,ref);}
         catch(error){if((error as {code?:string}).code==='coordinator.conflict')await this.stopWorker(s).catch(()=>{});throw error;}
         if(result!==undefined){this.touch(s);return result;}
+        progress?.('reopen');
       }
       await this.stopWorker(s,dropEdits);
       return action(native,ref,this.copy(record));
@@ -465,17 +470,27 @@ export class Coordinator {
 
   /** Publishes the working copy with Ghidra's merge. An unmodified copy returns `unchanged`, so repeating is safe. */
   async merge(s:Scope,options:{comment?:string;close?:boolean}={}) {
+    const progress=mergeAudit.getStore();
+    progress?.('queued');
     const comment=options.comment??'insight-cli merge';
     const published=(outcome:{state:'published'|'unchanged';version:number}|NativeConflict)=>{
-      if(outcome.state==='conflict')this.conflict(s,outcome,'Merge');
+      if(outcome.state==='conflict'){
+        progress?.('conflict',{conflicts:outcome.conflicts});
+        this.conflict(s,outcome,'Merge');
+      }
       return outcome as {state:'published'|'unchanged';version:number};
     };
-    const result=await this.native(s,async(native,ref,copy)=>published(await native.checkin(ref,copy,comment)),false,async(worker,ref)=>{
+    const result=await this.native(s,async(native,ref,copy)=>{
+      progress?.('host');
+      return published(await native.checkin(ref,copy,comment));
+    },false,async(worker,ref)=>{
       // Merging keeps the context: the worker publishes from its open program and goes on serving it.
-      const outcome=await worker.checkin?.(ref,comment);return outcome&&published(outcome);
+      progress?.('worker');
+      const outcome=await worker.checkin?.(ref,comment);
+      return outcome&&published(outcome);
     });
     // `--close` closes like `close`: the copy keeps its checkout and goes back to the pool (#201).
-    if(options.close)await this.close(s);
+    if(options.close){progress?.('closing');await this.close(s);}
     return {...s,state:result.state,version:result.version,...(options.close?{closed:true,released:false}:{})};
   }
   /** Merges newer server versions into the working copy. */

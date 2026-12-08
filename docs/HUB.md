@@ -203,6 +203,36 @@ ghidra close --session S --target T      # done: the copy goes back to the pool
 - Unpublished edits are never handed on: they stay with the session that made them. Publish (`merge`) or drop
   them (`changes discard`) before `close`.
 
+### Inspect a slow or failed merge
+
+On the machine running the merge, use the same Insight profile. These commands read its local audit:
+
+```sh
+insight-cli audit list --command "ghidra merge" --session S --target T --json
+insight-cli audit show OPERATION_ID --json
+```
+
+Events appear during the operation, newest first. Use `sequence` for their order. Native events
+carry the client JVM's epoch timestamp (`nativeAtMs`), PID and Java thread ID. `at` records when
+Insight wrote the event. Match target, time and published version with Ghidra Server's `server.log`.
+The interval from `merge.queued` to `merge.preparing` covers admission to the checkout.
+`merge.saving`, `merge.worker` and `merge.host` locate the save and check-in paths. A worker
+that declines to publish records its reason. `merge.checkin` includes the local base and the
+latest version observed before the attempt. `merge.retrySummary` totals the retries and time
+spent sleeping while another check-in held the file.
+
+On the Ghidra 12.1.2 version-copy path, `merge.copyStarted` gives the number of source blocks
+for the changed program database (`programBlocks`) or its change-data file (`changeData`).
+`merge.copyFinished` gives the elapsed milliseconds for that copy. Three-way merges also report
+the native resolver classes invoked and their durations. A resolver can run without finding
+changes in its category. For individual edits, compare the working copy with its base **before**
+publication using `insight-cli ghidra changes compare --session S --target T --json`.
+
+On failure, inspect `merge.resolverFailed`, `merge.nativeFailure` and the terminal command event
+for the failing phase, Java exception class and available source location. The audit keeps metadata
+after the worker exits, subject to normal audit retention. A last progress event without a terminal
+event identifies the last recorded boundary. Older merges retain their original audit coverage.
+
 ### Leases
 
 The lease is derived from the context record and never stored: last use (the record's modification time; any
