@@ -25,7 +25,10 @@ test('working copies publish, merge, refuse conflicts, re-bind and release with 
   const inputs=await nativeInputs({java,ghidraHome:home});
   const classes=await compileTestServer(inputs,join(directory,'server'));
   server=await startTestServer(inputs,classes,join(directory,'data'),PORT,REPOSITORY,join(directory,'server-home-1'));
-  const client=async(user:string)=>{const layer=new JvmNativeGhidra(await nativeRuntime(inputs,join(directory,'helpers'),join(directory,'temp-'+user),undefined,user));layers.push(layer);return layer;};
+  const client=async(user:string)=>{
+    const runtime=await nativeRuntime(inputs,join(directory,'helpers'),join(directory,'temp-'+user),undefined,user);
+    const layer=new JvmNativeGhidra({...runtime,heap:'512m',hostHeap:'512m'});layers.push(layer);return layer;
+  };
   const alice=await client('alice.HOSTA'),bob=await client('bob.HOSTB');
   let repo:RepositoryRef={host:'127.0.0.1',port:PORT,runtimeFingerprint:inputs.fingerprint,repository:REPOSITORY};
   const a:WorkingCopy={root:join(directory,'copies','a'),programPath:PROGRAM},b:WorkingCopy={root:join(directory,'copies','b'),programPath:PROGRAM};
@@ -168,8 +171,10 @@ public class SaveAs extends GhidraScript { public void run() throws Exception {
   await alice.checkout(repo,c);await bob.checkout(repo,d);
   const names=async(w:NativeWorker)=>Object.fromEntries(((await call(w,'GET','/find_functions')).functions as {name:string;address:string}[]).map(f=>[f.address,f.name]));
   const renameIn=async(w:NativeWorker,from:string,to:string)=>assert.equal((await call(w,'POST','/rename_function',{old_name:from,new_name:to})).status,'success');
-  const wc=await alice.startWorker(c,'headless'),wd=await bob.startWorker(d,'headless');
+  const wc=await alice.startWorker(c,'headless');
+  let wd:NativeWorker|undefined;
   try{
+    wd=await bob.startWorker(d,'headless');
     await renameIn(wc,'entry_lost_reply','entry_in_worker');await wc.save();
     phases.length=0;
     assert.deepEqual(await mergeAudit.run(trace,()=>wc.checkin!(repo,'in worker')),{state:'published',version:7});
@@ -193,7 +198,7 @@ public class SaveAs extends GhidraScript { public void run() throws Exception {
     await wc.save();
     assert.equal(await wc.checkin!({...repo,port:repo.port+1},'elsewhere'),undefined);
     assert.equal((await names(wc))['00401000'],'entry_unsaved');
-  }finally{await wc.stop();await wd.stop();}
+  }finally{await Promise.all([wc.stop(),wd?.stop()]);}
   assert.deepEqual(brief(await alice.status(repo,c)),{version:8,latestVersion:8,modified:true});
   assert.deepEqual(brief(await bob.status(repo,d)),{version:7,latestVersion:8,modified:true});
   assert.deepEqual(await alice.checkin(repo,c,'after worker'),{state:'published',version:9});
