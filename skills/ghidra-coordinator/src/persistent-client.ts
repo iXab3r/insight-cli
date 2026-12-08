@@ -1,5 +1,6 @@
 import {spawn,type ChildProcessWithoutNullStreams} from 'node:child_process';
 import {StringDecoder} from 'node:string_decoder';
+import {fileURLToPath} from 'node:url';
 
 export class InsightCommandError extends Error {
   constructor(readonly rpc:{code:number;message:string;data?:unknown}){super(rpc.message);this.name='InsightCommandError';}
@@ -34,8 +35,11 @@ export interface InsightConnection {
   /** Drain admitted requests, then end this transport. Does not stop the owner or Ghidra. */
   close():Promise<void>;
 }
-/** A thin client of Factory's existing stream, with no reconnect or command replay. */
-export async function connectInsight(options:InsightConnectionOptions):Promise<InsightConnection> {
+/** Start this installation's CLI with the current Node runtime, or supply an explicit launcher. */
+export async function connectInsight(options:InsightConnectionOptions = {
+  executable:process.execPath,
+  arguments:[fileURLToPath(new URL('./bin.js',import.meta.url))],
+}):Promise<InsightConnection> {
   const child:ChildProcessWithoutNullStreams=spawn(options.executable,[...(options.arguments??[]),'--json-rpc'],{cwd:options.cwd,env:options.env,stdio:['pipe','pipe','pipe'],shell:false});
   const decoder=new StringDecoder('utf8');let buffer='',sequence=0,accepting=true,failed=false,ended=false;
   let closePromise:Promise<void>|undefined;
@@ -86,7 +90,7 @@ export async function connectInsight(options:InsightConnectionOptions):Promise<I
   await new Promise<void>((resolve,reject)=>{child.once('spawn',resolve);child.once('error',()=>reject(new InsightTransportError('Could not start persistent CLI.',false)));});
   return {
     execute<T=unknown>(argv:readonly string[]):Promise<T>{
-      if(!Array.isArray(argv)||argv.length>512||argv.some(x=>typeof x!=='string'||x.includes('\0'))||Buffer.byteLength(JSON.stringify(argv))>1024**2)return Promise.reject(new TypeError('argv must be a bounded array of strings without NUL.'));
+      if(!Array.isArray(argv)||argv.some(x=>typeof x!=='string'||x.includes('\0')))return Promise.reject(new TypeError('argv must be an array of strings without NUL.'));
       if(!accepting||failed||ended)return Promise.reject(transportError('Persistent CLI connection is closed.',false));
       const id=++sequence;
       // Requests are pipelined: each is written at once and its reply settles it by id.

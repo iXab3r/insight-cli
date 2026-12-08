@@ -1,10 +1,25 @@
 import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
+import {copyFile,mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createRequire} from 'node:module';
+import {pathToFileURL} from 'node:url';
 import {connectInsight,InsightCommandError,InsightTransportError} from '../src/persistent-client.js';
+
+test('default launcher uses the bin next to the imported client, including in paths with spaces',async t=>{
+ const directory=await mkdtemp(join(tmpdir(),'insight package '));
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ const clientPath=join(directory,'persistent-client.mjs');
+ await copyFile(new URL('../src/persistent-client.js',import.meta.url),clientPath);
+ await writeFile(join(directory,'bin.js'),`const rl=require('node:readline').createInterface({input:process.stdin});
+ rl.on('line',line=>{const {id,params}=JSON.parse(line);
+ console.log(JSON.stringify({jsonrpc:'2.0',id,result:[process.argv.slice(2),params.argv]}));});`);
+ const {connectInsight:connect}=await import(pathToFileURL(clientPath).href);
+ const cli=await connect();
+ try{assert.deepEqual(await cli.execute(['sessions','list']),[['--json-rpc'],['sessions','list']]);}
+ finally{await cli.close();}
+});
 
 test('new persistent subpath preserves root and legacy deep-path resolution for import and require',()=>{
  const require=createRequire(import.meta.url);
@@ -29,6 +44,13 @@ test('typed command errors retain data and do not break the next request',async 
  const {cli}=await fixture(t,`process.stdout.write(JSON.stringify(r.id===1?{jsonrpc:'2.0',id:r.id,error:{code:-32000,message:'compile failed',data:{result:{state:'rejected',contextState:'ready'}}}}:{jsonrpc:'2.0',id:r.id,result:{ok:true}})+String.fromCharCode(10));`);
  await assert.rejects(cli.execute(['compile']),(e:unknown)=>e instanceof InsightCommandError&&(e.rpc.data as any).result.contextState==='ready');
  assert.deepEqual(await cli.execute(['read']),{ok:true});await cli.close();
+});
+
+test('the client forwards argv beyond the former argument count and size limits',async t=>{
+ const {cli}=await fixture(t,`process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:r.id,result:[r.params.argv.length,r.params.argv[0].length]})+'\\n');`);
+ const argv=['x'.repeat(1024**2+1),...Array<string>(512).fill('a')];
+ try{assert.deepEqual(await cli.execute(argv),[513,1024**2+1]);}
+ finally{await cli.close();}
 });
 test('requests are pipelined, replies settle by id and a large reply arrives whole',async t=>{
  const {cli}=await fixture(t,`const reply=(id,result)=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',id,result})+String.fromCharCode(10));if(r.id===2){reply(2,'second');reply(1,'first');}else if(r.id===3)process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:3,result:'x'.repeat(4*1024**2+1)})+String.fromCharCode(10));else if(r.id!==1)reply(r.id,'after');`);
