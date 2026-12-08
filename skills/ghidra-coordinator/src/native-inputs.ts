@@ -11,7 +11,7 @@ import { fail, stable, text } from './model.js';
 import {managedExtensions,extensionJvmArguments} from './extensions.js';
 import {runtimeValues} from './runtime-selection.js';
 import {nativeMergeSources,nativeMergePatchesKey} from './native-merge-patches.js';
-import {runtimeIdentity} from './runtime-identity.js';
+import {runtimeIdentity,supportedGhidraVersion} from './runtime-identity.js';
 
 export interface NativeInputs {
   java: string; ghidraHome: string; mcpJar: string; jars: string[]; classpath: string;
@@ -50,7 +50,7 @@ export async function nativeInputs(values: Record<string, unknown>,directory?:st
   if (!requested.every(isAbsolute)) fail('configuration', 'Configure absolute Java, Ghidra home and GhidraMCP jar paths.');
   const [java, ghidraHome, mcpJar] = await Promise.all(requested.map(path => realpath(path))) as [string,string,string];
   const fingerprint=runtimeIdentity(ghidraHome),ghidraVersion=fingerprint.slice('ghidra-'.length);
-  if (ghidraVersion !== '12.1.2') fail('configuration', 'This build requires Ghidra 12.1.2.');
+  if (ghidraVersion !== supportedGhidraVersion) fail('configuration', `This build requires Ghidra ${supportedGhidraVersion}.`);
   const modules=await managedExtensions(directory);
   const extraJars=modules.flatMap(m=>m.files.filter(f=>/^lib\/[^/]+\.jar$/.test(f.name)).map(f=>join(m.root,f.name)));
   const baseJars=[mcpJar,...await moduleJars(ghidraHome)],jars=[...baseJars,...extraJars];

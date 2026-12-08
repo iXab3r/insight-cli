@@ -1,3 +1,4 @@
+import {supportedGhidraVersion} from './runtime-identity.js';
 import {runTool} from './tool-runtime/run.js';
 import {analysisDirectory} from './analysis-storage.js';
 import {type CommandContext,type CommandDefinition} from '@eyeauras/cli-factory';
@@ -44,7 +45,7 @@ export class RuntimeManager {
   let version:string|undefined;if(home)try{version=/^application.version=(.+)$/m.exec(await readFile(join(home,'Ghidra/application.properties'),'utf8'))?.[1]?.trim();}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
   const host=process.platform==='darwin'?(process.arch==='arm64'?'mac_arm_64':'mac_x86_64'):process.platform==='win32'?'win_x86_64':'linux_x86_64';
   const native=home?join(home,'Ghidra/Features/Decompiler/os',host,'decompile'+suffix):undefined;
-  if(home&&(!native||!existsSync(native)))missing.push('decompiler');if(version&&version!=='12.1.2')missing.push('compatible_ghidra');
+  if(home&&(!native||!existsSync(native)))missing.push('decompiler');if(version&&version!==supportedGhidraVersion)missing.push('compatible_ghidra');
   let lastCheck;try{lastCheck=JSON.parse(await readFile(join(this.root,'last-check.json'),'utf8'));}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
   const installations=[];let stages:string[]=[];
   try{for(const name of await readdir(join(this.root,'installations'))){if(!/^[a-f0-9]{64}$/.test(name))continue;const path=join(this.root,'installations',name);
@@ -57,13 +58,25 @@ export class RuntimeManager {
    storage:{runtime:this.root,research:join(this.directory,'workspace'),materials:join(this.directory,'materials')}};
  }
  async download(offline=false){
-  const catalog=runtimeCatalog(),cache=join(this.root,'cache'),items=[];
-  for(const artifact of [catalog.ghidra,catalog.java]){const path=await cacheArtifact(artifact,cache,this.c.fetch,this.c.signal,offline);items.push({name:artifact.name,path,sha256:artifact.sha256,license:artifact.license});}
+  const catalog=runtimeCatalog(),items=[];
+  const artifacts=[catalog.ghidra,catalog.java];
+  if(catalog.macNatives)artifacts.push(catalog.macNatives);
+  for(const artifact of artifacts){const path=await this.cacheRuntime(artifact,offline);items.push({name:artifact.name,path,sha256:artifact.sha256,license:artifact.license});}
   if(managedGhidraDebugger())for(const item of (await ghidraDebuggerInstaller(this.c).download(offline)).items)items.push({name:'LLDB/Python',path:item.path,sha256:item.sha256,license:item.license});
   return {state:'downloaded',ghidraVersion:catalog.ghidraVersion,javaVersion:catalog.javaVersion,items};
  }
+ private cacheRuntime(artifact:RuntimeArtifact,offline:boolean){
+  const fetcher:typeof fetch=async(url,init)=>{
+   if(!artifact.url.startsWith('https://ghcr.io/v2/homebrew/core/ghidra/blobs/'))return this.c.fetch(url,init);
+   const grant=await this.c.fetch('https://ghcr.io/token?scope=repository:homebrew/core/ghidra:pull',{signal:init?.signal});
+   if(!grant.ok)fail('download','Homebrew public registry authorization failed.',{status:grant.status});
+   const {token}=await grant.json() as {token:string};
+   return this.c.fetch(url,{...init,headers:{Authorization:'Bearer '+token}});
+  };
+  return cacheArtifact(artifact,join(this.root,'cache'),fetcher,this.c.signal,offline);
+ }
  private async archive(artifact:RuntimeArtifact,provided:unknown,offline:boolean){
-  if(provided===undefined)return {path:await cacheArtifact(artifact,join(this.root,'cache'),this.c.fetch,this.c.signal,offline),artifact};
+  if(provided===undefined)return {path:await this.cacheRuntime(artifact,offline),artifact};
   return consumeArchive(resolve(this.c.cwd,text(provided,4096)),join(this.root,'cache'),artifact,this.c.signal);
  }
 
@@ -76,7 +89,7 @@ export class RuntimeManager {
   const java=o.java?await realpath(resolve(this.c.cwd,text(o.java,4096))):undefined;
   if(java&&o.javaArchive)fail('invalid','Choose --java or --java-archive.');
   const jdk=java?undefined:await this.archive(catalog.java,o.javaArchive,offline);
-  const identity=digest({schema:1,platform:process.platform,architecture:process.arch,external,java,ghidra:ghidra?.artifact.sha256,jdk:jdk?.artifact.sha256,bridge:pinnedMcpJar});
+  const identity=digest({schema:1,ghidraVersion:supportedGhidraVersion,platform:process.platform,architecture:process.arch,external,java,ghidra:ghidra?.artifact.sha256,jdk:jdk?.artifact.sha256,bridge:pinnedMcpJar});
   const receipt=await installationStage<Record<string,unknown>>(this.root,identity,async(temporary,installation)=>{
     let ghidraHome=external,nativeOverlay:RuntimeArtifact|undefined;
     if(ghidra){
@@ -85,9 +98,10 @@ export class RuntimeManager {
      await rename(found,join(temporary,'ghidra'));await rm(extracted,{recursive:true,force:true});ghidraHome=join(temporary,'ghidra');
      const host=process.arch==='arm64'?'mac_arm_64':'mac_x86_64';
      if(process.platform==='darwin'&&!existsSync(join(ghidraHome,'Ghidra/Features/Decompiler/os',host,'decompile'))){
-      const bottle=await cacheArtifact(catalog.ghidra,join(this.root,'cache'),this.c.fetch,this.c.signal,offline),nativeRoot=join(temporary,'native-extract');
-      nativeOverlay=catalog.ghidra;await extractArchive(bottle,nativeRoot,'tgz',this.c.signal);const nativeHome=join(nativeRoot,catalog.ghidra.root);
-      for(const module of ['Decompiler','FileFormats'])await cp(join(nativeHome,'Ghidra/Features',module,'os',host),join(ghidraHome,'Ghidra/Features',module,'os',host),{recursive:true,errorOnExist:true});
+      nativeOverlay=catalog.macNatives??catalog.ghidra;
+      const bottle=await this.cacheRuntime(nativeOverlay,offline),nativeRoot=join(temporary,'native-extract');
+      await extractArchive(bottle,nativeRoot,'tgz',this.c.signal);const nativeHome=join(nativeRoot,nativeOverlay.root);
+      for(const module of ['Ghidra/Features/Decompiler','Ghidra/Features/FileFormats','GPL/DemanglerGnu'])await cp(join(nativeHome,module,'os',host),join(ghidraHome,module,'os',host),{recursive:true,errorOnExist:true});
       await rm(nativeRoot,{recursive:true,force:true});
      }
     }

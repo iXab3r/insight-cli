@@ -26,12 +26,12 @@ public final class InsightNativeHost {
             default->throw new IllegalArgumentException("Unsupported native helper "+main);
         };
     }
-    static Map<String,Object> answer(JsonObject q){
+    static Map<String,Object> answer(JsonObject q,PrintStream out){
         Map<String,Object> reply=new LinkedHashMap<>();reply.put("id",q.get("id").getAsLong());
         try{
             String kind=q.get("kind").getAsString();
             Object value=switch(kind){
-                case "op"->InsightWcOps.handle(q.getAsJsonObject("request"));
+                case "op"->{JsonObject req=q.getAsJsonObject("request");yield InsightWcOps.traced(req,out,q.get("id").getAsLong(),()->InsightWcOps.handle(req));}
                 case "helper"->helper(q.get("main").getAsString(),q.getAsJsonObject("request"));
                 case "wheels"->InsightPythonWheels.prepare(GSON.fromJson(q.get("args"),String[].class));
                 default->throw new IllegalArgumentException("Unknown request kind "+kind);
@@ -91,7 +91,7 @@ public final class InsightNativeHost {
                     String text;
                     try{
                         if(!q.get("kind").getAsString().equals("op")||!READS.contains(q.getAsJsonObject("request").get("operation").getAsString()))wrote.set(true);
-                        Thread request=new Thread(()->reply[0]=answer(q),"insight-request");
+                        Thread request=new Thread(()->reply[0]=answer(q,out),"insight-request");
                         request.start();
                         try{request.join();}finally{if(running.decrementAndGet()==0)releaseLeftovers();}
                         text="INSIGHT_HOST "+GSON.toJson(reply[0]);

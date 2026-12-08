@@ -311,6 +311,10 @@ test('CLI wires open, targets, status, research routing and merge to the core',a
   assert.deepEqual(listed.value,{path:'/list_program_items',parameters:{kind:'segments',limit:5,offset:0}});
   assert.equal((await f.json(app,['ghidra','status',...selected]) as {version:number}).version,1);
   assert.equal((await f.json(app,['ghidra','merge',...selected]) as {state:string}).state,'unchanged');
+  const audit=async()=>(await f.json(app,['audit','list','--command','ghidra merge',...selected]) as {items:{event:string;operationId:string;state?:string;version?:number}[]}).items;
+  const published=await audit();
+  assert.deepEqual(published.map(row=>row.event).reverse(),['merge.queued','merge.preparing','merge.saving','merge.worker','merge.reopen','merge.host','command.succeeded']);
+  assert.deepEqual([published[0]?.state,published[0]?.version],['unchanged',1]);
   const sessions=await f.json(app,['sessions','list']) as {items:{session:string;targets:string[];contexts:{target:string;state:string;lease?:string}[]}[]};
   assert.deepEqual(sessions.items.map(i=>[i.session,i.targets,i.contexts.map(c=>[c.target,c.state,c.lease])]),[[opened.session,[opened.target],[[opened.target,'open','leased']]]]);
   const missing=await f.run(app,['ghidra','strings','search','--session','s_none','--target',opened.target,'--contains','x','--json']);
@@ -318,6 +322,9 @@ test('CLI wires open, targets, status, research routing and merge to the core',a
   hub.available=false;
   const offline=await f.run(app,['ghidra','merge',...selected,'--json']);
   assert.equal(JSON.parse(offline.stderr).error.code,'hub.unavailable');
+  const failed=await audit();
+  assert.equal(failed[0]?.event,'command.failed');
+  assert.notEqual(failed[0]?.operationId,published[0]?.operationId);
   hub.available=true;
   assert.equal((await f.json(app,['ghidra','close',...selected,'--release']) as {released:boolean}).released,true);
 });

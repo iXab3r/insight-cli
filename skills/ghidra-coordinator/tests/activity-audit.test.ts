@@ -2,9 +2,37 @@ import test from 'node:test';import assert from 'node:assert/strict';
 import {mkdtemp,rm,mkdir,readFile,writeFile} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join,dirname} from 'node:path';import {randomUUID} from 'node:crypto';import {execFile} from 'node:child_process';import {promisify} from 'node:util';
 import {createCliFixture} from '@eyeauras/cli-factory/testing';import {CliError} from '@eyeauras/cli-factory';
 import {AuditStore,auditCommand} from '../src/activity-audit.js';import {createInsightCli} from '../src/cli.js';
+import {mergeAudit} from '../src/merge-audit.js';
 const exec=promisify(execFile);
 async function fixture(t:test.TestContext){const root=await mkdtemp(join(tmpdir(),'audit-feature-'));assert.equal(dirname(root),tmpdir());const stores:AuditStore[]=[];const track=(store:AuditStore)=>{stores.push(store);return store;};t.after(async()=>{for(const store of stores)store.close();await rm(root,{recursive:true,force:true});});return {root,store:track(new AuditStore(join(root,'audit'))),track};}
-test('audit records one row per command attempt without arguments, payloads, paths or exception text',async t=>{
+test('merge progress is readable before completion and retains only diagnostic fields after failure',async t=>{
+ const {store}=await fixture(t),session='s_abcdef123456',target='t_'+'b'.repeat(32);
+ let release!:()=>void;
+ const held=new Promise<void>(resolve=>{release=resolve;});
+ const merge=auditCommand(store,'ghidra merge',{session,target},async()=>{
+   const log=mergeAudit.getStore()!;
+   log('queued');
+   log('waiting');
+   await held;
+   log('retrySummary',{durationMs:430,busyRetries:2});
+   log('nativeFailure',{exception:'java.io.IOException',javaSite:'db.buffers.LocalBufferFile#copyFile:1037',message:'PRIVATE_TEST_INPUT'});
+   throw Object.assign(new Error('PRIVATE_TEST_INPUT'),{code:'native.failed'});
+ });
+ try{
+   const [waiting]=store.list({session,target}).items;
+   assert.equal(waiting?.event,'merge.waiting');
+   assert.equal(store.status().unfinished[0]?.operationId,waiting?.operationId);
+ }finally{release();}
+ await assert.rejects(merge,/PRIVATE_TEST_INPUT/);
+ store.close();
+ const events=store.list({session,target}).items;
+ assert.deepEqual(events[0]?.failure,{code:'native.failed'});
+ assert.equal(events[1]?.javaSite,'db.buffers.LocalBufferFile#copyFile:1037');
+ assert.equal(events[2]?.busyRetries,2);
+ assert.doesNotMatch(JSON.stringify(events),/PRIVATE_TEST_INPUT/);
+ assert.deepEqual(store.status().unfinished,[]);
+});
+test('audit records one row per ordinary command attempt without arguments, payloads, paths or exception text',async t=>{
  const {root,store}=await fixture(t),secret='PRIVATE_AUDIT_CANARY',session='s_'+randomUUID(),target='t_'+'a'.repeat(32),value={session,target,state:'ready',private:secret,path:root};
  assert.equal(await auditCommand(store,'ghidra open',{session:'new',target,requestId:secret},async()=>value),value);
  const page=store.list();assert.deepEqual(page.items.map(x=>x.event),['command.succeeded']);assert.equal(typeof page.items[0]!.durationMs,'number');assert.equal(page.items[0]!.session,session);

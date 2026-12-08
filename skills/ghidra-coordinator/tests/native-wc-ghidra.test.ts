@@ -4,6 +4,7 @@ import {cp,mkdir,mkdtemp,rm,stat,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {nativeInputs} from '../src/native-inputs.js';
+import {mergeAudit,type MergeAudit} from '../src/merge-audit.js';
 import {JvmNativeGhidra,nativeRuntime} from '../src/native/index.js';
 import type {NativeWorker,RepositoryRef,WorkingCopy} from '../src/native/contract.js';
 import {compileTestServer,startTestServer,tinyPe,type TestServer} from './native-wc-fixture.js';
@@ -24,7 +25,10 @@ test('working copies publish, merge, refuse conflicts, re-bind and release with 
   const inputs=await nativeInputs({java,ghidraHome:home});
   const classes=await compileTestServer(inputs,join(directory,'server'));
   server=await startTestServer(inputs,classes,join(directory,'data'),PORT,REPOSITORY,join(directory,'server-home-1'));
-  const client=async(user:string)=>{const layer=new JvmNativeGhidra(await nativeRuntime(inputs,join(directory,'helpers'),join(directory,'temp-'+user),undefined,user));layers.push(layer);return layer;};
+  const client=async(user:string)=>{
+    const runtime=await nativeRuntime(inputs,join(directory,'helpers'),join(directory,'temp-'+user),undefined,user);
+    const layer=new JvmNativeGhidra({...runtime,heap:'512m',hostHeap:'512m'});layers.push(layer);return layer;
+  };
   const alice=await client('alice.HOSTA'),bob=await client('bob.HOSTB');
   let repo:RepositoryRef={host:'127.0.0.1',port:PORT,runtimeFingerprint:inputs.fingerprint,repository:REPOSITORY};
   const a:WorkingCopy={root:join(directory,'copies','a'),programPath:PROGRAM},b:WorkingCopy={root:join(directory,'copies','b'),programPath:PROGRAM};
@@ -64,7 +68,16 @@ test('working copies publish, merge, refuse conflicts, re-bind and release with 
   assert.deepEqual(await alice.checkin(repo,a,'alice renames'),{state:'published',version:2});
   assert.deepEqual(await alice.checkin(repo,a,'alice renames'),{state:'unchanged',version:2});
   assert.deepEqual(brief(await bob.status(repo,b)),{version:1,latestVersion:2,modified:true});
-  assert.deepEqual(await bob.checkin(repo,b,'bob comments'),{state:'published',version:3});
+  const phases:{phase:string;data?:Record<string,unknown>}[]=[];
+  const trace:MergeAudit=(phase,data)=>phases.push({phase,data});
+  await assert.rejects(mergeAudit.run(trace,()=>bob.checkin(repo,{...b,root:join(directory,'absent-copy')},'fixture')));
+  assert.ok(phases.some(e=>e.phase==='nativeFailure'&&typeof e.data?.exception==='string'));
+  phases.length=0;
+  assert.deepEqual(await mergeAudit.run(trace,()=>bob.checkin(repo,b,'bob comments')),{state:'published',version:3});
+  const checkin=phases.find(e=>e.phase==='checkin')?.data;
+  assert.deepEqual([checkin?.baseVersion,checkin?.latestVersion],[1,2]);
+  assert.ok(Number(checkin?.nativePid)>0&&Number(checkin?.javaThreadId)>0&&Number(checkin?.nativeAtMs)>0);
+  assert.ok(phases.some(e=>e.phase==='resolverDone'&&typeof e.data?.resolver==='string'),JSON.stringify(phases));
   const merged=await view(bob,b);
   assert.equal(merged.names['00401010'],'alpha_from_alice');assert.equal(merged.comment,'note from bob');
   assert.deepEqual(await alice.update(repo,a),{state:'updated',version:3});
@@ -75,8 +88,10 @@ test('working copies publish, merge, refuse conflicts, re-bind and release with 
   await rename(alice,a,'FUN_00401020','gamma_from_alice');
   await rename(bob,b,'FUN_00401020','gamma_from_bob');
   assert.deepEqual(await alice.checkin(repo,a,'alice gamma'),{state:'published',version:4});
-  const refused=await bob.checkin(repo,b,'bob gamma');
+  phases.length=0;
+  const refused=await mergeAudit.run(trace,()=>bob.checkin(repo,b,'bob gamma'));
   assert.equal(refused.state,'conflict');
+  assert.ok(phases.some(e=>e.phase==='resolverFailed'&&e.data?.exception));
   assert.deepEqual(brief(await bob.status(repo,b)),{version:3,latestVersion:4,modified:true});
   assert.equal((await bob.update(repo,b)).state,'conflict');
   assert.equal((await view(bob,b)).names['00401020'],'gamma_from_bob');
@@ -156,10 +171,17 @@ public class SaveAs extends GhidraScript { public void run() throws Exception {
   await alice.checkout(repo,c);await bob.checkout(repo,d);
   const names=async(w:NativeWorker)=>Object.fromEntries(((await call(w,'GET','/find_functions')).functions as {name:string;address:string}[]).map(f=>[f.address,f.name]));
   const renameIn=async(w:NativeWorker,from:string,to:string)=>assert.equal((await call(w,'POST','/rename_function',{old_name:from,new_name:to})).status,'success');
-  const wc=await alice.startWorker(c,'headless'),wd=await bob.startWorker(d,'headless');
+  const wc=await alice.startWorker(c,'headless');
+  let wd:NativeWorker|undefined;
   try{
+    wd=await bob.startWorker(d,'headless');
     await renameIn(wc,'entry_lost_reply','entry_in_worker');await wc.save();
-    assert.deepEqual(await wc.checkin!(repo,'in worker'),{state:'published',version:7});
+    phases.length=0;
+    assert.deepEqual(await mergeAudit.run(trace,()=>wc.checkin!(repo,'in worker')),{state:'published',version:7});
+    assert.ok(phases.some(e=>e.phase==='creatingVersion'),JSON.stringify(phases));
+    assert.deepEqual(phases.filter(e=>e.phase==='copyStarted').map(e=>e.data?.part),['programBlocks','changeData']);
+    assert.ok(phases.filter(e=>e.phase==='copyStarted').every(e=>Number(e.data?.blocks)>=0));
+    assert.deepEqual(phases.filter(e=>e.phase==='copyFinished').map(e=>e.data?.part),['programBlocks','changeData']);
     assert.deepEqual(await wc.checkin!(repo,'in worker'),{state:'unchanged',version:7});
     assert.deepEqual(await wd.update!(repo),{state:'updated',version:7});
     assert.deepEqual(await wd.update!(repo),{state:'current',version:7});
@@ -176,7 +198,7 @@ public class SaveAs extends GhidraScript { public void run() throws Exception {
     await wc.save();
     assert.equal(await wc.checkin!({...repo,port:repo.port+1},'elsewhere'),undefined);
     assert.equal((await names(wc))['00401000'],'entry_unsaved');
-  }finally{await wc.stop();await wd.stop();}
+  }finally{await Promise.all([wc.stop(),wd?.stop()]);}
   assert.deepEqual(brief(await alice.status(repo,c)),{version:8,latestVersion:8,modified:true});
   assert.deepEqual(brief(await bob.status(repo,d)),{version:7,latestVersion:8,modified:true});
   assert.deepEqual(await alice.checkin(repo,c,'after worker'),{state:'published',version:9});

@@ -42,9 +42,17 @@ public class InsightWcMerge extends ProgramMultiUserMergeManager {
         for (currentIndex=0; currentIndex<mergeResolvers.length; currentIndex++) {
             monitor.checkCancelled();
             MergeResolver resolver=mergeResolvers[currentIndex];
+            String name=resolver.getClass().getName();long started=System.nanoTime();
+            InsightWcOps.phase("resolver",Map.of("resolver",name));
             try { resolver.merge(monitor); }
-            catch (CancelledException|RuntimeException e) { throw e; }
-            catch (Exception e) { throw new IllegalStateException("Native resolver failed: "+resolver.getName(),e); }
+            catch (Exception e) {
+                var fields=InsightWcOps.errorFields(e);fields.put("resolver",name);
+                fields.put("durationMs",(System.nanoTime()-started)/1_000_000);InsightWcOps.phase("resolverFailed",fields);
+                if(e instanceof CancelledException cancelled)throw cancelled;
+                if(e instanceof RuntimeException runtime)throw runtime;
+                throw new IllegalStateException("Native resolver failed: "+resolver.getName(),e);
+            }
+            InsightWcOps.phase("resolverDone",Map.of("resolver",name,"durationMs",(System.nanoTime()-started)/1_000_000));
         }
         mergeCompleted=true;
         return true;
