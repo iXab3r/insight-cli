@@ -14,7 +14,7 @@ import {LedgerStore,ledgerSchema} from '../src/hub/ledger-store.js';
 import {LedgerClient} from '../src/work/client.js';
 import {functionIdentity,type Attachment} from '../src/work/model.js';
 import {createCliFixture} from '@eyeauras/cli-factory/testing';
-import {createInsightCli} from '../src/cli.js';
+import {createInsightCli,type Options} from '../src/cli.js';
 
 export const sha=(value:string|Buffer)=>createHash('sha256').update(value).digest('hex');
 export const attachmentOf=(content:string,name:string):Attachment=>({id:'input:'+sha(content),sha256:sha(content),size:Buffer.byteLength(content),name});
@@ -88,14 +88,15 @@ export async function hubFixture(t:Pick<TestContext,'after'>,port:number,project
  * The real insight-cli in remote hub mode against a hubFixture on `port`; the profile hub project is the first profile's name.
  * Commands run in-process, so `user` sets INSIGHT_CLIENT_USER for the calls that follow.
  */
-export async function cliFixture(t:Pick<TestContext,'after'>,port:number,profiles:{name:string;permissions?:string[]}[]=[{name:'default',permissions:['ReadOnly','Update']}]) {
+export async function cliFixture(t:Pick<TestContext,'after'>,port:number,profiles:{name:string;permissions?:string[]}[]=[{name:'default',permissions:['ReadOnly','Update']}],
+  native:Options['native']=()=>{throw Error('No native tools');}) {
   const previous=process.env.INSIGHT_CLIENT_USER;process.env.INSIGHT_CLIENT_USER='tester.HOST';
   t.after(()=>{if(previous===undefined)delete process.env.INSIGHT_CLIENT_USER;else process.env.INSIGHT_CLIENT_USER=previous;});
   const h=await hubFixture(t,port,profiles[0]!.name);
   const f=await createCliFixture(t,{applicationId:'insight-cli',profiles});
   const roaming=f.appArguments.RoamingAppDataDirectory;await mkdir(roaming,{recursive:true});
   await writeFile(join(roaming,'hub.json'),JSON.stringify({schema:1,hub:'remote',remote:'127.0.0.1:'+port,listen:'127.0.0.1',port:13100}));
-  const app=f.createApplication(runtime=>createInsightCli({runtime,native:()=>{throw Error('No native tools');}}));
+  const app=f.createApplication(runtime=>createInsightCli({runtime,native}));
   const target=await h.target();
   return {f,app,h,target:{target:target.id,binarySha256:target.sha256},user:(name:string)=>{process.env.INSIGHT_CLIENT_USER=name;}};
 }
