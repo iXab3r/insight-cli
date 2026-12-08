@@ -7,7 +7,7 @@
   "catalogSha256": "ebdaa9195ec2ea55fb706107bba1ee3732abd2eda783ed67a6ccc7359fdc5c66",
   "license": "Apache-2.0",
   "verifiedRuntime": {
-    "ghidra": "12.1.2",
+    "ghidra": "12.1.4",
     "java": "21"
   },
   "distribution": "Prepared bridge artifact pinned by SHA256 and native acceptance. Ghidra and the JDK are separately installed dependencies.",

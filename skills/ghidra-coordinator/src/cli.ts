@@ -1,3 +1,4 @@
+import {supportedGhidraVersion} from './runtime-identity.js';
 import {selectedOptions} from './arguments.js';
 import {workCommands} from './work/commands.js';
 import {captureCommands} from './capture.js';
@@ -128,7 +129,7 @@ const paged=[
 const fields=[
   ['project','--project <name>','Project on the hub (default: the profile name)'],
   ['java','--java <path>','Java 21 JDK executable'],
-  ['ghidraHome','--ghidra-home <path>','Ghidra 12.1.2 installation'],
+  ['ghidraHome','--ghidra-home <path>',`Ghidra ${supportedGhidraVersion} installation`],
   ['mcpJar','--mcp-jar <path>','Optional override of the packaged verified GhidraMCP runtime'],
   ['nativeHosts','--native-hosts <count>','Native Ghidra host JVMs per profile; requests go to the least busy (default 2, range 1–64)'],
   ['workerHeap','--worker-heap <size>','Maximum heap of a context worker JVM (default 2g; e.g. 3072m or 8g)'],

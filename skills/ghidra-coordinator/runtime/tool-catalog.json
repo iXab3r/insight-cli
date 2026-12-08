@@ -80,50 +80,41 @@
     "license": "Frida LGPL-2.0 WITH WxWindows-exception-3.1; included full LGPL/third-party notices apply to dependencies",
     "url": "https://github.com/iXab3r/insight-cli/releases/download/tool-frida-node-17.24.0-r1/frida-node-17.24.0-macos-arm64.tgz"
   },
-  "40f68357d6b62a08429c36228907c995e3449283b6d2e08ba5a4e30b53a09725": {
-    "name": "ghidra-12.1.2-arm64_sonoma.tar.gz",
-    "sha256": "40f68357d6b62a08429c36228907c995e3449283b6d2e08ba5a4e30b53a09725",
-    "size": 470315169,
-    "format": "tgz",
-    "root": "ghidra/12.1.2/libexec",
-    "license": "Apache-2.0 and included third-party licenses",
-    "url": "https://github.com/iXab3r/insight-cli/releases/download/tool-ghidra-12.1.2-r1/ghidra-12.1.2-arm64_sonoma.tar.gz"
-  },
-  "90aa942184fca2337ad0a123f818f37372ea642e8e69e969d45cc144a6f26fdf": {
-    "name": "ghidra-12.1.2-arm64_sequoia.tar.gz",
-    "sha256": "90aa942184fca2337ad0a123f818f37372ea642e8e69e969d45cc144a6f26fdf",
-    "size": 470268922,
-    "format": "tgz",
-    "root": "ghidra/12.1.2/libexec",
-    "license": "Apache-2.0 and included third-party licenses",
-    "url": "https://github.com/iXab3r/insight-cli/releases/download/tool-ghidra-12.1.2-r1/ghidra-12.1.2-arm64_sequoia.tar.gz"
-  },
-  "079007d8a3a477c8d5901e6596947612d86c8641956424a2bcb71ecd798bedcc": {
-    "name": "ghidra-12.1.2-arm64_tahoe.tar.gz",
-    "sha256": "079007d8a3a477c8d5901e6596947612d86c8641956424a2bcb71ecd798bedcc",
-    "size": 470255318,
-    "format": "tgz",
-    "root": "ghidra/12.1.2/libexec",
-    "license": "Apache-2.0 and included third-party licenses",
-    "url": "https://github.com/iXab3r/insight-cli/releases/download/tool-ghidra-12.1.2-r1/ghidra-12.1.2-arm64_tahoe.tar.gz"
-  },
-  "e30f8c84b64331f87f6ef1890cbdded6672bb7fcc8b674794ac93e4b3e62ad2b": {
-    "name": "ghidra-12.1.2-sonoma.tar.gz",
-    "sha256": "e30f8c84b64331f87f6ef1890cbdded6672bb7fcc8b674794ac93e4b3e62ad2b",
-    "size": 470418808,
-    "format": "tgz",
-    "root": "ghidra/12.1.2/libexec",
-    "license": "Apache-2.0 and included third-party licenses",
-    "url": "https://github.com/iXab3r/insight-cli/releases/download/tool-ghidra-12.1.2-r1/ghidra-12.1.2-sonoma.tar.gz"
-  },
-  "b62e81a0390618466c019c60d8c2f796ced2509c4c1aea4a37644a77272cf99d": {
-    "name": "ghidra-12.1.2.zip",
-    "sha256": "b62e81a0390618466c019c60d8c2f796ced2509c4c1aea4a37644a77272cf99d",
-    "size": 572803866,
+  "ddac49f903da9d5bac833e5cc79395098b9c33cfd3279be5f31bd00387d2d4db": {
+    "name": "ghidra_12.1.4_PUBLIC_20260921.zip",
+    "sha256": "ddac49f903da9d5bac833e5cc79395098b9c33cfd3279be5f31bd00387d2d4db",
+    "size": 569649598,
     "format": "zip",
-    "root": "ghidra_12.1.2_PUBLIC",
+    "root": "ghidra_12.1.4_PUBLIC",
     "license": "Apache-2.0 and included third-party licenses",
-    "url": "https://github.com/iXab3r/insight-cli/releases/download/tool-ghidra-12.1.2-r1/ghidra-12.1.2.zip"
+    "url": "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.1.4_build/ghidra_12.1.4_PUBLIC_20260921.zip"
+  },
+  "fdaf330d5d9e3a2ad7c58c4cf69c6a145ec8a964c119617d6476f911434d6ca2": {
+    "name": "ghidra-12.1.4-arm64_sequoia.tar.gz",
+    "sha256": "fdaf330d5d9e3a2ad7c58c4cf69c6a145ec8a964c119617d6476f911434d6ca2",
+    "size": 464278484,
+    "format": "tgz",
+    "root": "ghidra/12.1.4/libexec",
+    "license": "Apache-2.0 and included third-party licenses",
+    "url": "https://ghcr.io/v2/homebrew/core/ghidra/blobs/sha256:fdaf330d5d9e3a2ad7c58c4cf69c6a145ec8a964c119617d6476f911434d6ca2"
+  },
+  "902d39e245123ed991081801b67edd5b271c3d35573c353c9462d018463780dc": {
+    "name": "ghidra-12.1.3-arm64_sonoma.tar.gz",
+    "sha256": "902d39e245123ed991081801b67edd5b271c3d35573c353c9462d018463780dc",
+    "size": 470889302,
+    "format": "tgz",
+    "root": "ghidra/12.1.3/libexec",
+    "license": "Apache-2.0 and included third-party licenses",
+    "url": "https://ghcr.io/v2/homebrew/core/ghidra/blobs/sha256:902d39e245123ed991081801b67edd5b271c3d35573c353c9462d018463780dc"
+  },
+  "fdb2693de04dbafd7c2cde11869fb3bee821d558eb704739ece5405d45a46188": {
+    "name": "ghidra-12.1.3-sonoma.tar.gz",
+    "sha256": "fdb2693de04dbafd7c2cde11869fb3bee821d558eb704739ece5405d45a46188",
+    "size": 470988818,
+    "format": "tgz",
+    "root": "ghidra/12.1.3/libexec",
+    "license": "Apache-2.0 and included third-party licenses",
+    "url": "https://ghcr.io/v2/homebrew/core/ghidra/blobs/sha256:fdb2693de04dbafd7c2cde11869fb3bee821d558eb704739ece5405d45a46188"
   },
   "74c07facaf1850c78a779fc509031f756e1c0de24b1a536f3363d7ef81ce001f": {
     "name": "ilspycmd.11.1.0.9782.zip",

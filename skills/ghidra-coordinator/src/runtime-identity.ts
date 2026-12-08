@@ -5,6 +5,7 @@ import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fail} from './model.js';
 
+export const supportedGhidraVersion = '12.1.4';
 export function runtimeIdentity(ghidraHome:string):string{
   const properties=readFileSync(join(ghidraHome,'Ghidra','application.properties'),'utf8');
   const version=/^application.version=(.+)$/m.exec(properties)?.[1]?.trim();
