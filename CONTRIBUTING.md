@@ -72,6 +72,12 @@ is refused when the next owner starts.
   `npm install --registry https://registry.npmjs.org/ --@eyeauras:registry=https://registry.npmjs.org/`).
 - Prepared dependency artifacts need license and exact upstream source/hash provenance.
 
+The Ghidra runtime catalog uses the upstream distribution on Windows and Linux. For macOS on
+Apple Silicon 15 and later it uses the Homebrew Sequoia bottle. Sonoma and Intel use the upstream
+12.1.4 distribution plus the native tools from Homebrew's 12.1.3 Sonoma bottles. The upstream
+source trees for the decompiler/SLEIGH, LZFSE and GNU demanglers are identical in those two tags.
+Check those native sources again when updating the catalog. [Upstream tag comparison](https://github.com/NationalSecurityAgency/ghidra/compare/Ghidra_12.1.3_build...Ghidra_12.1.4_build).
+
 ## Packaging and release
 
 CI on Vivarium runs the same three stages as jobs: Compile → Prepare release → Publish. Each stage

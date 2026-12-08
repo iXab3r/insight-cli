@@ -1,3 +1,4 @@
+import {supportedGhidraVersion} from './runtime-identity.js';
 import {command,Permission,type CommandDefinition} from '@eyeauras/cli-factory';
 import {readFile,readdir,lstat,mkdir,open,rename,rm,utimes,chmod} from 'node:fs/promises';
 import {readFileSync,mkdirSync,realpathSync,constants} from 'node:fs';
@@ -33,7 +34,7 @@ export async function inspectExtension(directory:string):Promise<Extension> {
   const files=await tree(directory);if(!files.some(f=>f.name==='Module.manifest')||!files.some(f=>f.name==='extension.properties'))fail('invalid','Expected Module.manifest and extension.properties at the module root.');
   const properties=await readFile(join(directory,'extension.properties'),'utf8');
   const property=(name:string)=>new RegExp('^'+name+'\\s*=\\s*([^\\r\\n]+)','m').exec(properties)?.[1]?.trim();
-  const name=property('name'),version=property('version');if(!name||!/^[A-Za-z][A-Za-z0-9_-]{0,79}$/.test(name)||basename(directory)!==name||version!=='12.1.2')fail('configuration','Extension directory/name must agree and version must be exactly 12.1.2.');
+  const name=property('name'),version=property('version');if(!name||!/^[A-Za-z][A-Za-z0-9_-]{0,79}$/.test(name)||basename(directory)!==name||version!==supportedGhidraVersion)fail('configuration',`Extension directory/name must agree and version must be exactly ${supportedGhidraVersion}.`);
   return {name,version,sha256:createHash('sha256').update(stable(files)).digest('hex'),files,enabled:true};
 }
 export function extensionDirectory(directory:string,module:Extension){return join(directory,'extensions','modules',module.sha256,module.name);}

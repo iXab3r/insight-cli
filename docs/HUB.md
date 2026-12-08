@@ -122,6 +122,12 @@ only a remote client offers one, creation fails with `hub.runtime_missing`, whic
 `insight-cli ghidra install` or to start Ghidra on the hub machine. Lookups never create a project, so
 they need no runtime.
 
+For the 12.1.2 to 12.1.4 upgrade, install the new Insight build and run `insight-cli ghidra install`
+on each client and on the hub machine. During a break in Ghidra activity run
+`insight-cli hub config set --runtime profile` on the hub machine, then check
+`insight-cli hub status --json` for `ghidra-12.1.4`. Existing repositories and working copies
+stay in their current locations. Both releases use Java 21.
+
 ## Storage and garbage collection
 
 Hub data root:
@@ -221,7 +227,7 @@ that declines to publish records its reason. `merge.checkin` includes the local 
 latest version observed before the attempt. `merge.retrySummary` totals the retries and time
 spent sleeping while another check-in held the file.
 
-On the Ghidra 12.1.2 version-copy path, `merge.copyStarted` gives the number of source blocks
+On the Ghidra 12.1.x version-copy path, `merge.copyStarted` gives the number of source blocks
 for the changed program database (`programBlocks`) or its change-data file (`changeData`).
 `merge.copyFinished` gives the elapsed milliseconds for that copy. Three-way merges also report
 the native resolver classes invoked and their durations. A resolver can run without finding
@@ -424,7 +430,7 @@ listed and released by an explicit command.
 - Changing requests are idempotent by their content (see Determinism): registering a known
   `sha256` returns the existing target, uploading a present binary is a no-op.
 - On connect the client checks the hub API version and the Ghidra runtime identity, which is the Ghidra
-  version (`ghidra-12.1.2`) read from `application.properties`; a mismatch is a clear refusal, never a
+  version (`ghidra-12.1.4`) read from `application.properties`; a mismatch is a clear refusal, never a
   silent database upgrade. Installations are never hashed: the same version matches on every machine and
   operating system, and no file of an installation, cache, bundle or copy is re-hashed to detect tampering
   or corruption. A sha256 is computed only where it names content (a new binary, a cache key).

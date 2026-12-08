@@ -63,6 +63,18 @@ test('catalog pins complete platform artifacts and never selects an unsupported 
  for(const [os,arch]of [['darwin','arm64'],['darwin','x64'],['linux','x64'],['win32','x64']]){const catalog=runtimeCatalog(os,arch,'25.0');for(const item of [catalog.java,catalog.ghidra]){assert.match(item.sha256,/^[a-f0-9]{64}$/);assert.match(item.url,/^https:/);}}
  assert.throws(()=>runtimeCatalog('linux','arm64'),/No verified/);assert.throws(()=>runtimeCatalog('darwin','arm64','22'),/macOS 14/);
 });
+test('every managed platform installs Ghidra 12.1.4, with Sonoma native tools where Homebrew has no matching bottle',()=>{
+ for(const arch of ['x64','arm64']){
+  const mac=runtimeCatalog('darwin',arch,'23.6');
+  assert.equal(mac.ghidraVersion,'12.1.4');assert.equal(mac.ghidra.root,'ghidra_12.1.4_PUBLIC');
+  assert.equal(mac.macNatives?.name,'ghidra-12.1.3-'+(arch==='arm64'?'arm64_sonoma':'sonoma')+'.tar.gz');
+ }
+ for(const kernel of ['24.0','25.0']){
+  const mac=runtimeCatalog('darwin','arm64',kernel);
+  assert.equal(mac.ghidra.root,'ghidra/12.1.4/libexec');assert.equal(mac.macNatives,undefined);
+ }
+ for(const os of ['linux','win32'])assert.equal(runtimeCatalog(os,'x64').ghidra.root,'ghidra_12.1.4_PUBLIC');
+});
 test('failed local installation preserves the prior selection and retains bounded diagnostics',async t=>{
  const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']}]}),app=f.createApplication(runtime=>createInsightCli({runtime}));
  const selection={schema:1,mode:'external',ghidraHome:join(f.root,'existing-ghidra'),java:join(f.root,'existing-java'),fingerprint:'f'.repeat(64),selectedAt:'original'};
