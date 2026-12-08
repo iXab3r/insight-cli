@@ -83,7 +83,7 @@ When the addresses are known, inspect up to 20 together. Select only the fields 
 insight-cli ghidra functions inspect --session SESSION --target TARGET --functions A,B,C --fields entry_point,signature --json
 ```
 
-When the next read depends on an earlier result, keep one JSON-RPC client open. With the global npm installation and Node 24+, save this as `read.cjs` and run `node read.cjs "$(npm root -g)" SESSION TARGET NAME_FRAGMENT` in your shell:
+When the next read depends on an earlier result, keep one JSON-RPC client open. This example inspects the first page of up to 20 matches. With the global npm installation and Node 24+, save it as `read.cjs` and run `node read.cjs "$(npm root -g)" SESSION TARGET NAME_FRAGMENT` in your shell:
 
 ```js
 const [modules, session, target, pattern] = process.argv.slice(2);
@@ -93,7 +93,7 @@ async function main() {
   const cli = await connectInsight();
   const read = (...args) => cli.execute(['ghidra', 'functions', ...args, '--session', session, '--target', target]);
   try {
-    const { value } = await read('search', '--name-pattern', pattern, '--limit', '12');
+    const { value } = await read('search', '--name-pattern', pattern, '--limit', '20');
     const addresses = value.functions.map(f => f.address);
     if (addresses.length) {
       const { value: inspected } = await read('inspect', '--functions', addresses.join(','), '--fields', 'entry_point,signature');

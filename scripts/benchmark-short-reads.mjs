@@ -12,7 +12,7 @@ const bin=resolve('@eyeauras/insight-cli/dist/src/bin.js');
 const {connectInsight}=await import(pathToFileURL(resolve('@eyeauras/insight-cli/persistent')));
 const exec=promisify(execFile);
 const scope=['--session',session,'--target',target];
-const oneShot=async argv=>JSON.parse((await exec(process.execPath,[bin,...argv],{maxBuffer:4*1024*1024})).stdout);
+const oneShot=async argv=>JSON.parse((await exec(process.execPath,[bin,...argv],{maxBuffer:Infinity})).stdout);
 
 async function series(route){
   const started=performance.now(),calls=[];
@@ -46,16 +46,18 @@ async function series(route){
 }
 
 const warm=await series('persistent');
-const trials=[];
 for(const order of [
   ['one-shot','persistent','bulk'],['bulk','persistent','one-shot'],
   ['persistent','bulk','one-shot'],['one-shot','bulk','persistent'],
   ['bulk','one-shot','persistent'],['persistent','one-shot','bulk'],
 ]){
   for(const route of order){
-    const {results,...timing}=await series(route);
-    assert.deepEqual(results,warm.results);
-    trials.push(timing);
+    try{
+      const {results,...timing}=await series(route);
+      assert.deepEqual(results,warm.results);
+      console.log(JSON.stringify(timing));
+    }catch(cause){
+      throw new Error(`Failed benchmark trial: ${route}`,{cause});
+    }
   }
 }
-console.log(JSON.stringify(trials));

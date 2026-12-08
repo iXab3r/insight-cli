@@ -45,6 +45,13 @@ test('typed command errors retain data and do not break the next request',async 
  await assert.rejects(cli.execute(['compile']),(e:unknown)=>e instanceof InsightCommandError&&(e.rpc.data as any).result.contextState==='ready');
  assert.deepEqual(await cli.execute(['read']),{ok:true});await cli.close();
 });
+
+test('the client forwards argv beyond the former argument count and size limits',async t=>{
+ const {cli}=await fixture(t,`process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:r.id,result:[r.params.argv.length,r.params.argv[0].length]})+'\\n');`);
+ const argv=['x'.repeat(1024**2+1),...Array<string>(512).fill('a')];
+ try{assert.deepEqual(await cli.execute(argv),[513,1024**2+1]);}
+ finally{await cli.close();}
+});
 test('requests are pipelined, replies settle by id and a large reply arrives whole',async t=>{
  const {cli}=await fixture(t,`const reply=(id,result)=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',id,result})+String.fromCharCode(10));if(r.id===2){reply(2,'second');reply(1,'first');}else if(r.id===3)process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:3,result:'x'.repeat(4*1024**2+1)})+String.fromCharCode(10));else if(r.id!==1)reply(r.id,'after');`);
  assert.deepEqual(await Promise.all([cli.execute(['held']),cli.execute(['answered-first'])]),['first','second']);

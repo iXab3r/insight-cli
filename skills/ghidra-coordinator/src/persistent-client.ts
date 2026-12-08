@@ -90,7 +90,7 @@ export async function connectInsight(options:InsightConnectionOptions = {
   await new Promise<void>((resolve,reject)=>{child.once('spawn',resolve);child.once('error',()=>reject(new InsightTransportError('Could not start persistent CLI.',false)));});
   return {
     execute<T=unknown>(argv:readonly string[]):Promise<T>{
-      if(!Array.isArray(argv)||argv.length>512||argv.some(x=>typeof x!=='string'||x.includes('\0'))||Buffer.byteLength(JSON.stringify(argv))>1024**2)return Promise.reject(new TypeError('argv must be a bounded array of strings without NUL.'));
+      if(!Array.isArray(argv)||argv.some(x=>typeof x!=='string'||x.includes('\0')))return Promise.reject(new TypeError('argv must be an array of strings without NUL.'));
       if(!accepting||failed||ended)return Promise.reject(transportError('Persistent CLI connection is closed.',false));
       const id=++sequence;
       // Requests are pipelined: each is written at once and its reply settles it by id.
