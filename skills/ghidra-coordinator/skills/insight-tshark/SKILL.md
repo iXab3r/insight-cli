@@ -3,7 +3,7 @@ name: insight-tshark
 description: Inspect an offline PCAP or PCAPNG with insight-cli tshark to identify protocols, HTTP/DNS/TLS fields, packet evidence and reconstructed TCP/UDP streams. Use for captured traffic questions; live acquisition and TLS decryption are separate tasks.
 ---
 
-# Insight TShark 0.9.10
+# Insight TShark 0.9.11
 
 Commands: `insight-cli tshark --help`. `insight-cli tools show tshark --json`
 lists tasks, inputs, platforms and readiness.
