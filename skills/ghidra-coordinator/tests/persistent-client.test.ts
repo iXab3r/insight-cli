@@ -1,10 +1,25 @@
 import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
+import {copyFile,mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createRequire} from 'node:module';
+import {pathToFileURL} from 'node:url';
 import {connectInsight,InsightCommandError,InsightTransportError} from '../src/persistent-client.js';
+
+test('default launcher uses the bin next to the imported client, including in paths with spaces',async t=>{
+ const directory=await mkdtemp(join(tmpdir(),'insight package '));
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ const clientPath=join(directory,'persistent-client.mjs');
+ await copyFile(new URL('../src/persistent-client.js',import.meta.url),clientPath);
+ await writeFile(join(directory,'bin.js'),`const rl=require('node:readline').createInterface({input:process.stdin});
+ rl.on('line',line=>{const {id,params}=JSON.parse(line);
+ console.log(JSON.stringify({jsonrpc:'2.0',id,result:[process.argv.slice(2),params.argv]}));});`);
+ const {connectInsight:connect}=await import(pathToFileURL(clientPath).href);
+ const cli=await connect();
+ try{assert.deepEqual(await cli.execute(['sessions','list']),[['--json-rpc'],['sessions','list']]);}
+ finally{await cli.close();}
+});
 
 test('new persistent subpath preserves root and legacy deep-path resolution for import and require',()=>{
  const require=createRequire(import.meta.url);
