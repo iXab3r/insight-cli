@@ -134,7 +134,7 @@ public class InsightResearchQueries extends GhidraScript {
     while(iter.hasNext()){if(!visit())break;var d=iter.next();if(!d.hasStringValue())continue;String value=Objects.toString(d.getValue(),"");String enc=d.getDataType().getName().toLowerCase(Locale.ROOT).contains("unicode")?"unicode":"ascii";
       if(value.length()<min||!encoding.isEmpty()&&!encoding.equalsIgnoreCase(enc)||search&&!regex.matcher(value).find()||!search&&!needle.isEmpty()&&!value.toLowerCase(Locale.ROOT).contains(needle.toLowerCase(Locale.ROOT)))continue;
       rows.add(map("address",d.getAddress().toString(),"value",value,"length",value.length(),"encoding",enc));}
-    return page(search?"matches":"strings",rows);
+    return covered(page(search?"matches":"strings",rows),null);
   }
   Pattern safeRegex(String expression){
     // Preserve literal/escaped search and the common .* wildcard without nested repetition/backtracking.
@@ -142,9 +142,30 @@ public class InsightResearchQueries extends GhidraScript {
     if(expression.split(Pattern.quote(".*"),-1).length>2)throw new IllegalArgumentException("At most one .* search wildcard is supported");
     return Pattern.compile(expression,Pattern.CASE_INSENSITIVE);
   }
+  /**
+   * Listing reads on a program Ghidra has not analyzed see almost nothing (#213): their scan may be
+   * exhausted while the program was not searched. Such a result is marked incomplete and carries the coverage.
+   */
+  Map<String,Object> covered(Map<String,Object> out,String undefinedReason){
+    var coverage=InsightListingCoverage.state(currentProgram);out.put("coverage",coverage);
+    String reason=undefinedReason!=null?undefinedReason:"sparse".equals(coverage.get("state"))?"listing-sparse":null;
+    if(reason==null)return out;
+    @SuppressWarnings("unchecked") var scan=new LinkedHashMap<String,Object>((Map<String,Object>)out.get("scan"));
+    // A scan its budget stopped keeps that reason: it is the one a continuation addresses.
+    if(Boolean.TRUE.equals(scan.get("complete"))){scan.put("complete",false);scan.put("reason",reason);}out.put("scan",scan);
+    out.put("next",reason.equals("function-body-undefined")
+      ?"The function's stored body has no instructions: functions decode reads its bytes; ghidra analysis run (whole program or --include/--exclude blocks) defines the Listing."
+      :"The program is not analyzed: empty results are not evidence. analysis search-byte-patterns and functions decode read bytes; ghidra analysis run (whole program or --include/--exclude blocks) defines the Listing.");
+    return out;
+  }
   Object instructions()throws Exception{
-    List<Object> rows=new PagedRows();String f=str("function","");var it=f.isEmpty()?currentProgram.getListing().getInstructions(true):currentProgram.getListing().getInstructions(function(f).getBody(),true);String mnemonic=str("mnemonic","").toLowerCase(Locale.ROOT),operand=str("operand_pattern","");Pattern pattern=operand.isEmpty()?null:safeRegex(operand);
-    while(it.hasNext()){if(!visit())break;var i=it.next();String display=i.toString();if(!mnemonic.isEmpty()&&!i.getMnemonicString().equalsIgnoreCase(mnemonic)||pattern!=null&&!pattern.matcher(display).find())continue;rows.add(map("address",i.getAddress().toString(),"mnemonic",i.getMnemonicString(),"instruction",display,"length",i.getLength()));}return page("matches",rows);
+    String f=str("function","");Function scope=f.isEmpty()?null:function(f);
+    List<Object> rows=new PagedRows();var it=scope==null?currentProgram.getListing().getInstructions(true):currentProgram.getListing().getInstructions(scope.getBody(),true);String mnemonic=str("mnemonic","").toLowerCase(Locale.ROOT),operand=str("operand_pattern","");Pattern pattern=operand.isEmpty()?null:safeRegex(operand);
+    while(it.hasNext()){if(!visit())break;var i=it.next();String display=i.toString();if(!mnemonic.isEmpty()&&!i.getMnemonicString().equalsIgnoreCase(mnemonic)||pattern!=null&&!pattern.matcher(display).find())continue;rows.add(map("address",i.getAddress().toString(),"mnemonic",i.getMnemonicString(),"instruction",display,"length",i.getLength()));}
+    return covered(page("matches",rows),scope!=null&&InsightListingCoverage.degenerate(currentProgram,scope)?"function-body-undefined":null);
+  }
+  Object coverage()throws Exception{
+    return InsightListingCoverage.state(currentProgram);
   }
   Object dead()throws Exception{
     var f=function(str("function_name",""));var model=new BasicBlockModel(currentProgram);var iterator=model.getCodeBlocksContaining(f.getBody(),monitor);Map<Address,CodeBlock> blocks=new LinkedHashMap<>();
@@ -221,7 +242,7 @@ public class InsightResearchQueries extends GhidraScript {
     if(consumed==input.length&&available<maximum&&reason.equals("byte_limit"))reason="executable_block_end";
     return map("address",start.toString(),"language",language,"compiler",currentProgram.getCompilerSpec().getCompilerSpecID().toString(),"input_bytes",HexFormat.of().formatHex(input),"maximum_bytes",maximum,"maximum_instructions",maxInstructions,"instructions",rows,"consumed_bytes",consumed,"stop_reason",reason,"truncated",List.of("byte_limit","instruction_limit","truncated_instruction","executable_block_end").contains(reason),"semantics","Linear pseudo instructions in the selected program context; direct targets are computed from bytes, not function membership or stored xrefs.");
   }
-  Object execute(String operation)throws Exception{return switch(operation){case "/navigation_diagnostic"->navigation();case "/research_view"->map("modification",Long.toString(currentProgram.getModificationNumber()),"language",currentProgram.getLanguageID().toString(),"compiler",currentProgram.getCompilerSpec().getCompilerSpecID().toString());case "/decode_instructions"->decodeInstructions();case "/find_dead_code"->dead();case "/detect_crypto_constants"->bytes(true);case "/search_byte_patterns"->bytes(false);case "/get_valid_data_types"->types(true);case "/find_data_types"->types(false);case "/validate_data_type"->validateType();case "/validate_function_prototype"->validatePrototype();case "/get_entry_points"->entries();case "/list_globals"->globals();case "/list_strings"->strings(false);case "/search_strings"->strings(true);case "/search_instructions"->instructions();default->throw new IllegalArgumentException("Unknown native query");};}
+  Object execute(String operation)throws Exception{return switch(operation){case "/navigation_diagnostic"->navigation();case "/research_view"->map("modification",Long.toString(currentProgram.getModificationNumber()),"language",currentProgram.getLanguageID().toString(),"compiler",currentProgram.getCompilerSpec().getCompilerSpecID().toString());case "/decode_instructions"->decodeInstructions();case "/find_dead_code"->dead();case "/detect_crypto_constants"->bytes(true);case "/search_byte_patterns"->bytes(false);case "/get_valid_data_types"->types(true);case "/find_data_types"->types(false);case "/validate_data_type"->validateType();case "/validate_function_prototype"->validatePrototype();case "/get_entry_points"->entries();case "/list_globals"->globals();case "/list_strings"->strings(false);case "/search_strings"->strings(true);case "/search_instructions"->instructions();case "/listing_coverage"->coverage();default->throw new IllegalArgumentException("Unknown native query");};}
   public void run()throws Exception{
     var request=JsonParser.parseString(new String(Base64.getDecoder().decode(getScriptArgs()[0]),StandardCharsets.UTF_8)).getAsJsonObject();p=request.getAsJsonObject("parameters");maxScan=number("max_scan",Integer.MAX_VALUE,1,Integer.MAX_VALUE);limit=number("limit",100,1,1000);offset=number("offset",0,0,Integer.MAX_VALUE);
     Map<String,Object> result;try{

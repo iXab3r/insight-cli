@@ -508,8 +508,13 @@ export class Coordinator {
     const status=await this.native(s,(native,ref,copy)=>native.discard(ref,copy),false,undefined,true);
     return {...s,state:'discarded',...this.view(status)};
   }
-  /** Stops the worker. `release` also ends the checkout and deletes the copy; a modified copy needs `force`. */
-  async close(s:Scope,options:{release?:boolean;force?:boolean}={}) {
+  /**
+   * Stops the worker. `release` also ends the checkout and deletes the copy; a modified copy needs `force`. `kill` first
+   * ends a worker that does not answer (a script that does not stop) at once, without waiting for its queued step and
+   * without saving: edits since its last save are lost, the copy keeps what was saved.
+   */
+  async close(s:Scope,options:{release?:boolean;force?:boolean;kill?:boolean}={}) {
+    if(options.kill)await this.running.get(this.key(s))?.worker.kill?.();
     if(!options.release)return this.ordered(s,async()=>{
       const record=await this.record(s);if(!record)failure('coordinator.notFound','No context for this session and target.',{...s});
       await this.stopWorker(s);if(!record.closedAt)await this.save({...record,closedAt:new Date().toISOString()});

@@ -11,7 +11,8 @@ import {sdkWrites} from './sdk-contracts.js';
 import {scriptInventory,scriptPath} from './scripts.js';
 import {logicalPrograms,transferResult} from './cross-results.js';
 import type {Coordinator,Scope} from './core/coordinator.js';
-import type {NativeGhidra,NativeWorker} from './native/contract.js';
+import type {AnalyzeRequest,NativeGhidra,NativeWorker} from './native/contract.js';
+import {sparseListing} from './listing-coverage.js';
 import {randomUUID} from 'node:crypto';
 import {rm} from 'node:fs/promises';
 import {helperEntry} from './native/worker.js';
@@ -131,12 +132,16 @@ export class Research {
       if(initialized.success!==true||!String(initialized.console_output??'').includes('INSIGHT_ANALYZER_OPTIONS_READY'))fail('partial','Installed analyzer option registration could not be established.');
       analyzerOptionsRegistered.add(worker);
     }
-    if(operation==='/run_ghidra_script'){
+    // An agent's scripts run in the worker (#213): the bridge stops them after at most 30 minutes, the worker after
+    // --timeout-minutes (60 by default). This package's own helpers keep the bridge (helperScript).
+    if(operation==='/run_ghidra_script'||operation==='/run_script_inline'){
+      if(!worker.script)fail('unsupported','This native layer cannot run scripts in the worker.');
+      const args=typeof parameters.args==='string'?parameters.args:'',timeoutMinutes=number(parameters.timeout_minutes??60,10080,1);
+      if(operation==='/run_script_inline')return worker.script({code:text(parameters.code,1048576),args,timeoutMinutes});
       const native=await this.native(),script=String(parameters.script_name);
       if(!native.ghidraHome)fail('configuration','The native layer does not expose its installation.');
       const path=await scriptPath(native.ghidraHome,await this.core.copyRoot(selected),script,[...native.extensionRoots??[]]);
-      const value=object(await worker.request(method,operation,{...parameters,script_name:path,...(worker.program?{program:worker.program}:{})}));
-      delete value.script_path;value.script_name=script;return value;
+      return {...await worker.script({path,args,timeoutMinutes}),script_name:script};
     }
     if(operation==='/clone_data_type')
       return helperScript(worker,'InsightCopyType',[parameters.source_type,parameters.new_name].map(value=>Buffer.from(text(value,512),'utf8').toString('base64')).join(' '));
@@ -219,7 +224,9 @@ export class Research {
     const page=pageResult(value,'matches');
     const items=page.items.map(item=>{const row=object(item);return {address:publicAddress(row.address),text:row.value};});
     return {...selected,items,offset,limit,total:page.total,truncated:object(value).truncated===true||offset+items.length<page.total,
-      ...(object(value).scan?{scan:object(value).scan,totalKnown:object(value).total_known!==false}:{})};
+      ...(object(value).scan?{scan:object(value).scan,totalKnown:object(value).total_known!==false}:{}),
+      // Without analysis few strings are defined (#213): the scan says listing-sparse and names the next step.
+      ...(typeof object(value).next==='string'?{next:object(value).next}:{})};
   }
   async function(selected: Scope, at: string) {
     return this.using(selected,async backend=>{
@@ -261,8 +268,25 @@ export class Research {
         const containing=row.from_function===undefined?undefined:{...(typeof entry==='string'?{address:publicAddress(entry)}:{}),name:row.from_function};
         return {from:publicAddress(from),to:publicAddress(at),kind:row.type,...(containing?{function:containing}:{})};
       });
-      return {...selected,items,offset,limit,total:page.total,truncated:offset+items.length<page.total};
+      // Stored references exist only where Ghidra analyzed (#213): an empty answer on an unanalyzed program is not
+      // evidence of absence, so it carries the Listing state.
+      const listing=page.total===0?sparseListing(await backend.call(selected,'/listing_coverage',{}),selected):undefined;
+      return {...selected,items,offset,limit,total:page.total,truncated:offset+items.length<page.total,...(listing?{complete:false,listing}:{})};
     });
+  }
+  /** The Listing state of a context; open reports it when Ghidra has not analyzed the program. */
+  async listing(selected:Scope){return sparseListing(await this.read(selected,'/listing_coverage',{}),selected);}
+  /**
+   * Ghidra's auto-analysis of the program or of selected ranges in the working copy (#213). It runs inside the worker
+   * without a time limit: a large code section takes minutes to hours; the audit records its stages while it runs.
+   */
+  async analyze(selected:Scope,request:AnalyzeRequest){
+    const value=await this.core.withWorker(selected,worker=>{
+      if(!worker.analyze)fail('unsupported','This native layer cannot run analysis in the worker.');
+      return worker.analyze(request);
+    });
+    return {...selected,state:'analyzed',sharedState:'unpublished',value,
+      next:`insight-cli ghidra merge --session ${selected.session} --target ${selected.target} publishes it`};
   }
   async comment(selected: Scope, at: string, kind?: ReturnType<typeof commentKind>) {
     const values=comments(await this.read(selected,'/get_comment',{address:at}));

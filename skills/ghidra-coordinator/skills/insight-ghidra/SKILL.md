@@ -73,7 +73,26 @@ Recipes (`ghidra` subcommands: `insight-cli ghidra listing ...`; all take `--ses
   theirs), so note them; `changes discard` takes the latest version, `comments get` (or the like) shows what
   the other agent published; apply your edits again on top of it and `merge`.
 - Comments of many addresses: `comments inspect --addresses A,B,C --only-with-comments true`.
-- `analysis status` says whether auto-analysis ran; without it (the default import) cross references are sparse.
+- Publish what you learn into Ghidra: function names (`functions rename`), prototypes (`functions
+  set-function-prototype`), comments, then `merge`. Notes kept only outside Ghidra are lost to the next session.
+
+### Unanalyzed programs
+
+The default import runs no analysis, so Ghidra defines almost no instructions; functions the loader created can have
+one-byte bodies. Instruction search, `xrefs`, defined strings and function bodies read that stored Listing, so
+**an empty result there is not evidence of absence**.
+- `ghidra open` shows `listing.state: sparse`. A search answers `scan.complete: false` with `reason: listing-sparse`
+  (or `function-body-undefined` for one function); an empty `xrefs to` answers `complete: false` with `listing`.
+- Reads of bytes do not need the Listing: `analysis search-byte-patterns`, `functions decode`,
+  `analysis code-references`, `strings anchors`; `functions decompile` works on a known entry.
+- `memory list` lists the blocks; `analysis navigation` counts instructions, functions and one-byte bodies.
+- `analysis run` runs Ghidra's auto-analysis on the whole program, or only on `--include` blocks/`START-END` ranges
+  minus `--exclude` ones, without a time limit (`audit list --command "ghidra analysis run"` shows its stages). Its
+  answer counts instructions and those Ghidra created outside the selection. Afterwards Ghidra counts the program as
+  analyzed: blocks you left out stay undefined, and searches there are no evidence. Publish with `ghidra merge`.
+- Anything else is a Ghidra script: `scripts run-inline --code '<class ... extends GhidraScript>'` or `scripts run`.
+  A script is cancelled after `--timeout-minutes` (default 60): call `monitor.checkCancelled()` in long loops. A
+  worker stuck in a script that does not stop: `ghidra close --kill` (edits since the last save are lost).
 
 ### Read several functions
 

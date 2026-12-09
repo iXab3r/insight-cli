@@ -41,6 +41,7 @@ import {cacheBase} from './analysis-default.js';
 import {codeReferenceCommands} from './code-references.js';
 import {stringAnchorCommands} from './string-anchors.js';
 import {contextDiagnosticCommands} from './context-diagnostics.js';
+import {coverageCommands} from './listing-coverage.js';
 import {ActivityAudit} from './audit-commands.js';
 import {Coordinator,pooled,type ToolMode} from './core/coordinator.js';
 import {connectHub,hubCommands} from './hub/index.js';
@@ -205,15 +206,19 @@ function coreCommands(owner:Owner,options:Options):CommandDefinition[] {
     command('open [input]','Open a file or a hub target in a session; the first machine imports and publishes version 1',async({args,options:o},c)=>{
       if(Boolean(args.input)===Boolean(o.target))fail('invalid','Supply exactly one input path or --target.');
       const session=text(o.session),loader=loaderInputs(o);
-      return core(c).open({...(args.input?{file:resolve(c.cwd,text(args.input,4096))}:{target:id(o.target,'--target')}),session:session==='new'?session:id(session,'--session'),
+      const opened=await core(c).open({...(args.input?{file:resolve(c.cwd,text(args.input,4096))}:{target:id(o.target,'--target')}),session:session==='new'?session:id(session,'--session'),
         analysis:o.analysis===true,...(mode(o.mode)?{mode:mode(o.mode)!}:{}),...(loader?{loader}:{}),
         ...(typeof o.project==='string'&&o.project?{project:o.project}:{})});
+      // Before research starts: a program Ghidra has not analyzed answers Listing reads with almost nothing (#213).
+      // The context is open already; a failed read only leaves the state out, so the caller still gets its session.
+      const listing=await owner.research(c).listing({session:opened.session,target:opened.target}).catch(()=>undefined);
+      return listing?{...opened,listing}:opened;
     },{permission:Permission.Update,options:[{flags:'--session <id>',description:'Use new for independent work, or an existing session',required:true},
       {flags:'--project <name>',description:'Hub project (default: the profile hub project); later commands on this session and target use it'},
       {flags:'--target <id>',description:'Open a registered target instead of supplying a file'},
       {flags:'--mode <mode>',description:'headless (default) or gui'},
       {flags:'--analysis',description:'Run full automatic analysis when this machine imports the target first'},
-      {flags:'--no-analysis',description:'Skip initial automatic analysis (the default)'},
+      {flags:'--no-analysis',description:'Skip initial automatic analysis (the default); later: ghidra analysis run, for the whole program or selected blocks'},
       {flags:'--language <id>',description:'Loader language when this machine imports the target first (e.g. x86:LE:32:default)'},
       {flags:'--compiler-spec <id>',description:'Compiler spec for --language'},
       {flags:'--image-base <address>',description:'Image base applied at the first import'},
@@ -243,8 +248,9 @@ function coreCommands(owner:Owner,options:Options):CommandDefinition[] {
     command('changes','Unpublished changes of a working copy: compare shows them, discard drops them',[
       command('discard','Drop local changes and check out the latest version again',({options:o},c)=>core(c).discard(scope(o)),{permission:'Destructive',options:scoped}),
     ]),
-    command('close','Stop the context worker; the copy stays for the next --session new. --release ends the checkout and deletes the copy',({options:o},c)=>core(c).close(scope(o),{release:Boolean(o.release),force:Boolean(o.force)}),
-      {permission:Permission.Update,options:[...scoped,{flags:'--release',description:'End the checkout and delete the working copy'},{flags:'--force',description:'With --release, discard unpublished changes'}]}),
+    command('close','Stop the context worker; the copy stays for the next --session new. --release ends the checkout and deletes the copy',({options:o},c)=>core(c).close(scope(o),{release:Boolean(o.release),force:Boolean(o.force),kill:Boolean(o.kill)}),
+      {permission:Permission.Update,options:[...scoped,{flags:'--release',description:'End the checkout and delete the working copy'},{flags:'--force',description:'With --release, discard unpublished changes'},
+        {flags:'--kill',description:'End a worker that does not answer (e.g. a script that does not stop) at once; edits since its last save are lost'}]}),
     command('gc','Release unmodified copies, closed or open, unused for a day, and cached binaries no open context uses (open runs it hourly)',({options:o},c)=>core(c).gc({dryRun:Boolean(o.dryRun)}),
       {permission:Permission.Update,options:[{flags:'--dry-run',description:'Report what would be removed'}]}),
   ];
@@ -357,7 +363,7 @@ export function createDefinition(options: Options = {}): CliDefinition {
   const storage=new AnalysisStorage(options.runtime?.profileStore,c=>owner.releaseStorage(c));owner.storage=storage;
   const research=(c:CommandContext)=>owner.research(c),workspace=(c:CommandContext)=>owner.workspace(c);
   const ghidra=extendQueries(extendQueries(extendQueries([...coreCommands(owner,options),...researchCommands(owner)],queryCommands(research)),mutationCommands(research)),
-    [...codeReferenceCommands(research),...stringAnchorCommands(research),...contextDiagnosticCommands(research),...sdkCommands(research),...crossCommands(research),
+    [...codeReferenceCommands(research),...coverageCommands(research),...stringAnchorCommands(research),...contextDiagnosticCommands(research),...sdkCommands(research),...crossCommands(research),
       ...extensionCommands(c=>new Extensions(join(analysisDirectory(c),'workspace'))),...programFileCommands(c=>owner.files(c)),...uiCommands(c=>owner.ui(c)),...trackingCommands(c=>owner.tracking(c)),...debuggerCommands(c=>owner.debugger(c)),...utilityCommands(),...runtimeCommands((c,action,quiescent)=>owner.runtime(c,action,quiescent))]);
   const definition:CliDefinition={
     name:'insight-cli',applicationId:'insight-cli',version:packageVersion,

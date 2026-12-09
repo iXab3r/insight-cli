@@ -1071,16 +1071,10 @@
           "default": ""
         },
         {
-          "name": "timeout_seconds",
+          "name": "timeout_minutes",
           "type": "integer",
           "required": false,
-          "default": "300"
-        },
-        {
-          "name": "capture_output",
-          "type": "boolean",
-          "required": false,
-          "default": "true"
+          "default": "60"
         }
       ]
     },
@@ -1099,6 +1093,12 @@
           "type": "string",
           "required": false,
           "default": ""
+        },
+        {
+          "name": "timeout_minutes",
+          "type": "integer",
+          "required": false,
+          "default": "60"
         }
       ]
     },
@@ -1118,12 +1118,6 @@
           "default": ""
         }
       ],
-      "access": "WRITE"
-    },
-    {
-      "path": "/run_analysis",
-      "command": "analysis run",
-      "params": [],
       "access": "WRITE"
     },
     {

@@ -57,6 +57,16 @@ public final class InsightWcWorker {
                 return value;
             }finally{program.release(consumer);}
         }
+        // Auto-analysis of the program or selected ranges (#213), saved into the working copy; needs no server.
+        if(InsightWcOps.text(q,"operation").equals("analyze")){
+            Object consumer=new Object();Program program=(Program)InsightWcOps.file(project,path).getDomainObject(consumer,false,false,InsightWcOps.MONITOR);
+            try{return InsightAnalyzeRanges.analyze(program,q);}finally{program.release(consumer);}
+        }
+        // An agent's script without the bridge's time limit (#213); edits stay in the open program.
+        if(InsightWcOps.text(q,"operation").equals("script")){
+            Object consumer=new Object();Program program=(Program)InsightWcOps.file(project,path).getDomainObject(consumer,false,false,InsightWcOps.MONITOR);
+            try{return InsightRunScript.run(project,program,q);}finally{program.release(consumer);}
+        }
         InsightWcOps.initialize();
         RepositoryAdapter repository=project.getProjectData().getRepository();
         if(repository==null)throw new InsightWcOps.Refusal("invalid","The working copy is not a shared project");
