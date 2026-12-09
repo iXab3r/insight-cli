@@ -3,7 +3,7 @@ name: insight-mitmproxy
 description: Record, inspect and compare HTTP request/response evidence with insight-cli mitmproxy. Use when an owned client can explicitly use a loopback proxy; read native flow archives or HAR without replaying traffic. System interception and global certificate trust are outside this facade.
 ---
 
-# Insight mitmproxy 0.9.11
+# Insight mitmproxy 0.9.12
 
 Commands: `insight-cli mitmproxy --help`. `insight-cli tools show mitmproxy --json`
 lists tasks, inputs, platforms and readiness.
