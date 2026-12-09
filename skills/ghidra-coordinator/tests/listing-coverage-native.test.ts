@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {nativeInputs} from '../src/native-inputs.js';
@@ -18,7 +18,6 @@ const PORT=23390,REPOSITORY='insight_coverage_test',PROGRAM='/t_dump.bin';
 
 type Row=Record<string,any>;
 const query=async(w:NativeWorker,operation:string,parameters:Record<string,unknown>={})=>await nativeQuery(w,operation,parameters) as Row;
-const block=(coverage:Row,name:string)=>(coverage.blocks as Row[]).find(b=>b.name===name)!;
 
 test('an unanalyzed dump reports sparse coverage; analysis of selected blocks defines them only and merge delivers it',{skip,timeout:1_800_000},async t=>{
   const directory=await mkdtemp(join(tmpdir(),'insight-coverage-'));
@@ -40,9 +39,11 @@ test('an unanalyzed dump reports sparse coverage; analysis of selected blocks de
   const wa=await alice.startWorker(a,'headless');
   try{
     // As imported: no analysis, so Listing reads see almost nothing and say so.
-    const raw=await query(wa,'/listing_coverage',{blocks:true});
-    assert.deepEqual([raw.state,raw.analyzed],['sparse',false],JSON.stringify(raw));
-    assert.deepEqual([block(raw,'.text').permissions,block(raw,'.vmp0').permissions],['r-x','rwx']);
+    const raw=await query(wa,'/listing_coverage');
+    assert.deepEqual([raw.state,raw.analyzed,raw.instructions,raw.executable_bytes],['sparse',false,0,8192],JSON.stringify(raw));
+    // The loader made functions of the .pdata entries without bodies.
+    const navigation=await query(wa,'/navigation_diagnostic');
+    assert.deepEqual([navigation.functions.sampled,navigation.functions.oneByteBodies],[3,3],JSON.stringify(navigation.functions));
     const before=await query(wa,'/search_instructions',{operand_pattern:'0x1234'});
     assert.deepEqual([before.count,before.scan.complete,before.scan.reason],[0,false,'listing-sparse'],JSON.stringify(before));
     assert.match(before.next,/analysis run/);
@@ -52,12 +53,12 @@ test('an unanalyzed dump reports sparse coverage; analysis of selected blocks de
     const analyzed=await mergeAudit.run(trace,()=>wa.analyze!({include:[],exclude:['.vmp0']})) as Row;
     assert.deepEqual(phases,['analyzing','analyzed','saved'],JSON.stringify(analyzed));
     assert.ok(analyzed.instructions.after>=analyzed.instructions.before+12,JSON.stringify(analyzed.instructions));
-    assert.equal(analyzed.functions.degenerate,0,JSON.stringify(analyzed.functions));
     assert.equal(analyzed.outside.instructionsCreated,0,'nothing was disassembled in the excluded block');
     assert.deepEqual(analyzed.selected.exclude,['.vmp0']);
 
-    const after=await query(wa,'/listing_coverage',{blocks:true});
-    assert.deepEqual([after.state,after.analyzed,after.degenerate_functions,block(after,'.vmp0').instructions],['analyzed',true,0,0],JSON.stringify(after));
+    const after=await query(wa,'/listing_coverage');
+    assert.deepEqual([after.state,after.analyzed,after.instructions],['analyzed',true,12],JSON.stringify(after));
+    assert.equal((await query(wa,'/navigation_diagnostic')).functions.oneByteBodies,0);
     const stores=await query(wa,'/search_instructions',{operand_pattern:'0x1234'});
     assert.deepEqual([stores.count,stores.scan.complete,stores.coverage.state],[2,true,'analyzed'],JSON.stringify(stores));
     assert.deepEqual(stores.matches.map((m:Row)=>m.address),['140001040','140001084']);
@@ -65,6 +66,27 @@ test('an unanalyzed dump reports sparse coverage; analysis of selected blocks de
     assert.deepEqual([inF2.count,inF2.scan.complete],[1,true],JSON.stringify(inF2));
     const callers=await wa.request('GET','/get_xrefs_to',{program:PROGRAM,address:'0x140001040',limit:10,offset:0}) as Row;
     assert.ok((callers.references as Row[]).some(r=>/140001004/.test(String(r.from_address))),JSON.stringify(callers));
+
+    // An agent's script runs in the worker without the bridge's time limit: its edit lands in the open program,
+    // its output and a failure come back.
+    const rename=`import ghidra.app.script.GhidraScript;
+public class RenameStore extends GhidraScript { public void run() throws Exception {
+  getFunctionAt(toAddr(0x140001040L)).setName(getScriptArgs()[0],ghidra.program.model.symbol.SourceType.USER_DEFINED);
+  println("renamed "+getScriptArgs()[0]);
+} }`;
+    const ran=await wa.script!({code:rename,args:'store_a'}) as Row;
+    assert.deepEqual([ran.success,/renamed store_a/.test(String(ran.console_output))],[true,true],JSON.stringify(ran));
+    const broken=await wa.script!({code:'public class Broken extends ghidra.app.script.GhidraScript { public void run() { throw new IllegalStateException("boom"); } }',args:''}) as Row;
+    assert.equal(broken.success,false);assert.match(String(broken.failure),/boom/);
+    await assert.rejects(wa.script!({code:'class NotAScript {}',args:''}),/extends GhidraScript/);
+    // A script file in a directory Ghidra does not know yet (as a context's ghidra_scripts).
+    const scripts=join(directory,'context-scripts');await mkdir(scripts,{recursive:true});
+    await writeFile(join(scripts,'CountFunctions.java'),`import ghidra.app.script.GhidraScript;
+public class CountFunctions extends GhidraScript { public void run() throws Exception {
+  println("functions="+currentProgram.getFunctionManager().getFunctionCount()+" arg="+getScriptArgs()[0]);
+} }`);
+    const counted=await wa.script!({path:join(scripts,'CountFunctions.java'),args:'x'}) as Row;
+    assert.deepEqual([counted.success,/functions=3 arg=x/.test(String(counted.console_output))],[true,true],JSON.stringify(counted));
   }finally{await wa.stop();}
   assert.deepEqual(await alice.checkin(repo,a,'analyze without .vmp0'),{state:'published',version:2});
 
@@ -73,8 +95,11 @@ test('an unanalyzed dump reports sparse coverage; analysis of selected blocks de
   const wb=await bob.startWorker(b,'headless');
   try{
     const coverage=await query(wb,'/listing_coverage');
-    assert.deepEqual([coverage.state,coverage.degenerate_functions],['analyzed',0],JSON.stringify(coverage));
+    assert.equal(coverage.state,'analyzed',JSON.stringify(coverage));
+    assert.equal((await query(wb,'/navigation_diagnostic')).functions.oneByteBodies,0);
     const stores=await query(wb,'/search_instructions',{operand_pattern:'0x1234'});
     assert.deepEqual([stores.count,stores.scan.complete],[2,true]);
+    const functions=(await wb.request('GET','/find_functions',{program:PROGRAM}) as Row).functions as Row[];
+    assert.equal(functions.find(f=>/140001040/.test(String(f.address)))?.name,'store_a','the script edit was published');
   }finally{await wb.stop();}
 });

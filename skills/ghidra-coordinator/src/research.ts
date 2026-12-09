@@ -132,12 +132,16 @@ export class Research {
       if(initialized.success!==true||!String(initialized.console_output??'').includes('INSIGHT_ANALYZER_OPTIONS_READY'))fail('partial','Installed analyzer option registration could not be established.');
       analyzerOptionsRegistered.add(worker);
     }
-    if(operation==='/run_ghidra_script'){
+    // An agent's scripts run in the worker without the bridge's 30-minute limit (#213); this package's own helpers
+    // keep the bridge (helperScript).
+    if(operation==='/run_ghidra_script'||operation==='/run_script_inline'){
+      if(!worker.script)fail('unsupported','This native layer cannot run scripts in the worker.');
+      const args=typeof parameters.args==='string'?parameters.args:'';
+      if(operation==='/run_script_inline')return worker.script({code:text(parameters.code,1048576),args});
       const native=await this.native(),script=String(parameters.script_name);
       if(!native.ghidraHome)fail('configuration','The native layer does not expose its installation.');
       const path=await scriptPath(native.ghidraHome,await this.core.copyRoot(selected),script,[...native.extensionRoots??[]]);
-      const value=object(await worker.request(method,operation,{...parameters,script_name:path,...(worker.program?{program:worker.program}:{})}));
-      delete value.script_path;value.script_name=script;return value;
+      return {...await worker.script({path,args}),script_name:script};
     }
     if(operation==='/clone_data_type')
       return helperScript(worker,'InsightCopyType',[parameters.source_type,parameters.new_name].map(value=>Buffer.from(text(value,512),'utf8').toString('base64')).join(' '));
@@ -270,7 +274,7 @@ export class Research {
       return {...selected,items,offset,limit,total:page.total,truncated:offset+items.length<page.total,...(listing?{complete:false,listing}:{})};
     });
   }
-  /** The Listing state of a context; open and status report it when Ghidra has not analyzed the program. */
+  /** The Listing state of a context; open reports it when Ghidra has not analyzed the program. */
   async listing(selected:Scope){return sparseListing(await this.read(selected,'/listing_coverage',{}),selected);}
   /**
    * Ghidra's auto-analysis of the program or of selected ranges in the working copy (#213). It runs inside the worker

@@ -223,13 +223,10 @@ function coreCommands(owner:Owner,options:Options):CommandDefinition[] {
       {flags:'--image-base <address>',description:'Image base applied at the first import'},
       {flags:'--loader <name>',description:'Installed loader name or class from formats loaders'},
       {flags:'--loader-options <json>',description:'Named primitive loader options; requires --loader'}]}),
-    command('status','Without selectors: Ghidra runtime readiness. With --session/--target: checkout version, latest version, modified flag, worker and, for an unanalyzed program, its Listing state',async({options:o},c)=>{
+    command('status','Without selectors: Ghidra runtime readiness. With --session/--target: checkout version, latest version, modified flag and worker',({options:o},c)=>{
       if(o.session===undefined&&o.target===undefined)return new RuntimeManager(c).status();
       if(o.session===undefined||o.target===undefined)fail('invalid','Supply both --session and --target, or neither for runtime status.');
-      const s=scope(o),status=await core(c).status(s);
-      // Only a running worker is asked: status starts nothing.
-      const listing=status.worker==='running'?await owner.research(c).listing(s):undefined;
-      return listing?{...status,listing}:status;
+      return core(c).status(scope(o));
     },{permission:Permission.ReadOnly,options:scoped.map(({required:_,...option})=>option)}),
     command('save','Save the worker\'s program into the working copy',({options:o},c)=>core(c).saveWorkingCopy(scope(o)),{permission:Permission.Update,options:scoped}),
     command('save-all','Save every running context of a session into its working copy',({options:o},c)=>core(c).saveAll(id(o.session,'--session')),
@@ -376,9 +373,7 @@ export function createDefinition(options: Options = {}): CliDefinition {
       ...(name==='workerHeap'||name==='hostHeap'?{normalize:heapSize}:{})}))},
     builtins:[skillCommand()],
     commands:[
-      ...workCommands((c,action)=>action(workspace(c)),c=>(options.hub??connectHub)(c),
-        // An unreadable audit cannot say: no warning then (audit status reports the audit itself).
-        (c,since)=>{try{return audit.store(c).list({command:'ghidra merge',event:'command.succeeded',since,limit:200}).items.some(r=>r.state==='published');}catch{return true;}}),
+      ...workCommands((c,action)=>action(workspace(c)),c=>(options.hub??connectHub)(c)),
       ...artifactsCommands(),
       ...diagnosticsCommands(workspace),
       ...llvmCommands(workspace),

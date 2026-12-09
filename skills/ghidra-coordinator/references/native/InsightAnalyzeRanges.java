@@ -9,12 +9,11 @@ import java.util.*;
 /**
  * Ghidra's auto-analysis of the whole program or of selected address ranges (#213), as the GUI analyzes a selection.
  * It runs inside the worker without the script time limit: a large code section takes minutes to hours. The result is
- * saved into the working copy; `ghidra merge` publishes it. The report states what the Listing now covers in the
- * selection and what Ghidra created outside it; deciding what to select is the caller's.
+ * saved into the working copy; `ghidra merge` publishes it. The report counts instructions in the selection and those
+ * Ghidra created outside it; deciding what to select is the caller's.
  */
 final class InsightAnalyzeRanges {
     private InsightAnalyzeRanges(){}
-    private static final int LARGEST_GAPS=20;
 
     /** A block name, or an inclusive `START-END` hexadecimal range. */
     static AddressSet resolve(Program program,String spec){
@@ -36,7 +35,6 @@ final class InsightAnalyzeRanges {
         List<String> out=new ArrayList<>();if(q.has(key)&&q.get(key).isJsonArray())for(var value:q.getAsJsonArray(key))out.add(value.getAsString());return out;
     }
     static Map<String,Object> map(Object... values){var out=new LinkedHashMap<String,Object>();for(int i=0;i<values.length;i+=2)out.put((String)values[i],values[i+1]);return out;}
-    static Map<String,Object> range(AddressRange range){return map("start",range.getMinAddress().toString(),"end",range.getMaxAddress().toString(),"bytes",range.getLength());}
 
     static Map<String,Object> analyze(Program program,JsonObject q)throws Exception {
         List<String> include=strings(q,"include"),exclude=strings(q,"exclude");
@@ -60,23 +58,11 @@ final class InsightAnalyzeRanges {
         long durationMs=(System.nanoTime()-started)/1_000_000;
         InsightWcOps.phase("analyzed",map("durationMs",durationMs));
 
-        AddressSetView undefined=program.getListing().getUndefinedRanges(set,true,InsightWcOps.MONITOR);
-        List<AddressRange> gaps=new ArrayList<>();for(AddressRange gap:undefined)gaps.add(gap);
-        gaps.sort(Comparator.comparingLong(AddressRange::getLength).reversed());
-        Map<String,Integer> errors=new TreeMap<>();
-        for(var iterator=program.getBookmarkManager().getBookmarksIterator(BookmarkType.ERROR);iterator.hasNext();){
-            Bookmark bookmark=iterator.next();if(set.contains(bookmark.getAddress()))errors.merge(bookmark.getCategory(),1,Integer::sum);
-        }
-        int functions=0,degenerate=0;
-        for(Function function:program.getFunctionManager().getFunctions(set,true)){functions++;if(InsightListingCoverage.degenerate(program,function))degenerate++;}
         InsightWcOps.save(program,"Insight analysis");
         InsightWcOps.phase("saved",map());
         var out=new LinkedHashMap<String,Object>();
         out.put("selected",map("bytes",set.getNumAddresses(),"include",include,"exclude",exclude));
         out.put("instructions",map("before",before,"after",instructions(program,set)));
-        out.put("functions",map("total",functions,"degenerate",degenerate));
-        out.put("undefined",map("bytes",undefined.getNumAddresses(),"ranges",gaps.size(),"largest",gaps.subList(0,Math.min(LARGEST_GAPS,gaps.size())).stream().map(InsightAnalyzeRanges::range).toList()));
-        out.put("errorBookmarks",errors);
         // Analyzers may follow flow out of the selection; this says how much code appeared there.
         out.put("outside",map("instructionsCreated",instructions(program,outside)-outsideBefore));
         out.put("durationMs",durationMs);

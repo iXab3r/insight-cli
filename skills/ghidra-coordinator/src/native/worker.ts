@@ -80,6 +80,7 @@ export class JvmWorker implements NativeWorker {
   async changed(){return (await this.operate({operation:'changed'})).changed===true;}
   track(source:string,root:string){return this.operate({operation:'track',source,root});}
   analyze(request:AnalyzeRequest){return this.operate({operation:'analyze',...request});}
+  script(request:{path:string;args:string}|{code:string;args:string}){return this.operate({operation:'script',...request});}
   get running(){return this.child.exitCode===null&&this.child.signalCode===null;}
   private async descriptor(path:string):Promise<Descriptor|undefined>{
     if(!this.schema){

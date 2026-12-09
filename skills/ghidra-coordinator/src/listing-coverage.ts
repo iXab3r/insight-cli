@@ -1,4 +1,4 @@
-// What the stored Listing covers, and Ghidra's auto-analysis of the program or of selected ranges (#213).
+// Whether the stored Listing covers the program, and Ghidra's auto-analysis of the program or of selected ranges (#213).
 import {command,Permission,type CommandContext,type CommandDefinition} from '@eyeauras/cli-factory';
 import {selectedOptions} from './arguments.js';
 import {fail,object,text} from './model.js';
@@ -18,22 +18,18 @@ export function regions(value:unknown,flag:string):string[] {
 
 /**
  * The Listing state an agent must see before it trusts an empty answer: only a program Ghidra has not analyzed reports
- * one (open, status, an empty xrefs page). Undefined otherwise.
+ * one (open, an empty xrefs page). Undefined otherwise.
  */
 export function sparseListing(coverage:unknown,s:Scope){
   const c=object(coverage);
   if(c.state!=='sparse')return;
   return {state:'sparse',analyzed:false,instructions:c.instructions,executableBytes:c.executable_bytes,
     warning:'Ghidra has not analyzed this program: instruction search, xrefs, defined strings and function bodies see almost nothing, so an empty result is not evidence of absence.',
-    next:`insight-cli ghidra analysis coverage --session ${s.session} --target ${s.target} --blocks shows what each memory block holds; ghidra analysis run (whole program, or --include/--exclude blocks) then ghidra merge defines it for everyone`};
+    next:`insight-cli ghidra analysis run --session ${s.session} --target ${s.target} (whole program, or --include/--exclude memory blocks), then ghidra merge, defines it for everyone; memory list shows the blocks`};
 }
 
 export function coverageCommands(research:(c:CommandContext)=>Research):CommandDefinition[]{return [
   command('analysis','Analysis observations',[
-    command('coverage','What the stored Listing covers: Ghidra\'s Analyzed flag, instructions vs executable bytes, functions with one-byte or undefined bodies and, with --blocks, the same per memory block',
-      async({options:o},c)=>{const s=scope(o);return {...s,...object(await research(c).read(s,'/listing_coverage',{blocks:o.blocks===true}))};},
-      {permission:Permission.ReadOnly,options:[...selectedOptions,{flags:'--blocks',description:'Also report every memory block: permissions, instructions, functions and degenerate bodies'}],
-        examples:['ghidra analysis coverage --session S --target T --blocks']}),
     command('run','Run Ghidra auto-analysis on the whole program or only on selected blocks/ranges, in the working copy without a time limit; publish with ghidra merge',
       async({options:o},c)=>research(c).analyze(scope(o),{include:regions(o.include,'--include'),exclude:regions(o.exclude,'--exclude')}),
       {permission:Permission.Update,options:[...selectedOptions,

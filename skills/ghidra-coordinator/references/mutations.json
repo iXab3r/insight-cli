@@ -1069,18 +1069,6 @@
           "type": "string",
           "required": false,
           "default": ""
-        },
-        {
-          "name": "timeout_seconds",
-          "type": "integer",
-          "required": false,
-          "default": "300"
-        },
-        {
-          "name": "capture_output",
-          "type": "boolean",
-          "required": false,
-          "default": "true"
         }
       ]
     },

@@ -161,14 +161,8 @@ async function importLegacy(ledger:LedgerClient,directory:string,dryRun:boolean,
   }finally{await rm(temporary,{recursive:true,force:true});}
 }
 
-/**
- * Whether this machine recorded a published `ghidra merge` since `since` (ms): the audit of the profile. A research pass
- * that ends without one left its names, prototypes and comments only in external notes (#213).
- */
-export type Publications=(c:CommandContext,since:number)=>boolean;
-
 /** `connect` is the hub seam; production uses connectHub. The workspace keeps dashboards and the legacy profile ledger. */
-export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<HubClient>=connectHub,published?:Publications) {
+export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<HubClient>=connectHub) {
   // One hub client and ledger per installation, client user and hub project, kept across the commands of this owner.
   const hubs=new WorkHubs(connect);
   // Reads use an existing hub project only: creating one needs Ghidra Server, which a read must never require.
@@ -177,8 +171,7 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
   const call=<T=any>(c:CommandContext,operation:string,body:Record<string,unknown>,o:Record<string,unknown>={})=>hubs.read(c,named(o)).then(l=>l.call<T>(operation,body));
   const read=(name:string,description:string,options:OptionDefinition[],body:(o:Record<string,unknown>)=>Record<string,unknown>)=>
     command(name,description,({options:o},c)=>call(c,name,body(o),o),{permission:Permission.ReadOnly,options:[...options,hubProject]});
-  const changing=(name:string,description:string,options:OptionDefinition[],prepare:(l:LedgerClient,o:Record<string,unknown>,c:CommandContext)=>Promise<{project?:string;body:Record<string,unknown>}>,operation=name,
-    extend?:(result:any,c:CommandContext)=>Record<string,unknown>)=>
+  const changing=(name:string,description:string,options:OptionDefinition[],prepare:(l:LedgerClient,o:Record<string,unknown>,c:CommandContext)=>Promise<{project?:string;body:Record<string,unknown>}>,operation=name)=>
     command(name,description,async({options:o},c)=>{
       const ledger=await hubs.open(c,named(o)),prepared=await prepare(ledger,o,c),result=await ledger.call(operation,{...(options.includes(project)?{}:planOf(o)),...prepared.body});
       const projectId=prepared.project??result?.task?.project??result?.project?.id;
@@ -186,7 +179,7 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
       let dashboard:unknown={state:'deferred',project:projectId??null};
       if(o.refreshDashboard&&projectId)try{dashboard=await access(c,w=>saveDashboard(w,()=>ledger.call<Snapshot>('brief',{project:projectId,limit:200}),projectId));}
         catch(error){dashboard={state:'stale',message:error instanceof Error?error.message:'View unavailable; rerun work dashboard'};}
-      return {result,dashboard,...extend?.(result,c)};
+      return {result,dashboard};
     },{permission:Permission.Update,options:[...options,...(options.includes(project)?[]:[taskPlan]),hubProject,{flags:'--refresh-dashboard',description:'Also regenerate the profile HTML view'}]});
   const upload=(l:LedgerClient,c:CommandContext,path:unknown)=>l.upload(resolve(c.cwd,string(path)));
   return [command('work','Shared strict-reconstruction ledger on the hub: fenced assignments, packages, review and read-only progress views',[
@@ -286,11 +279,6 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
         entries.push({id:string(row.id,256),source:await l.upload(resolve(dirname(path),string(row.source))),contract:await l.upload(resolve(dirname(path),string(row.contract)))});
       }
       return {body:{...lease,entries}};
-    },'submit',(result,c)=>{
-      // A reconstruction pass also names, types and comments its functions in Ghidra and publishes them (#213).
-      const since=Number(result?.task?.createdAt);
-      if(!published||result?.task?.kind!=='reconstruct'||!Number.isFinite(since)||published(c,since))return {};
-      return {warning:{code:'work.noGhidraPublication',message:'No published ghidra merge was recorded on this machine since this task was planned. Put the names, prototypes and comments of the reconstructed functions into Ghidra and publish them with ghidra merge, so the next session starts from them.'}};
     }),
     changing('review','Submit a separate reviewer decision bound to current source hashes',[...held,file],async(l,o,c)=>{
       const lease=leaseOf(o),path=resolve(c.cwd,string(o.file)),entries=[];

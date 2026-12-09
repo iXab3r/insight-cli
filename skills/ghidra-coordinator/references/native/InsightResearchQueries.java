@@ -154,8 +154,8 @@ public class InsightResearchQueries extends GhidraScript {
     // A scan its budget stopped keeps that reason: it is the one a continuation addresses.
     if(Boolean.TRUE.equals(scan.get("complete"))){scan.put("complete",false);scan.put("reason",reason);}out.put("scan",scan);
     out.put("next",reason.equals("function-body-undefined")
-      ?"The function's stored body has no instructions: functions decode reads its bytes; ghidra analysis run (whole program or --include/--exclude ranges) defines the Listing."
-      :"The program is not analyzed: empty results are not evidence. analysis search-byte-patterns and functions decode read bytes; ghidra analysis coverage --blocks and ghidra analysis run (--include/--exclude ranges) define the Listing.");
+      ?"The function's stored body has no instructions: functions decode reads its bytes; ghidra analysis run (whole program or --include/--exclude blocks) defines the Listing."
+      :"The program is not analyzed: empty results are not evidence. analysis search-byte-patterns and functions decode read bytes; ghidra analysis run (whole program or --include/--exclude blocks) defines the Listing.");
     return out;
   }
   Object instructions()throws Exception{
@@ -165,11 +165,7 @@ public class InsightResearchQueries extends GhidraScript {
     return covered(page("matches",rows),scope!=null&&InsightListingCoverage.degenerate(currentProgram,scope)?"function-body-undefined":null);
   }
   Object coverage()throws Exception{
-    var out=new LinkedHashMap<String,Object>(InsightListingCoverage.state(currentProgram));
-    out.put("functions",currentProgram.getFunctionManager().getFunctionCount());
-    out.put("degenerate_functions",InsightListingCoverage.degenerateFunctions(currentProgram));
-    if(bool("blocks",false))out.put("blocks",InsightListingCoverage.blocks(currentProgram));
-    return out;
+    return InsightListingCoverage.state(currentProgram);
   }
   Object dead()throws Exception{
     var f=function(str("function_name",""));var model=new BasicBlockModel(currentProgram);var iterator=model.getCodeBlocksContaining(f.getBody(),monitor);Map<Address,CodeBlock> blocks=new LinkedHashMap<>();

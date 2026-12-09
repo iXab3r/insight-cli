@@ -55,6 +55,11 @@ export interface NativeWorker {
    * runs without the script time limit. Optional for fakes.
    */
   analyze?(request:AnalyzeRequest):Promise<Record<string,unknown>>;
+  /**
+   * An agent's Ghidra script on the open program without a time limit (#213): a resolved script `path`, or inline Java
+   * `code`. Answers success, console_output and, on failure, the failure. Optional for fakes.
+   */
+  script?(request:{path:string;args:string}|{code:string;args:string}):Promise<Record<string,unknown>>;
 }
 /** Memory block names or inclusive `START-END` ranges; no `include` means all initialized memory. */
 export interface AnalyzeRequest {include:string[];exclude:string[]}

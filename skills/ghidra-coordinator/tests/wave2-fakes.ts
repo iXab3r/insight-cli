@@ -29,6 +29,9 @@ export class FeatureNative implements NativeGhidra {
   /** Analyses asked of workers, and the value they answer. */
   readonly analyses:AnalyzeRequest[]=[];
   analyzeReply:Record<string,unknown>={instructions:{before:0,after:10}};
+  /** Scripts run in workers (#213), and the value they answer. */
+  readonly scripts:Record<string,unknown>[]=[];
+  scriptReply:Record<string,unknown>={success:true,console_output:'ran'};
   helperReply:(main:string,request:Record<string,unknown>)=>unknown=(_main,request)=>request.output?{state:'exported'}:{items:[]};
   constructor(readonly ghidraHome:string){}
   exists(r:RepositoryRef,path:string){return this.base.exists(r,path);}
@@ -61,6 +64,7 @@ export class FeatureNative implements NativeGhidra {
     const inner=await this.base.startWorker(copy);
     return {pid:inner.pid,program:copy.programPath,save:()=>inner.save(),stop:()=>inner.stop(),
       analyze:async request=>{this.analyses.push(request);return this.analyzeReply;},
+      script:async request=>{this.scripts.push(request);return this.scriptReply;},
       request:async(method,path,parameters)=>{
         this.requests.push({method,path,parameters,mode,program:copy.programPath});
         const reply=isHelperCall(path,parameters)?undefined:this.replies.get(path);if(reply)return reply(parameters);

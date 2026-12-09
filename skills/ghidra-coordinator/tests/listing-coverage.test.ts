@@ -1,7 +1,7 @@
 // Unanalyzed shared targets (#213): Listing reads report their coverage, open shows the state, analysis runs in the worker.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createCliFixture} from '@eyeauras/cli-factory/testing';
@@ -11,7 +11,6 @@ import {mergeAudit} from '../src/merge-audit.js';
 import {regions,sparseListing} from '../src/listing-coverage.js';
 import {FakeHub,fakeFile} from './hub-fakes.js';
 import {FeatureNative,isHelperCall,scriptArgs,scriptClass} from './wave2-fakes.js';
-import {cliFixture} from './ledger-fixture.js';
 
 const sparse={state:'sparse',analyzed:false,instructions:225,executable_bytes:52_428_800};
 
@@ -30,7 +29,7 @@ async function world(t:Parameters<typeof createCliFixture>[0]) {
   return {f,app,native,json,open,coverageCalls};
 }
 
-test('open and status show an unanalyzed program and the next step; an analyzed one adds nothing',async t=>{
+test('open shows an unanalyzed program and the next step; an analyzed one adds nothing',async t=>{
   const w=await world(t);
   const analyzed=await w.open('analyzed.exe');
   assert.equal('listing' in analyzed.opened,false);
@@ -39,9 +38,7 @@ test('open and status show an unanalyzed program and the next step; an analyzed 
   const listing=dump.opened.listing;
   assert.deepEqual([listing.state,listing.analyzed,listing.instructions,listing.executableBytes],['sparse',false,225,52_428_800]);
   assert.match(listing.warning,/not evidence of absence/);
-  assert.match(listing.next,new RegExp(`analysis coverage --session ${dump.opened.session} --target ${dump.opened.target} --blocks`));
-  assert.match(listing.next,/ghidra analysis run/);
-  assert.equal((await w.json(['ghidra','status',...dump.selected])).listing?.state,'sparse');
+  assert.match(listing.next,new RegExp(`analysis run --session ${dump.opened.session} --target ${dump.opened.target}`));
 });
 
 test('an empty xrefs page on a sparse program is incomplete; a non-empty page reads no coverage',async t=>{
@@ -61,11 +58,8 @@ test('an empty xrefs page on a sparse program is incomplete; a non-empty page re
   assert.deepEqual(['complete' in plain,'listing' in plain],[false,false]);
 });
 
-test('analysis coverage reads the native state; analysis run runs in the worker and leaves publishing to merge',async t=>{
-  const w=await world(t),{opened,selected}=await w.open('dump.exe');
-  w.native.listing={...sparse,blocks:[{name:'.text'}]};
-  const coverage=await w.json(['ghidra','analysis','coverage',...selected,'--blocks']);
-  assert.deepEqual([coverage.state,coverage.target,coverage.request],['sparse',opened.target,{blocks:true}]);
+test('analysis run runs in the worker on the selection and leaves publishing to merge',async t=>{
+  const w=await world(t),{selected}=await w.open('dump.exe');
   const analyzed=await w.json(['ghidra','analysis','run',...selected,'--include','.text, 0x140100000-0x1401fffff','--exclude','.vmp0,.vmp1']);
   assert.deepEqual(w.native.analyses,[{include:['.text','0x140100000-0x1401fffff'],exclude:['.vmp0','.vmp1']}]);
   assert.deepEqual([analyzed.state,analyzed.sharedState,analyzed.value],['analyzed','unpublished',{instructions:{before:0,after:10}}]);
@@ -101,32 +95,4 @@ test('analysis stages are recorded in the audit while it runs; other phases are 
   const events=store.list({target}).items.reverse();
   assert.deepEqual(events.map(e=>e.event),['analysis.analyzing','analysis.analyzed','command.succeeded']);
   assert.deepEqual([events[0]!.bytes,events[1]!.durationMs,events[2]!.state],[52_428_800,5400,'analyzed']);
-});
-
-test('work submit warns when this machine published no ghidra merge since the task was planned',async t=>{
-  const {f,app,target}=await cliFixture(t,24520);
-  await f.json(app,['work','create','--plan','demo','--target',target.target,'--name','Fixture']);
-  await writeFile(join(f.root,'inventory.json'),JSON.stringify({schema:1,kind:'function-definitions',binarySha256:target.binarySha256,reportedTotal:2,
-    functions:[{rva:'0x1000',name:'fixture_a'},{rva:'0x1010',name:'fixture_b'}]}));
-  await f.json(app,['work','import','--plan','demo','--file','inventory.json']);
-  const submit=async()=>{
-    const next=await f.json(app,['work','next','--plan','demo','--worker','author','--count','1']) as any,lease=next.result.lease;
-    const handoff=await f.json(app,['work','handoff','--lease',lease]) as any;
-    await writeFile(join(f.root,'fixture.cpp'),'int fixture() { return 7; }\n');
-    await writeFile(join(f.root,'contract.json'),JSON.stringify({signature:'int fixture()',abi:'fixture',inputs:'none',outputs:'int 7',memoryEffects:'none',errors:'none',
-      threading:'fixture',nondeterminism:'none',recheck:'fixture',unknowns:[],dependencies:[],observations:[],inferences:[],rejectedIdeas:[]}));
-    await writeFile(join(f.root,'submission.json'),JSON.stringify({functions:[{id:handoff.functions[0].id,source:'fixture.cpp',contract:'contract.json'}]}));
-    return await f.json(app,['work','submit','--lease',lease,'--file','submission.json']) as any;
-  };
-  const first=await submit();
-  assert.equal(first.result.task.status,'submitted');
-  assert.equal(first.warning?.code,'work.noGhidraPublication');
-  // A published merge recorded by this profile's audit after the next task was planned: no warning.
-  const next=await f.json(app,['work','next','--plan','demo','--worker','author','--count','1']) as any;
-  await f.json(app,['work','release','--lease',next.result.lease]);
-  const store=new AuditStore(join(f.appArguments.AppDataDirectory,'audit'));
-  try{await auditCommand(store,'ghidra merge',{},async()=>({state:'published',version:2}));}finally{store.close();}
-  const second=await submit();
-  assert.equal(second.result.task.status,'submitted');
-  assert.equal(second.warning,undefined);
 });

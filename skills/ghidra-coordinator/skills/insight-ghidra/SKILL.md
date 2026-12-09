@@ -81,18 +81,16 @@ Recipes (`ghidra` subcommands: `insight-cli ghidra listing ...`; all take `--ses
 The default import runs no analysis, so Ghidra defines almost no instructions; functions the loader created can have
 one-byte bodies. Instruction search, `xrefs`, defined strings and function bodies read that stored Listing, so
 **an empty result there is not evidence of absence**.
-- `ghidra open` and `ghidra status` show `listing.state: sparse`. A search answers `scan.complete: false` with
-  `reason: listing-sparse` (or `function-body-undefined` for one function); an empty `xrefs to` answers
-  `complete: false` with `listing`.
+- `ghidra open` shows `listing.state: sparse`. A search answers `scan.complete: false` with `reason: listing-sparse`
+  (or `function-body-undefined` for one function); an empty `xrefs to` answers `complete: false` with `listing`.
 - Reads of bytes do not need the Listing: `analysis search-byte-patterns`, `functions decode`,
   `analysis code-references`, `strings anchors`; `functions decompile` works on a known entry.
-- `analysis coverage --blocks` shows, per memory block, its permissions, instructions, functions and one-byte bodies.
+- `memory list` lists the blocks; `analysis navigation` counts instructions, functions and one-byte bodies.
 - `analysis run` runs Ghidra's auto-analysis on the whole program, or only on `--include` blocks/`START-END` ranges
-  minus `--exclude` ones. It runs without a time limit (a large program takes minutes to hours; `audit list
-  --command "ghidra analysis run"` shows its stages). Its answer says what stays undefined in the selection and how
-  much code Ghidra created outside it. Publish with `ghidra merge`; others receive it with `open` or `refresh`.
-- For anything else (your own seeds, disassembly, function bodies), write a Ghidra script: `scripts run-inline`
-  or `scripts run` (at most 30 minutes each; `scripts --help`).
+  minus `--exclude` ones, without a time limit (`audit list --command "ghidra analysis run"` shows its stages). Its
+  answer counts instructions in the selection and those Ghidra created outside it. Publish with `ghidra merge`.
+- Anything else is a Ghidra script: `scripts run-inline --code '<class ... extends GhidraScript>'` or `scripts run`,
+  without a time limit.
 
 ### Read several functions
 
