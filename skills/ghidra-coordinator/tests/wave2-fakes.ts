@@ -2,7 +2,7 @@
 // workers that record their requests and answer the bridge paths these features use.
 import {writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import type {LoaderInputs,NativeGhidra,NativeWorker,RepositoryRef,WorkingCopy} from '../src/native/contract.js';
+import type {LoaderInputs,NativeGhidra,NativeWorker,PrepareRequest,RepositoryRef,WorkingCopy} from '../src/native/contract.js';
 import {FakeNative} from './hub-fakes.js';
 
 export interface Recorded {method:string;path:string;parameters:Record<string,unknown>;mode:string;program:string}
@@ -24,6 +24,11 @@ export class FeatureNative implements NativeGhidra {
   readonly traces:Record<string,unknown>[]=[];
   readonly replies=new Map<string,Reply>();
   extensionRoots:string[]=[];
+  /** The /listing_coverage answer: an analyzed program unless a test says otherwise (#213). */
+  listing:Record<string,unknown>={state:'analyzed',analyzed:true,instructions:3,executable_bytes:4096};
+  /** Listing preparations asked of workers, and the value they answer. */
+  readonly prepares:PrepareRequest[]=[];
+  prepareReply:Record<string,unknown>={instructions:{before:0,after:10}};
   helperReply:(main:string,request:Record<string,unknown>)=>unknown=(_main,request)=>request.output?{state:'exported'}:{items:[]};
   constructor(readonly ghidraHome:string){}
   exists(r:RepositoryRef,path:string){return this.base.exists(r,path);}
@@ -47,12 +52,15 @@ export class FeatureNative implements NativeGhidra {
     if(name==='InsightAnalyzerOptions')return {success:true,console_output:'INSIGHT_ANALYZER_OPTIONS_READY'};
     if(name==='InsightCopyType'||name==='InsightApplyDocumentation')return {success:true,console_output:name};
     if(name==='InsightStartDebugger')return {success:true,console_output:'INSIGHT_DEBUGGER_READY'};
+    if(name==='InsightResearchQueries'&&scriptArgs(p).operation==='/listing_coverage')
+      return {success:true,console_output:'INSIGHT_QUERY:'+JSON.stringify({value:{...this.listing,request:scriptArgs(p).parameters}})};
     if(name==='InsightTraceState'){const request=scriptArgs(p);this.traces.push(request);return {success:true,console_output:'INSIGHT_TRACE_STATE '+JSON.stringify({items:[],...request})};}
     return {success:true,console_output:'INSIGHT_QUERY:'+JSON.stringify({value:{helper:name,...scriptArgs(p)}})};
   }
   async startWorker(copy:WorkingCopy,mode:'headless'|'gui'):Promise<NativeWorker>{
     const inner=await this.base.startWorker(copy);
     return {pid:inner.pid,program:copy.programPath,save:()=>inner.save(),stop:()=>inner.stop(),
+      prepare:async request=>{this.prepares.push(request);return this.prepareReply;},
       request:async(method,path,parameters)=>{
         this.requests.push({method,path,parameters,mode,program:copy.programPath});
         const reply=isHelperCall(path,parameters)?undefined:this.replies.get(path);if(reply)return reply(parameters);

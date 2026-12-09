@@ -125,6 +125,10 @@ export class FakeWorker implements NativeWorker {
     this.check();
     if(method==='POST'&&path==='/set'){this.copy.fields[String(p.field)]=String(p.value);this.copy.modified=true;return {ok:true};}
     if(path==='/get')return {value:this.copy.fields[String(p.field)]??null};
+    // The Listing state open and status read (#213): analyzed unless a test sets the field `listing`.
+    if(path==='/run_ghidra_script'&&String(p.args).startsWith('InsightResearchQueries ')
+      &&JSON.parse(Buffer.from(String(p.args).split(' ')[1]!,'base64').toString('utf8')).operation==='/listing_coverage')
+      return {success:true,console_output:'INSIGHT_QUERY:'+JSON.stringify({value:{state:this.copy.fields.listing??'analyzed',instructions:3,executable_bytes:4096}})};
     return {path,parameters:p};}
   get running(){return this.alive;}
   async save(){this.check();}

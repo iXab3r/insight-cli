@@ -3,7 +3,7 @@ import {object} from './model.js';
 /** These operations have facade-owned, bounded native implementations. */
 export const nativeQueries=new Set(['/code_references','/navigation_diagnostic','/research_view','/decode_instructions','/find_dead_code','/detect_crypto_constants','/get_valid_data_types',
   '/validate_data_type','/validate_function_prototype','/get_entry_points','/list_globals',
-  '/list_strings','/search_strings','/find_data_types','/search_byte_patterns','/search_instructions',
+  '/list_strings','/search_strings','/find_data_types','/search_byte_patterns','/search_instructions','/listing_coverage',
   '/emulate_function','/emulate_hash_batch']);
 
 const heuristics:Record<string,{kind:string;algorithm:string;limitations:string[]}>=Object.fromEntries([

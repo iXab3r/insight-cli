@@ -50,7 +50,15 @@ export interface NativeWorker {
    * `root` is an empty directory for the temporary source project (#195). Optional for fakes.
    */
   track?(source:string,root:string):Promise<Record<string,unknown>>;
+  /**
+   * Defines the Listing of the selected ranges of the open program and saves it into the working copy (#213): disassembly
+   * from exception-directory entries, function entries and external entry points, function bodies, then, unless
+   * `analysis` is none, Ghidra's auto-analysis restricted to those ranges. Optional for fakes.
+   */
+  prepare?(request:PrepareRequest):Promise<Record<string,unknown>>;
 }
+/** Memory block names or inclusive `START-END` ranges; no `include` means every initialized executable block. */
+export interface PrepareRequest {include:string[];exclude:string[];analysis:'default'|'none'}
 
 /** Explicit loader choices for the first import of a program (all optional). */
 export interface LoaderInputs {language?:string;compilerSpec?:string;imageBase?:string;loader?:string;loaderOptions?:Record<string,string|number|boolean>}

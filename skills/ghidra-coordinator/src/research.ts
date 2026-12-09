@@ -11,7 +11,8 @@ import {sdkWrites} from './sdk-contracts.js';
 import {scriptInventory,scriptPath} from './scripts.js';
 import {logicalPrograms,transferResult} from './cross-results.js';
 import type {Coordinator,Scope} from './core/coordinator.js';
-import type {NativeGhidra,NativeWorker} from './native/contract.js';
+import type {NativeGhidra,NativeWorker,PrepareRequest} from './native/contract.js';
+import {sparseListing} from './listing-preparation.js';
 import {randomUUID} from 'node:crypto';
 import {rm} from 'node:fs/promises';
 import {helperEntry} from './native/worker.js';
@@ -219,7 +220,9 @@ export class Research {
     const page=pageResult(value,'matches');
     const items=page.items.map(item=>{const row=object(item);return {address:publicAddress(row.address),text:row.value};});
     return {...selected,items,offset,limit,total:page.total,truncated:object(value).truncated===true||offset+items.length<page.total,
-      ...(object(value).scan?{scan:object(value).scan,totalKnown:object(value).total_known!==false}:{})};
+      ...(object(value).scan?{scan:object(value).scan,totalKnown:object(value).total_known!==false}:{}),
+      // Without analysis few strings are defined (#213): the scan says listing-sparse and names the next step.
+      ...(typeof object(value).next==='string'?{next:object(value).next}:{})};
   }
   async function(selected: Scope, at: string) {
     return this.using(selected,async backend=>{
@@ -261,8 +264,25 @@ export class Research {
         const containing=row.from_function===undefined?undefined:{...(typeof entry==='string'?{address:publicAddress(entry)}:{}),name:row.from_function};
         return {from:publicAddress(from),to:publicAddress(at),kind:row.type,...(containing?{function:containing}:{})};
       });
-      return {...selected,items,offset,limit,total:page.total,truncated:offset+items.length<page.total};
+      // Stored references exist only where Ghidra analyzed or a prepare step defined code (#213): an empty answer on a
+      // sparse program is not evidence of absence, so it carries the Listing state.
+      const listing=page.total===0?sparseListing(await backend.call(selected,'/listing_coverage',{}),selected):undefined;
+      return {...selected,items,offset,limit,total:page.total,truncated:offset+items.length<page.total,...(listing?{complete:false,listing}:{})};
     });
+  }
+  /** The Listing state of a context; open and status report it when the program is neither analyzed nor prepared. */
+  async listing(selected:Scope){return sparseListing(await this.read(selected,'/listing_coverage',{}),selected);}
+  /**
+   * Prepares the Listing of selected ranges in the working copy (#213). It runs inside the worker without a time limit:
+   * Ghidra's analysis of a large code section takes minutes to hours; the audit records its stages while it runs.
+   */
+  async prepare(selected:Scope,request:PrepareRequest){
+    const value=await this.core.withWorker(selected,worker=>{
+      if(!worker.prepare)fail('unsupported','This native layer cannot prepare a Listing.');
+      return worker.prepare(request);
+    });
+    return {...selected,state:'prepared',sharedState:'unpublished',value,
+      next:`Check value.undefined and value.outside, then publish: insight-cli ghidra merge --session ${selected.session} --target ${selected.target}`};
   }
   async comment(selected: Scope, at: string, kind?: ReturnType<typeof commentKind>) {
     const values=comments(await this.read(selected,'/get_comment',{address:at}));

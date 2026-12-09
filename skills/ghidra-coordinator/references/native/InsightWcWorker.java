@@ -57,6 +57,11 @@ public final class InsightWcWorker {
                 return value;
             }finally{program.release(consumer);}
         }
+        // Listing preparation of selected ranges (#213), saved into the working copy; needs no server.
+        if(InsightWcOps.text(q,"operation").equals("prepare")){
+            Object consumer=new Object();Program program=(Program)InsightWcOps.file(project,path).getDomainObject(consumer,false,false,InsightWcOps.MONITOR);
+            try{return InsightPrepare.prepare(program,q);}finally{program.release(consumer);}
+        }
         InsightWcOps.initialize();
         RepositoryAdapter repository=project.getProjectData().getRepository();
         if(repository==null)throw new InsightWcOps.Refusal("invalid","The working copy is not a shared project");

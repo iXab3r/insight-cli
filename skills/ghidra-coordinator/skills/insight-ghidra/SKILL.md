@@ -73,7 +73,32 @@ Recipes (`ghidra` subcommands: `insight-cli ghidra listing ...`; all take `--ses
   theirs), so note them; `changes discard` takes the latest version, `comments get` (or the like) shows what
   the other agent published; apply your edits again on top of it and `merge`.
 - Comments of many addresses: `comments inspect --addresses A,B,C --only-with-comments true`.
-- `analysis status` says whether auto-analysis ran; without it (the default import) cross references are sparse.
+- Publish what you learn into Ghidra: function names (`functions rename`), prototypes (`functions
+  set-function-prototype`), comments, then `merge`. Notes kept only outside Ghidra are lost to the next session.
+
+### Unanalyzed programs and memory dumps
+
+The default import runs no analysis. Then Ghidra defines almost no instructions; a dump of a packed or protected
+PE has thousands of one-byte function bodies. Instruction search, `xrefs`, defined strings and function bodies read
+that stored Listing, so **an empty result there is not evidence of absence**.
+- `ghidra open` and `ghidra status` show `listing.state: sparse` with the next step. A search on such a program
+  answers `scan.complete: false, reason: listing-sparse` (or `function-body-undefined`), and an empty `xrefs to`
+  answers `complete: false` with `listing`.
+- Until the program is prepared, read bytes: `analysis search-byte-patterns`, `functions decode`,
+  `analysis code-references`, `strings anchors`. `functions decompile` works on a known entry.
+- Prepare once per target, then publish it for every agent:
+  1. `analysis coverage --blocks` lists each memory block: permissions, instructions, functions, degenerate
+     bodies and `pdata_functions` (x64 exception-directory entries). The application code has thousands of them;
+     packer/loader sections (`.vmp0`, `.themida`, odd names, rwx) usually have none.
+  2. `analysis prepare --exclude .vmp0,.vmp1` disassembles every other executable block from its `.pdata`
+     entries, function entries and exports, fixes one-byte bodies, then runs Ghidra's auto-analysis on those blocks
+     only (`--include .text` or `START-END` ranges select less; `--analysis none` skips auto-analysis and takes
+     seconds). A large code section takes minutes to hours; `audit list --command "ghidra analysis prepare"` shows
+     its stages while it runs.
+  3. Check `value.undefined` (bytes still undefined, largest gaps), `value.errorBookmarks` and
+     `value.outside.instructionsCreated` (code Ghidra created in excluded blocks), then `ghidra merge`.
+  Others receive it with `open` or `refresh`; `analysis coverage` then says `state: prepared`. Do not run
+  `analysis run` on a dump: it analyzes the packer sections too.
 
 ### Read several functions
 
