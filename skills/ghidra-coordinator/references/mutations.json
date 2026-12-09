@@ -1069,6 +1069,12 @@
           "type": "string",
           "required": false,
           "default": ""
+        },
+        {
+          "name": "timeout_minutes",
+          "type": "integer",
+          "required": false,
+          "default": "60"
         }
       ]
     },
@@ -1087,6 +1093,12 @@
           "type": "string",
           "required": false,
           "default": ""
+        },
+        {
+          "name": "timeout_minutes",
+          "type": "integer",
+          "required": false,
+          "default": "60"
         }
       ]
     },

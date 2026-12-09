@@ -9,7 +9,8 @@ import {createInsightCli} from '../src/cli.js';
 import {AuditStore,auditCommand} from '../src/activity-audit.js';
 import {mergeAudit} from '../src/merge-audit.js';
 import {regions,sparseListing} from '../src/listing-coverage.js';
-import {FakeHub,fakeFile} from './hub-fakes.js';
+import {FakeHub,FakeNative,fakeFile} from './hub-fakes.js';
+import {Coordinator} from '../src/core/coordinator.js';
 import {FeatureNative,isHelperCall,scriptArgs,scriptClass} from './wave2-fakes.js';
 
 const sparse={state:'sparse',analyzed:false,instructions:225,executable_bytes:52_428_800};
@@ -95,4 +96,20 @@ test('analysis stages are recorded in the audit while it runs; other phases are 
   const events=store.list({target}).items.reverse();
   assert.deepEqual(events.map(e=>e.event),['analysis.analyzing','analysis.analyzed','command.succeeded']);
   assert.deepEqual([events[0]!.bytes,events[1]!.durationMs,events[2]!.state],[52_428_800,5400,'analyzed']);
+});
+
+test('close --kill ends a worker that does not answer; plain close would wait behind its step',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'insight-kill-'));
+  const hub=new FakeHub(),native=new FakeNative();
+  const core=new Coordinator({hub:async()=>hub,native:async()=>({native,runtimeFingerprint:'fp-1'}),analysis:join(root,'a'),cacheBase:join(root,'r'),project:'demo',gcIntervalMinutes:0});
+  t.after(async()=>{await core.dispose();await rm(root,{recursive:true,force:true});});
+  const file=await fakeFile(join(root,'in'),'dump.exe','dump');
+  const opened=await core.open({file:file.path,session:'new'}),s={session:opened.session,target:opened.target};
+  await core.request(s,'POST','/set',{field:'x',value:'unsaved'});
+  // Its rejection is taken at once: it settles while close runs.
+  const stuck=core.request(s,'GET','/hang').then(()=>'answered',(error:Error)=>error.message);
+  await new Promise(resolve=>setTimeout(resolve,100));// the step is running in the worker
+  assert.deepEqual(await core.close(s,{kill:true}),{...s,state:'closed',released:false});
+  assert.match(await stuck,/exited before answering/);
+  assert.equal((await core.contexts()).find(r=>r.session===s.session)?.worker,'stopped');
 });

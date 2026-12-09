@@ -247,8 +247,9 @@ function coreCommands(owner:Owner,options:Options):CommandDefinition[] {
     command('changes','Unpublished changes of a working copy: compare shows them, discard drops them',[
       command('discard','Drop local changes and check out the latest version again',({options:o},c)=>core(c).discard(scope(o)),{permission:'Destructive',options:scoped}),
     ]),
-    command('close','Stop the context worker; the copy stays for the next --session new. --release ends the checkout and deletes the copy',({options:o},c)=>core(c).close(scope(o),{release:Boolean(o.release),force:Boolean(o.force)}),
-      {permission:Permission.Update,options:[...scoped,{flags:'--release',description:'End the checkout and delete the working copy'},{flags:'--force',description:'With --release, discard unpublished changes'}]}),
+    command('close','Stop the context worker; the copy stays for the next --session new. --release ends the checkout and deletes the copy',({options:o},c)=>core(c).close(scope(o),{release:Boolean(o.release),force:Boolean(o.force),kill:Boolean(o.kill)}),
+      {permission:Permission.Update,options:[...scoped,{flags:'--release',description:'End the checkout and delete the working copy'},{flags:'--force',description:'With --release, discard unpublished changes'},
+        {flags:'--kill',description:'End a worker that does not answer (e.g. a script that does not stop) at once; edits since its last save are lost'}]}),
     command('gc','Release unmodified copies, closed or open, unused for a day, and cached binaries no open context uses (open runs it hourly)',({options:o},c)=>core(c).gc({dryRun:Boolean(o.dryRun)}),
       {permission:Permission.Update,options:[{flags:'--dry-run',description:'Report what would be removed'}]}),
   ];

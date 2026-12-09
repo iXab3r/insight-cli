@@ -5,7 +5,7 @@ import {copyFile,mkdir,mkdtemp,rm} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {createServer} from 'node:net';
 import {join} from 'node:path';
-import type {NativeConflict,NativeWorker,AnalyzeRequest,RepositoryRef,WorkingCopy} from './contract.js';
+import type {NativeConflict,NativeWorker,AnalyzeRequest,RepositoryRef,ScriptRequest,WorkingCopy} from './contract.js';
 import {javaClasspathArguments} from '../tool-runtime/java-arguments.js';
 import type {NativeHost} from './host.js';
 import {send,type HttpReply} from '../http.js';
@@ -80,7 +80,17 @@ export class JvmWorker implements NativeWorker {
   async changed(){return (await this.operate({operation:'changed'})).changed===true;}
   track(source:string,root:string){return this.operate({operation:'track',source,root});}
   analyze(request:AnalyzeRequest){return this.operate({operation:'analyze',...request});}
-  script(request:{path:string;args:string}|{code:string;args:string}){return this.operate({operation:'script',...request});}
+  /** The fail-safe of an agent's script: its monitor is cancelled at the limit, the worker killed a minute later. */
+  async script(request:ScriptRequest){
+    let killed=false;
+    const timer=setTimeout(()=>{killed=true;void this.kill();},(request.timeoutMinutes+1)*60_000);timer.unref();
+    try{return await this.operate({operation:'script',...request});}
+    catch(error){
+      if(killed)throw nativeError('failed',`The script did not stop at its ${request.timeoutMinutes}-minute limit; the worker was killed and edits since its last save are lost. Check monitor.checkCancelled() in long loops, or raise --timeout-minutes.`);
+      throw error;
+    }finally{clearTimeout(timer);}
+  }
+  async kill(){if(this.running)this.child.kill('SIGKILL');await this.exited;}
   get running(){return this.child.exitCode===null&&this.child.signalCode===null;}
   private async descriptor(path:string):Promise<Descriptor|undefined>{
     if(!this.schema){

@@ -5,15 +5,17 @@ import ghidra.app.script.*;
 import ghidra.framework.model.Project;
 import ghidra.program.model.listing.Program;
 import ghidra.program.util.ProgramLocation;
-import ghidra.util.task.TaskMonitor;
+import ghidra.util.task.*;
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 /**
- * An agent's Ghidra script on the worker's open program, without a time limit (#213): the bridge's script endpoints
- * stop a run after at most 30 minutes, which a script over a large program can need. `path` names a resolved script
+ * An agent's Ghidra script on the worker's open program (#213). The bridge's script endpoints stop a run after at most
+ * 30 minutes, which a script over a large program can need; here the limit is `timeoutMinutes`, after which the
+ * script's monitor is cancelled (the owner kills a worker whose script does not stop). `path` names a resolved script
  * file; `code` is inline Java declaring one class that extends GhidraScript. Changes stay in the open program like any
  * edit; `ghidra merge` saves and publishes them.
  */
@@ -46,8 +48,12 @@ final class InsightRunScript {
             GhidraState state=new GhidraState(null,project,program,new ProgramLocation(program,program.getMinAddress()),null,null);
             // The open program's edits of a script form one undoable transaction, as when a tool runs it.
             int tx=program.startTransaction("Script "+source.getName());boolean ok=false;
-            try{script.execute(state,TaskMonitor.DUMMY,writer);ok=true;}
-            catch(Exception|LinkageError failure){out.put("failure",InsightWcOps.describe(failure));}
+            long minutes=q.get("timeoutMinutes").getAsLong();
+            TimeoutTaskMonitor monitor=TimeoutTaskMonitor.timeoutIn(minutes,TimeUnit.MINUTES,new TaskMonitorAdapter(true));
+            try{script.execute(state,monitor,writer);ok=true;}
+            catch(Exception|LinkageError failure){
+                out.put("failure",monitor.didTimeout()?"The script was cancelled at its "+minutes+"-minute limit: "+InsightWcOps.describe(failure):InsightWcOps.describe(failure));
+            }
             finally{program.endTransaction(tx,true);}
             out.put("success",ok);
         }finally{

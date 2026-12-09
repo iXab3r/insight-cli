@@ -89,8 +89,9 @@ one-byte bodies. Instruction search, `xrefs`, defined strings and function bodie
 - `analysis run` runs Ghidra's auto-analysis on the whole program, or only on `--include` blocks/`START-END` ranges
   minus `--exclude` ones, without a time limit (`audit list --command "ghidra analysis run"` shows its stages). Its
   answer counts instructions in the selection and those Ghidra created outside it. Publish with `ghidra merge`.
-- Anything else is a Ghidra script: `scripts run-inline --code '<class ... extends GhidraScript>'` or `scripts run`,
-  without a time limit.
+- Anything else is a Ghidra script: `scripts run-inline --code '<class ... extends GhidraScript>'` or `scripts run`.
+  A script is cancelled after `--timeout-minutes` (default 60): call `monitor.checkCancelled()` in long loops. A
+  worker stuck in a script that does not stop: `ghidra close --kill` (edits since the last save are lost).
 
 ### Read several functions
 

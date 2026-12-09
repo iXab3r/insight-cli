@@ -117,14 +117,18 @@ export class FakeWorker implements NativeWorker {
   checkin?:NativeWorker['checkin'];
   update?:NativeWorker['update'];
   constructor(private readonly copy:Copy,private readonly stopped:()=>void){}
+  private readonly hanging:((error:Error)=>void)[]=[];
   /** The worker process dies on its own: requests fail, the layer forgets it and `exited` resolves. */
-  crash(){this.alive=false;this.stopped();this.exit();}
+  crash(){this.alive=false;for(const reject of this.hanging.splice(0))reject(Object.assign(new Error('The worker exited before answering.'),{code:'native.failed'}));this.stopped();this.exit();}
+  async kill(){this.crash();}
   private check(){if(!this.alive)throw Object.assign(new Error('The worker has stopped.'),{code:'native.failed'});}
   /** POST /set {field,value} edits; GET /get {field} reads. */
   async request(method:'GET'|'POST',path:string,p:Record<string,unknown>){
     this.check();
     if(method==='POST'&&path==='/set'){this.copy.fields[String(p.field)]=String(p.value);this.copy.modified=true;return {ok:true};}
     if(path==='/get')return {value:this.copy.fields[String(p.field)]??null};
+    // A step that never answers (a script that does not stop) until the worker dies.
+    if(path==='/hang')return new Promise((_,reject)=>this.hanging.push(reject));
     // The Listing state open and status read (#213): analyzed unless a test sets the field `listing`.
     if(path==='/run_ghidra_script'&&String(p.args).startsWith('InsightResearchQueries ')
       &&JSON.parse(Buffer.from(String(p.args).split(' ')[1]!,'base64').toString('utf8')).operation==='/listing_coverage')

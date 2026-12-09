@@ -67,26 +67,33 @@ test('an unanalyzed dump reports sparse coverage; analysis of selected blocks de
     const callers=await wa.request('GET','/get_xrefs_to',{program:PROGRAM,address:'0x140001040',limit:10,offset:0}) as Row;
     assert.ok((callers.references as Row[]).some(r=>/140001004/.test(String(r.from_address))),JSON.stringify(callers));
 
-    // An agent's script runs in the worker without the bridge's time limit: its edit lands in the open program,
-    // its output and a failure come back.
+    // An agent's script runs in the worker: its edit lands in the open program, its output and a failure come back.
     const rename=`import ghidra.app.script.GhidraScript;
 public class RenameStore extends GhidraScript { public void run() throws Exception {
   getFunctionAt(toAddr(0x140001040L)).setName(getScriptArgs()[0],ghidra.program.model.symbol.SourceType.USER_DEFINED);
   println("renamed "+getScriptArgs()[0]);
 } }`;
-    const ran=await wa.script!({code:rename,args:'store_a'}) as Row;
+    const ran=await wa.script!({code:rename,args:'store_a',timeoutMinutes:60}) as Row;
     assert.deepEqual([ran.success,/renamed store_a/.test(String(ran.console_output))],[true,true],JSON.stringify(ran));
-    const broken=await wa.script!({code:'public class Broken extends ghidra.app.script.GhidraScript { public void run() { throw new IllegalStateException("boom"); } }',args:''}) as Row;
+    const broken=await wa.script!({code:'public class Broken extends ghidra.app.script.GhidraScript { public void run() { throw new IllegalStateException("boom"); } }',args:'',timeoutMinutes:60}) as Row;
     assert.equal(broken.success,false);assert.match(String(broken.failure),/boom/);
-    await assert.rejects(wa.script!({code:'class NotAScript {}',args:''}),/extends GhidraScript/);
+    await assert.rejects(wa.script!({code:'class NotAScript {}',args:'',timeoutMinutes:60}),/extends GhidraScript/);
     // A script file in a directory Ghidra does not know yet (as a context's ghidra_scripts).
     const scripts=join(directory,'context-scripts');await mkdir(scripts,{recursive:true});
     await writeFile(join(scripts,'CountFunctions.java'),`import ghidra.app.script.GhidraScript;
 public class CountFunctions extends GhidraScript { public void run() throws Exception {
   println("functions="+currentProgram.getFunctionManager().getFunctionCount()+" arg="+getScriptArgs()[0]);
 } }`);
-    const counted=await wa.script!({path:join(scripts,'CountFunctions.java'),args:'x'}) as Row;
+    const counted=await wa.script!({path:join(scripts,'CountFunctions.java'),args:'x',timeoutMinutes:60}) as Row;
     assert.deepEqual([counted.success,/functions=3 arg=x/.test(String(counted.console_output))],[true,true],JSON.stringify(counted));
+    // The fail-safe: at its limit a script's monitor is cancelled; one that checks it stops and the worker stays.
+    const waits=`public class Waits extends ghidra.app.script.GhidraScript { public void run() throws Exception {
+  while(true){monitor.checkCancelled();Thread.sleep(200);}
+} }`;
+    const cancelled=await wa.script!({code:waits,args:'',timeoutMinutes:1}) as Row;
+    assert.equal(cancelled.success,false);assert.match(String(cancelled.failure),/1-minute limit/);
+    assert.ok(cancelled.execution_time_seconds>=59&&cancelled.execution_time_seconds<90,String(cancelled.execution_time_seconds));
+    assert.equal(wa.running,true);
   }finally{await wa.stop();}
   assert.deepEqual(await alice.checkin(repo,a,'analyze without .vmp0'),{state:'published',version:2});
 
@@ -101,5 +108,12 @@ public class CountFunctions extends GhidraScript { public void run() throws Exce
     assert.deepEqual([stores.count,stores.scan.complete],[2,true]);
     const functions=(await wb.request('GET','/find_functions',{program:PROGRAM}) as Row).functions as Row[];
     assert.equal(functions.find(f=>/140001040/.test(String(f.address)))?.name,'store_a','the script edit was published');
+    // A script that ignores its monitor holds the worker until it is killed; the pending script then fails.
+    const spins=wb.script!({code:'public class Spins extends ghidra.app.script.GhidraScript { public void run() { while(true){} } }',args:'',timeoutMinutes:60})
+      .then(()=>'answered',(error:Error)=>error.message);
+    await new Promise(r=>setTimeout(r,5000));
+    await wb.kill!();
+    assert.match(await spins,/exited before answering/);
+    assert.equal(wb.running,false);
   }finally{await wb.stop();}
 });

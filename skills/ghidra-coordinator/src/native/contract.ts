@@ -56,11 +56,15 @@ export interface NativeWorker {
    */
   analyze?(request:AnalyzeRequest):Promise<Record<string,unknown>>;
   /**
-   * An agent's Ghidra script on the open program without a time limit (#213): a resolved script `path`, or inline Java
-   * `code`. Answers success, console_output and, on failure, the failure. Optional for fakes.
+   * An agent's Ghidra script on the open program (#213): a resolved script `path`, or inline Java `code`. After
+   * `timeoutMinutes` its monitor is cancelled; a script that does not stop within a minute more has the worker killed.
+   * Answers success, console_output and, on failure, the failure. Optional for fakes.
    */
-  script?(request:{path:string;args:string}|{code:string;args:string}):Promise<Record<string,unknown>>;
+  script?(request:ScriptRequest):Promise<Record<string,unknown>>;
+  /** Ends the worker process at once, without saving: edits since the last save are lost. Optional for fakes. */
+  kill?():Promise<void>;
 }
+export type ScriptRequest=({path:string}|{code:string})&{args:string;timeoutMinutes:number};
 /** Memory block names or inclusive `START-END` ranges; no `include` means all initialized memory. */
 export interface AnalyzeRequest {include:string[];exclude:string[]}
 

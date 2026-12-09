@@ -132,16 +132,16 @@ export class Research {
       if(initialized.success!==true||!String(initialized.console_output??'').includes('INSIGHT_ANALYZER_OPTIONS_READY'))fail('partial','Installed analyzer option registration could not be established.');
       analyzerOptionsRegistered.add(worker);
     }
-    // An agent's scripts run in the worker without the bridge's 30-minute limit (#213); this package's own helpers
-    // keep the bridge (helperScript).
+    // An agent's scripts run in the worker (#213): the bridge stops them after at most 30 minutes, the worker after
+    // --timeout-minutes (60 by default). This package's own helpers keep the bridge (helperScript).
     if(operation==='/run_ghidra_script'||operation==='/run_script_inline'){
       if(!worker.script)fail('unsupported','This native layer cannot run scripts in the worker.');
-      const args=typeof parameters.args==='string'?parameters.args:'';
-      if(operation==='/run_script_inline')return worker.script({code:text(parameters.code,1048576),args});
+      const args=typeof parameters.args==='string'?parameters.args:'',timeoutMinutes=number(parameters.timeout_minutes??60,10080,1);
+      if(operation==='/run_script_inline')return worker.script({code:text(parameters.code,1048576),args,timeoutMinutes});
       const native=await this.native(),script=String(parameters.script_name);
       if(!native.ghidraHome)fail('configuration','The native layer does not expose its installation.');
       const path=await scriptPath(native.ghidraHome,await this.core.copyRoot(selected),script,[...native.extensionRoots??[]]);
-      return {...await worker.script({path,args}),script_name:script};
+      return {...await worker.script({path,args,timeoutMinutes}),script_name:script};
     }
     if(operation==='/clone_data_type')
       return helperScript(worker,'InsightCopyType',[parameters.source_type,parameters.new_name].map(value=>Buffer.from(text(value,512),'utf8').toString('base64')).join(' '));

@@ -117,12 +117,13 @@ test('research routes facade-owned queries and inline-script leaves through fixe
   const scripts=await w.json(['ghidra','scripts','list',...a.selected,'--filter','hello']);
   assert.deepEqual(scripts.value.items,[{script:'installation:Features/Base/HelloScript.java',name:'HelloScript.java',language:'Java',origin:'installation',category:'Examples'}]);
   // Agent scripts run in the worker without the bridge's time limit (#213); the bridge is not asked.
-  const ran=await w.json(['ghidra','scripts','run',...a.selected,'--script-name','installation:Features/Base/HelloScript.java','--args','a b']);
-  assert.deepEqual(w.native.scripts.at(-1),{path:join(w.home,'Ghidra','Features','Base','ghidra_scripts','HelloScript.java'),args:'a b'});
+  const ran=await w.json(['ghidra','scripts','run',...a.selected,'--script-name','installation:Features/Base/HelloScript.java','--args','a b','--timeout-minutes','240']);
+  assert.deepEqual(w.native.scripts.at(-1),{path:join(w.home,'Ghidra','Features','Base','ghidra_scripts','HelloScript.java'),args:'a b',timeoutMinutes:240});
   assert.equal(w.native.requests.some(r=>r.path==='/run_ghidra_script'&&!isHelperCall(r.path,r.parameters)),false);
   assert.deepEqual([ran.value.script_name,ran.value.console_output],['installation:Features/Base/HelloScript.java','ran']);
   const inline=await w.json(['ghidra','scripts','run-inline',...a.selected,'--code','class X extends GhidraScript { public void run() {} }']);
-  assert.deepEqual(w.native.scripts.at(-1),{code:'class X extends GhidraScript { public void run() {} }',args:''});assert.equal(inline.value.console_output,'ran');
+  assert.deepEqual(w.native.scripts.at(-1),{code:'class X extends GhidraScript { public void run() {} }',args:'',timeoutMinutes:60},'60 minutes by default');
+  assert.equal((await w.failure(['ghidra','scripts','run-inline',...a.selected,'--code','class Z extends GhidraScript {}','--timeout-minutes','0'])).code,'coordinator.invalid');assert.equal(inline.value.console_output,'ran');
   w.native.scriptReply={success:false,console_output:'',failure:'java.lang.IllegalStateException: boom'};
   assert.match((await w.failure(['ghidra','scripts','run-inline',...a.selected,'--code','class Y extends GhidraScript {}'])).message,/rejected or incomplete/);
   w.native.scriptReply={success:true,console_output:'ran'};
