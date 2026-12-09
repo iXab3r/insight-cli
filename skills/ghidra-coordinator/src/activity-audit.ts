@@ -14,7 +14,7 @@ const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const categories=new Set(['native-checkouts','duplicate-exports','temporary-caches','detached-projects','unreferenced-snapshots']);
 const reasons=new Set(['live-or-uncertain','ownership-unproved','referenced','private-work','capture-unproved','link-or-special','removal-failed','other','repository-rebind','unsaved-changes','previous-publication','file-in-use']);
 const resourceTypes=new Set(['snapshot','native-view','project','export','cache','other']);
-const states=new Set(['accepted','running','applied','failed','unknown','ready','opening','stopped','needs_recovery','planned','complete','prepared']);
+const states=new Set(['accepted','running','applied','failed','unknown','ready','opening','stopped','needs_recovery','planned','complete','analyzed']);
 const fsCodes=new Set(['EACCES','EPERM','ENOSPC','EROFS','EIO','ENOENT','EMFILE','ENFILE','EBUSY','ERR_SQLITE_ERROR','ERR_INVALID_STATE']);
 function field(value:unknown,key:string):unknown{try{return value&&typeof value==='object'?(value as Record<string,unknown>)[key]:undefined;}catch{return undefined;}}
 export function auditHash(value:string){return createHash('sha256').update(value).digest('hex');}
@@ -32,9 +32,7 @@ function details(raw:unknown){
  const out:Record<string,unknown>={...correlation(raw)};
  for(const key of ['callerHash','resourceHash']){const value=field(raw,key);if(typeof value==='string'&&/^[a-f0-9]{64}$/.test(value))out[key]=value;}
  for(const key of ['bytes','items','retainedCount','durationMs','pid','removedEvents','expiredEvents','eventsBefore','eventsAfter','liveBytesBefore','liveBytesAfterPrune']){const value=field(raw,key);if(typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=Number.MAX_SAFE_INTEGER)out[key]=value;}
- // Listing preparation stages (#213): counts of seeds, instructions and functions.
- for(const key of ['version','baseVersion','latestVersion','busyRetries','conflicts','blocks','nativeAtMs','nativePid','javaThreadId',
-  'instructions','created','bodiesFixed','addresses','pdataFunctions','pdataChained','existingFunctions','externalEntries']){
+ for(const key of ['version','baseVersion','latestVersion','busyRetries','conflicts','blocks','nativeAtMs','nativePid','javaThreadId']){
   const n=field(raw,key);if(typeof n==='number'&&Number.isSafeInteger(n)&&n>=0)out[key]=n;
  }
  const part=field(raw,'part');if(part==='programBlocks'||part==='changeData')out.part=part;

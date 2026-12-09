@@ -57,10 +57,10 @@ public final class InsightWcWorker {
                 return value;
             }finally{program.release(consumer);}
         }
-        // Listing preparation of selected ranges (#213), saved into the working copy; needs no server.
-        if(InsightWcOps.text(q,"operation").equals("prepare")){
+        // Auto-analysis of the program or selected ranges (#213), saved into the working copy; needs no server.
+        if(InsightWcOps.text(q,"operation").equals("analyze")){
             Object consumer=new Object();Program program=(Program)InsightWcOps.file(project,path).getDomainObject(consumer,false,false,InsightWcOps.MONITOR);
-            try{return InsightPrepare.prepare(program,q);}finally{program.release(consumer);}
+            try{return InsightAnalyzeRanges.analyze(program,q);}finally{program.release(consumer);}
         }
         InsightWcOps.initialize();
         RepositoryAdapter repository=project.getProjectData().getRepository();

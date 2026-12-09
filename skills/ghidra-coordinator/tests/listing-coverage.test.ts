@@ -1,4 +1,4 @@
-// Unanalyzed shared targets (#213): Listing reads report their coverage, open shows the state, prepare runs in the worker.
+// Unanalyzed shared targets (#213): Listing reads report their coverage, open shows the state, analysis runs in the worker.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises';
@@ -8,7 +8,7 @@ import {createCliFixture} from '@eyeauras/cli-factory/testing';
 import {createInsightCli} from '../src/cli.js';
 import {AuditStore,auditCommand} from '../src/activity-audit.js';
 import {mergeAudit} from '../src/merge-audit.js';
-import {regions,sparseListing} from '../src/listing-preparation.js';
+import {regions,sparseListing} from '../src/listing-coverage.js';
 import {FakeHub,fakeFile} from './hub-fakes.js';
 import {FeatureNative,isHelperCall,scriptArgs,scriptClass} from './wave2-fakes.js';
 import {cliFixture} from './ledger-fixture.js';
@@ -30,7 +30,7 @@ async function world(t:Parameters<typeof createCliFixture>[0]) {
   return {f,app,native,json,open,coverageCalls};
 }
 
-test('open and status show an unanalyzed program and the prepare step; an analyzed one adds nothing',async t=>{
+test('open and status show an unanalyzed program and the next step; an analyzed one adds nothing',async t=>{
   const w=await world(t);
   const analyzed=await w.open('analyzed.exe');
   assert.equal('listing' in analyzed.opened,false);
@@ -39,7 +39,8 @@ test('open and status show an unanalyzed program and the prepare step; an analyz
   const listing=dump.opened.listing;
   assert.deepEqual([listing.state,listing.analyzed,listing.instructions,listing.executableBytes],['sparse',false,225,52_428_800]);
   assert.match(listing.warning,/not evidence of absence/);
-  assert.match(listing.next,new RegExp(`analysis prepare --session ${dump.opened.session} --target ${dump.opened.target}`));
+  assert.match(listing.next,new RegExp(`analysis coverage --session ${dump.opened.session} --target ${dump.opened.target} --blocks`));
+  assert.match(listing.next,/ghidra analysis run/);
   assert.equal((await w.json(['ghidra','status',...dump.selected])).listing?.state,'sparse');
 });
 
@@ -60,20 +61,20 @@ test('an empty xrefs page on a sparse program is incomplete; a non-empty page re
   assert.deepEqual(['complete' in plain,'listing' in plain],[false,false]);
 });
 
-test('analysis coverage reads the native state; analysis prepare runs in the worker and leaves publishing to merge',async t=>{
+test('analysis coverage reads the native state; analysis run runs in the worker and leaves publishing to merge',async t=>{
   const w=await world(t),{opened,selected}=await w.open('dump.exe');
   w.native.listing={...sparse,blocks:[{name:'.text'}]};
   const coverage=await w.json(['ghidra','analysis','coverage',...selected,'--blocks']);
   assert.deepEqual([coverage.state,coverage.target,coverage.request],['sparse',opened.target,{blocks:true}]);
-  const prepared=await w.json(['ghidra','analysis','prepare',...selected,'--include','.text, 0x140100000-0x1401fffff','--exclude','.vmp0,.vmp1','--analysis','none']);
-  assert.deepEqual(w.native.prepares,[{include:['.text','0x140100000-0x1401fffff'],exclude:['.vmp0','.vmp1'],analysis:'none'}]);
-  assert.deepEqual([prepared.state,prepared.sharedState,prepared.value],['prepared','unpublished',{instructions:{before:0,after:10}}]);
-  assert.match(prepared.next,/ghidra merge/);
-  await w.json(['ghidra','analysis','prepare',...selected]);
-  assert.deepEqual(w.native.prepares[1],{include:[],exclude:[],analysis:'default'});
-  const refused=await w.f.run(w.app,['ghidra','analysis','prepare',...selected,'--analysis','all','--json']);
-  assert.notEqual(refused.exitCode,0);assert.match(refused.stderr,/default or none/);
-  assert.equal(w.native.prepares.length,2);
+  const analyzed=await w.json(['ghidra','analysis','run',...selected,'--include','.text, 0x140100000-0x1401fffff','--exclude','.vmp0,.vmp1']);
+  assert.deepEqual(w.native.analyses,[{include:['.text','0x140100000-0x1401fffff'],exclude:['.vmp0','.vmp1']}]);
+  assert.deepEqual([analyzed.state,analyzed.sharedState,analyzed.value],['analyzed','unpublished',{instructions:{before:0,after:10}}]);
+  assert.match(analyzed.next,/ghidra merge/);
+  await w.json(['ghidra','analysis','run',...selected]);
+  assert.deepEqual(w.native.analyses[1],{include:[],exclude:[]},'no selection: the whole program');
+  const refused=await w.f.run(w.app,['ghidra','analysis','run',...selected,'--exclude','my block','--json']);
+  assert.notEqual(refused.exitCode,0);assert.match(refused.stderr,/neither a memory block name/);
+  assert.equal(w.native.analyses.length,2);
 });
 
 test('region lists take block names and inclusive ranges; the sparse summary is only for a sparse state',()=>{
@@ -82,25 +83,24 @@ test('region lists take block names and inclusive ranges; the sparse summary is 
   assert.throws(()=>regions(' , ','--exclude'),/memory blocks or START-END/);
   assert.throws(()=>regions('my block','--exclude'),/neither a memory block name nor/);
   const s={session:'s_000000000001',target:'t_'+'a'.repeat(32)};
-  assert.equal(sparseListing({state:'prepared'},s),undefined);
   assert.equal(sparseListing({state:'analyzed'},s),undefined);
   assert.equal(sparseListing(sparse,s)?.state,'sparse');
 });
 
-test('prepare stages are recorded in the audit while it runs',async t=>{
-  const root=await mkdtemp(join(tmpdir(),'insight-prepare-audit-')),store=new AuditStore(join(root,'audit'));
+test('analysis stages are recorded in the audit while it runs; other phases are not',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'insight-analysis-audit-')),store=new AuditStore(join(root,'audit'));
   t.after(async()=>{store.close();await rm(root,{recursive:true,force:true});});
   const target='t_'+'b'.repeat(32);
-  await auditCommand(store,'ghidra analysis prepare',{session:'s_000000000001',target},async()=>{
+  await auditCommand(store,'ghidra analysis run',{session:'s_000000000001',target},async()=>{
     const progress=mergeAudit.getStore()!;
-    progress('seeds',{pdataFunctions:22000,pdataChained:12,addresses:22012});
-    progress('disassembled',{instructions:1_500_000});
+    progress('analyzing',{bytes:52_428_800});
+    progress('analyzed',{durationMs:5400});
     progress('checkin',{baseVersion:1});
-    return {state:'prepared'};
+    return {state:'analyzed'};
   });
   const events=store.list({target}).items.reverse();
-  assert.deepEqual(events.map(e=>e.event),['prepare.seeds','prepare.disassembled','command.succeeded']);
-  assert.deepEqual([events[0]!.pdataFunctions,events[0]!.pdataChained,events[1]!.instructions,events[2]!.state],[22000,12,1_500_000,'prepared']);
+  assert.deepEqual(events.map(e=>e.event),['analysis.analyzing','analysis.analyzed','command.succeeded']);
+  assert.deepEqual([events[0]!.bytes,events[1]!.durationMs,events[2]!.state],[52_428_800,5400,'analyzed']);
 });
 
 test('work submit warns when this machine published no ghidra merge since the task was planned',async t=>{

@@ -33,8 +33,8 @@ with these points gave about twice the confirmed fields:
 5. Keep the evidence standard: one readable piece of evidence on the item's own path; a different worker reviews.
 6. Ask for a per-item attempt log (leads tried, dead end) so stalls are visible.
 7. Ask for the results in Ghidra, not only in notes: names, prototypes and comments, published with `ghidra merge`.
-   An unanalyzed target (`ghidra open` shows `listing.state: sparse`) is prepared once, before the agents start
-   (`insight-cli skill insight-ghidra`, "Unanalyzed programs and memory dumps").
+   On an unanalyzed target (`ghidra open` shows `listing.state: sparse`) empty Listing results are not evidence;
+   decide its analysis once, before the agents start (`insight-cli skill insight-ghidra`, "Unanalyzed programs").
 For many agents: plan tasks centrally and give each agent its task ids to `work claim`. Working copies:
 - Brief every agent: `ghidra open --target T --session new` per task, `ghidra merge`, then `ghidra close`, never
   `--release`. The next `--session new` on that machine takes the closed copy and updates it instead of

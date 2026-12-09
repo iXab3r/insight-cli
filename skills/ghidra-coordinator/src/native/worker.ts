@@ -5,7 +5,7 @@ import {copyFile,mkdir,mkdtemp,rm} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {createServer} from 'node:net';
 import {join} from 'node:path';
-import type {NativeConflict,NativeWorker,PrepareRequest,RepositoryRef,WorkingCopy} from './contract.js';
+import type {NativeConflict,NativeWorker,AnalyzeRequest,RepositoryRef,WorkingCopy} from './contract.js';
 import {javaClasspathArguments} from '../tool-runtime/java-arguments.js';
 import type {NativeHost} from './host.js';
 import {send,type HttpReply} from '../http.js';
@@ -69,7 +69,7 @@ export class JvmWorker implements NativeWorker {
   }
   private operate(request:Record<string,unknown>):Promise<Record<string,unknown>>{
     if(!this.running||!this.child.stdin)return Promise.reject(nativeError('failed','The worker has stopped.'));
-    const progress=request.operation==='checkin'||request.operation==='save'||request.operation==='prepare'?mergeAudit.getStore():undefined;
+    const progress=request.operation==='checkin'||request.operation==='save'||request.operation==='analyze'?mergeAudit.getStore():undefined;
     return new Promise((resolve,reject)=>{this.pending.push({resolve,reject,progress});this.child.stdin!.write(JSON.stringify(progress?{...request,traceMerge:true}:request)+'\n');});
   }
   private async versioned<S extends string>(request:Record<string,unknown>,states:readonly S[]):Promise<{state:S;version:number}|NativeConflict|undefined>{
@@ -79,7 +79,7 @@ export class JvmWorker implements NativeWorker {
   update(repository:RepositoryRef){return this.versioned({operation:'update',...repositoryRequest(repository)},['updated','current'] as const);}
   async changed(){return (await this.operate({operation:'changed'})).changed===true;}
   track(source:string,root:string){return this.operate({operation:'track',source,root});}
-  prepare(request:PrepareRequest){return this.operate({operation:'prepare',...request});}
+  analyze(request:AnalyzeRequest){return this.operate({operation:'analyze',...request});}
   get running(){return this.child.exitCode===null&&this.child.signalCode===null;}
   private async descriptor(path:string):Promise<Descriptor|undefined>{
     if(!this.schema){

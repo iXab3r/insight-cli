@@ -1121,12 +1121,6 @@
       "access": "WRITE"
     },
     {
-      "path": "/run_analysis",
-      "command": "analysis run",
-      "params": [],
-      "access": "WRITE"
-    },
-    {
       "path": "/reanalyze",
       "command": "analysis reanalyze",
       "params": [],

@@ -57,8 +57,8 @@ The search reads raw literal bytes, so it does not require defined Ghidra string
 Results include scan coverage and a continuation cursor when incomplete. New imports
 skip full automatic analysis by default; add `--analysis` to the first `open` to opt in. On such a
 program `open` reports `listing.state: sparse`, and Listing searches report themselves incomplete instead of
-returning an empty result as complete. `ghidra analysis prepare` analyzes selected code sections of a memory dump
-without its packer sections; `ghidra merge` publishes the result for every agent.
+returning an empty result as complete. `ghidra analysis run` analyzes the whole program or selected memory blocks
+without a time limit; `ghidra merge` publishes the result for every agent.
 Another machine continues with `hub targets list` and `ghidra open --target TARGET --session new`.
 
 ## Other tools

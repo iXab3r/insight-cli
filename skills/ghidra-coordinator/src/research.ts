@@ -11,8 +11,8 @@ import {sdkWrites} from './sdk-contracts.js';
 import {scriptInventory,scriptPath} from './scripts.js';
 import {logicalPrograms,transferResult} from './cross-results.js';
 import type {Coordinator,Scope} from './core/coordinator.js';
-import type {NativeGhidra,NativeWorker,PrepareRequest} from './native/contract.js';
-import {sparseListing} from './listing-preparation.js';
+import type {AnalyzeRequest,NativeGhidra,NativeWorker} from './native/contract.js';
+import {sparseListing} from './listing-coverage.js';
 import {randomUUID} from 'node:crypto';
 import {rm} from 'node:fs/promises';
 import {helperEntry} from './native/worker.js';
@@ -264,25 +264,25 @@ export class Research {
         const containing=row.from_function===undefined?undefined:{...(typeof entry==='string'?{address:publicAddress(entry)}:{}),name:row.from_function};
         return {from:publicAddress(from),to:publicAddress(at),kind:row.type,...(containing?{function:containing}:{})};
       });
-      // Stored references exist only where Ghidra analyzed or a prepare step defined code (#213): an empty answer on a
-      // sparse program is not evidence of absence, so it carries the Listing state.
+      // Stored references exist only where Ghidra analyzed (#213): an empty answer on an unanalyzed program is not
+      // evidence of absence, so it carries the Listing state.
       const listing=page.total===0?sparseListing(await backend.call(selected,'/listing_coverage',{}),selected):undefined;
       return {...selected,items,offset,limit,total:page.total,truncated:offset+items.length<page.total,...(listing?{complete:false,listing}:{})};
     });
   }
-  /** The Listing state of a context; open and status report it when the program is neither analyzed nor prepared. */
+  /** The Listing state of a context; open and status report it when Ghidra has not analyzed the program. */
   async listing(selected:Scope){return sparseListing(await this.read(selected,'/listing_coverage',{}),selected);}
   /**
-   * Prepares the Listing of selected ranges in the working copy (#213). It runs inside the worker without a time limit:
-   * Ghidra's analysis of a large code section takes minutes to hours; the audit records its stages while it runs.
+   * Ghidra's auto-analysis of the program or of selected ranges in the working copy (#213). It runs inside the worker
+   * without a time limit: a large code section takes minutes to hours; the audit records its stages while it runs.
    */
-  async prepare(selected:Scope,request:PrepareRequest){
+  async analyze(selected:Scope,request:AnalyzeRequest){
     const value=await this.core.withWorker(selected,worker=>{
-      if(!worker.prepare)fail('unsupported','This native layer cannot prepare a Listing.');
-      return worker.prepare(request);
+      if(!worker.analyze)fail('unsupported','This native layer cannot run analysis in the worker.');
+      return worker.analyze(request);
     });
-    return {...selected,state:'prepared',sharedState:'unpublished',value,
-      next:`Check value.undefined and value.outside, then publish: insight-cli ghidra merge --session ${selected.session} --target ${selected.target}`};
+    return {...selected,state:'analyzed',sharedState:'unpublished',value,
+      next:`insight-cli ghidra merge --session ${selected.session} --target ${selected.target} publishes it`};
   }
   async comment(selected: Scope, at: string, kind?: ReturnType<typeof commentKind>) {
     const values=comments(await this.read(selected,'/get_comment',{address:at}));

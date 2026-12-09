@@ -41,7 +41,7 @@ import {cacheBase} from './analysis-default.js';
 import {codeReferenceCommands} from './code-references.js';
 import {stringAnchorCommands} from './string-anchors.js';
 import {contextDiagnosticCommands} from './context-diagnostics.js';
-import {preparationCommands} from './listing-preparation.js';
+import {coverageCommands} from './listing-coverage.js';
 import {ActivityAudit} from './audit-commands.js';
 import {Coordinator,pooled,type ToolMode} from './core/coordinator.js';
 import {connectHub,hubCommands} from './hub/index.js';
@@ -209,7 +209,7 @@ function coreCommands(owner:Owner,options:Options):CommandDefinition[] {
       const opened=await core(c).open({...(args.input?{file:resolve(c.cwd,text(args.input,4096))}:{target:id(o.target,'--target')}),session:session==='new'?session:id(session,'--session'),
         analysis:o.analysis===true,...(mode(o.mode)?{mode:mode(o.mode)!}:{}),...(loader?{loader}:{}),
         ...(typeof o.project==='string'&&o.project?{project:o.project}:{})});
-      // Before research starts: a program neither analyzed nor prepared answers Listing reads with almost nothing (#213).
+      // Before research starts: a program Ghidra has not analyzed answers Listing reads with almost nothing (#213).
       const listing=await owner.research(c).listing({session:opened.session,target:opened.target});
       return listing?{...opened,listing}:opened;
     },{permission:Permission.Update,options:[{flags:'--session <id>',description:'Use new for independent work, or an existing session',required:true},
@@ -217,7 +217,7 @@ function coreCommands(owner:Owner,options:Options):CommandDefinition[] {
       {flags:'--target <id>',description:'Open a registered target instead of supplying a file'},
       {flags:'--mode <mode>',description:'headless (default) or gui'},
       {flags:'--analysis',description:'Run full automatic analysis when this machine imports the target first'},
-      {flags:'--no-analysis',description:'Skip initial automatic analysis (the default); later: ghidra analysis prepare for selected ranges'},
+      {flags:'--no-analysis',description:'Skip initial automatic analysis (the default); later: ghidra analysis run, for the whole program or selected blocks'},
       {flags:'--language <id>',description:'Loader language when this machine imports the target first (e.g. x86:LE:32:default)'},
       {flags:'--compiler-spec <id>',description:'Compiler spec for --language'},
       {flags:'--image-base <address>',description:'Image base applied at the first import'},
@@ -364,7 +364,7 @@ export function createDefinition(options: Options = {}): CliDefinition {
   const storage=new AnalysisStorage(options.runtime?.profileStore,c=>owner.releaseStorage(c));owner.storage=storage;
   const research=(c:CommandContext)=>owner.research(c),workspace=(c:CommandContext)=>owner.workspace(c);
   const ghidra=extendQueries(extendQueries(extendQueries([...coreCommands(owner,options),...researchCommands(owner)],queryCommands(research)),mutationCommands(research)),
-    [...codeReferenceCommands(research),...preparationCommands(research),...stringAnchorCommands(research),...contextDiagnosticCommands(research),...sdkCommands(research),...crossCommands(research),
+    [...codeReferenceCommands(research),...coverageCommands(research),...stringAnchorCommands(research),...contextDiagnosticCommands(research),...sdkCommands(research),...crossCommands(research),
       ...extensionCommands(c=>new Extensions(join(analysisDirectory(c),'workspace'))),...programFileCommands(c=>owner.files(c)),...uiCommands(c=>owner.ui(c)),...trackingCommands(c=>owner.tracking(c)),...debuggerCommands(c=>owner.debugger(c)),...utilityCommands(),...runtimeCommands((c,action,quiescent)=>owner.runtime(c,action,quiescent))]);
   const definition:CliDefinition={
     name:'insight-cli',applicationId:'insight-cli',version:packageVersion,

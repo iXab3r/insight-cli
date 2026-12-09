@@ -51,14 +51,13 @@ export interface NativeWorker {
    */
   track?(source:string,root:string):Promise<Record<string,unknown>>;
   /**
-   * Defines the Listing of the selected ranges of the open program and saves it into the working copy (#213): disassembly
-   * from exception-directory entries, function entries and external entry points, function bodies, then, unless
-   * `analysis` is none, Ghidra's auto-analysis restricted to those ranges. Optional for fakes.
+   * Ghidra's auto-analysis of the open program, or of the selected ranges only, saved into the working copy (#213). It
+   * runs without the script time limit. Optional for fakes.
    */
-  prepare?(request:PrepareRequest):Promise<Record<string,unknown>>;
+  analyze?(request:AnalyzeRequest):Promise<Record<string,unknown>>;
 }
-/** Memory block names or inclusive `START-END` ranges; no `include` means every initialized executable block. */
-export interface PrepareRequest {include:string[];exclude:string[];analysis:'default'|'none'}
+/** Memory block names or inclusive `START-END` ranges; no `include` means all initialized memory. */
+export interface AnalyzeRequest {include:string[];exclude:string[]}
 
 /** Explicit loader choices for the first import of a program (all optional). */
 export interface LoaderInputs {language?:string;compilerSpec?:string;imageBase?:string;loader?:string;loaderOptions?:Record<string,string|number|boolean>}

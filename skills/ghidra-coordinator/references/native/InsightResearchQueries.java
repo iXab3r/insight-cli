@@ -143,7 +143,7 @@ public class InsightResearchQueries extends GhidraScript {
     return Pattern.compile(expression,Pattern.CASE_INSENSITIVE);
   }
   /**
-   * Listing reads on a program that is neither analyzed nor prepared see almost nothing (#213): their scan may be
+   * Listing reads on a program Ghidra has not analyzed see almost nothing (#213): their scan may be
    * exhausted while the program was not searched. Such a result is marked incomplete and carries the coverage.
    */
   Map<String,Object> covered(Map<String,Object> out,String undefinedReason){
@@ -154,8 +154,8 @@ public class InsightResearchQueries extends GhidraScript {
     // A scan its budget stopped keeps that reason: it is the one a continuation addresses.
     if(Boolean.TRUE.equals(scan.get("complete"))){scan.put("complete",false);scan.put("reason",reason);}out.put("scan",scan);
     out.put("next",reason.equals("function-body-undefined")
-      ?"The function's stored body has no instructions: functions decode reads its bytes; ghidra analysis prepare defines the Listing."
-      :"The program is not analyzed: empty results are not evidence. ghidra analysis coverage, then ghidra analysis prepare; meanwhile analysis search-byte-patterns and functions decode read bytes.");
+      ?"The function's stored body has no instructions: functions decode reads its bytes; ghidra analysis run (whole program or --include/--exclude ranges) defines the Listing."
+      :"The program is not analyzed: empty results are not evidence. analysis search-byte-patterns and functions decode read bytes; ghidra analysis coverage --blocks and ghidra analysis run (--include/--exclude ranges) define the Listing.");
     return out;
   }
   Object instructions()throws Exception{
@@ -166,11 +166,9 @@ public class InsightResearchQueries extends GhidraScript {
   }
   Object coverage()throws Exception{
     var out=new LinkedHashMap<String,Object>(InsightListingCoverage.state(currentProgram));
-    var directory=InsightListingCoverage.exceptionDirectory(currentProgram);
-    out.put("degenerate_functions",InsightListingCoverage.degenerateFunctions(currentProgram));
     out.put("functions",currentProgram.getFunctionManager().getFunctionCount());
-    out.put("pdata",map("functions",directory.stream().filter(e->!e.chained()).count(),"chained",directory.stream().filter(e->e.chained()).count()));
-    if(bool("blocks",false))out.put("blocks",InsightListingCoverage.blocks(currentProgram,directory));
+    out.put("degenerate_functions",InsightListingCoverage.degenerateFunctions(currentProgram));
+    if(bool("blocks",false))out.put("blocks",InsightListingCoverage.blocks(currentProgram));
     return out;
   }
   Object dead()throws Exception{
