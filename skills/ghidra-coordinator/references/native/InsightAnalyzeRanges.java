@@ -9,8 +9,9 @@ import java.util.*;
 /**
  * Ghidra's auto-analysis of the whole program or of selected address ranges (#213), as the GUI analyzes a selection.
  * It runs inside the worker without the script time limit: a large code section takes minutes to hours. The result is
- * saved into the working copy; `ghidra merge` publishes it. The report counts instructions in the selection and those
- * Ghidra created outside it; deciding what to select is the caller's.
+ * saved into the working copy; `ghidra merge` publishes it. Like a whole-program run it sets Ghidra's Analyzed flag:
+ * blocks left out stay undefined, which the report's outside count and the caller's selection say. The report counts
+ * the program's instructions and those Ghidra created outside the selection; deciding what to select is the caller's.
  */
 final class InsightAnalyzeRanges {
     private InsightAnalyzeRanges(){}
@@ -46,7 +47,8 @@ final class InsightAnalyzeRanges {
         if(set.isEmpty())throw new InsightWcOps.Refusal("invalid","The selected ranges contain no initialized memory");
         boolean whole=include.isEmpty()&&exclude.isEmpty();
         AddressSetView outside=memory.subtract(set);
-        long before=instructions(program,set),outsideBefore=instructions(program,outside),started=System.nanoTime();
+        // Program totals are O(1); only the outside of a selection is walked, and it is what the selection left undefined.
+        long before=program.getListing().getNumInstructions(),outsideBefore=whole?0:instructions(program,outside),started=System.nanoTime();
         InsightWcOps.phase("analyzing",map("bytes",set.getNumAddresses()));
         int tx=program.startTransaction("Insight analysis");
         ghidra.app.script.GhidraScriptUtil.acquireBundleHostReference();
@@ -62,9 +64,9 @@ final class InsightAnalyzeRanges {
         InsightWcOps.phase("saved",map());
         var out=new LinkedHashMap<String,Object>();
         out.put("selected",map("bytes",set.getNumAddresses(),"include",include,"exclude",exclude));
-        out.put("instructions",map("before",before,"after",instructions(program,set)));
+        out.put("instructions",map("before",before,"after",program.getListing().getNumInstructions()));
         // Analyzers may follow flow out of the selection; this says how much code appeared there.
-        out.put("outside",map("instructionsCreated",instructions(program,outside)-outsideBefore));
+        if(!whole)out.put("outside",map("instructionsCreated",instructions(program,outside)-outsideBefore));
         out.put("durationMs",durationMs);
         return out;
     }

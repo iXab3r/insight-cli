@@ -34,22 +34,28 @@ final class InsightRunScript {
         String args=q.has("args")?q.get("args").getAsString().trim():"";
         StringWriter output=new StringWriter();PrintWriter writer=new PrintWriter(output,true);
         var out=new LinkedHashMap<String,Object>();long started=System.nanoTime();
+        long minutes=q.get("timeoutMinutes").getAsLong();
         GhidraScriptUtil.acquireBundleHostReference();
-        // Ghidra loads a Java script only from a registered source bundle: the script's directory (the context's
-        // ghidra_scripts, an inline script's own directory) is added when the host does not know it yet.
-        BundleHost host=GhidraScriptUtil.getBundleHost();ResourceFile directory=source.getParentFile();
-        GhidraBundle added=null;GhidraBundle known=host.getExistingGhidraBundle(directory);
-        if(known==null)added=host.add(directory,true,false);else if(!known.isEnabled())host.enable(known);
+        BundleHost host=GhidraScriptUtil.getBundleHost();GhidraBundle added=null;
         try{
+            // Ghidra loads a Java script only from a registered source bundle: the script's directory (the context's
+            // ghidra_scripts, an inline script's own directory) is added when the host does not know it yet.
+            ResourceFile directory=source.getParentFile();GhidraBundle known=host.getExistingGhidraBundle(directory);
+            if(known==null)added=host.add(directory,true,false);else if(!known.isEnabled())host.enable(known);
             GhidraScriptProvider provider=GhidraScriptUtil.getProvider(source);
             if(provider==null)throw new InsightWcOps.Refusal("invalid","No Ghidra script provider for "+source.getName());
-            GhidraScript script=provider.getScriptInstance(source,writer);
+            GhidraScript script;
+            // A script that does not compile: javac's errors are in the output.
+            try{script=provider.getScriptInstance(source,writer);}
+            catch(GhidraScriptLoadException failure){
+                writer.flush();
+                return Map.of("success",false,"failure",InsightWcOps.describe(failure),"console_output",output.toString(),"execution_time_seconds",(System.nanoTime()-started)/1e9);
+            }
             script.setScriptArgs(args.isEmpty()?new String[0]:args.split("\\s+"));
             GhidraState state=new GhidraState(null,project,program,new ProgramLocation(program,program.getMinAddress()),null,null);
+            TimeoutTaskMonitor monitor=TimeoutTaskMonitor.timeoutIn(minutes,TimeUnit.MINUTES,new TaskMonitorAdapter(true));
             // The open program's edits of a script form one undoable transaction, as when a tool runs it.
             int tx=program.startTransaction("Script "+source.getName());boolean ok=false;
-            long minutes=q.get("timeoutMinutes").getAsLong();
-            TimeoutTaskMonitor monitor=TimeoutTaskMonitor.timeoutIn(minutes,TimeUnit.MINUTES,new TaskMonitorAdapter(true));
             try{script.execute(state,monitor,writer);ok=true;}
             catch(Exception|LinkageError failure){
                 out.put("failure",monitor.didTimeout()?"The script was cancelled at its "+minutes+"-minute limit: "+InsightWcOps.describe(failure):InsightWcOps.describe(failure));

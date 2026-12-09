@@ -79,6 +79,7 @@ test('region lists take block names and inclusive ranges; the sparse summary is 
   assert.throws(()=>regions('my block','--exclude'),/neither a memory block name nor/);
   const s={session:'s_000000000001',target:'t_'+'a'.repeat(32)};
   assert.equal(sparseListing({state:'analyzed'},s),undefined);
+  assert.equal(sparseListing({state:'defined'},s),undefined,'an earlier analyzed import without the flag');
   assert.equal(sparseListing(sparse,s)?.state,'sparse');
 });
 

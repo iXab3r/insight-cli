@@ -210,7 +210,8 @@ function coreCommands(owner:Owner,options:Options):CommandDefinition[] {
         analysis:o.analysis===true,...(mode(o.mode)?{mode:mode(o.mode)!}:{}),...(loader?{loader}:{}),
         ...(typeof o.project==='string'&&o.project?{project:o.project}:{})});
       // Before research starts: a program Ghidra has not analyzed answers Listing reads with almost nothing (#213).
-      const listing=await owner.research(c).listing({session:opened.session,target:opened.target});
+      // The context is open already; a failed read only leaves the state out, so the caller still gets its session.
+      const listing=await owner.research(c).listing({session:opened.session,target:opened.target}).catch(()=>undefined);
       return listing?{...opened,listing}:opened;
     },{permission:Permission.Update,options:[{flags:'--session <id>',description:'Use new for independent work, or an existing session',required:true},
       {flags:'--project <name>',description:'Hub project (default: the profile hub project); later commands on this session and target use it'},

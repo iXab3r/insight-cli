@@ -14,14 +14,22 @@ final class InsightListingCoverage {
     static long executableBytes(Program program){
         long total=0;for(MemoryBlock block:program.getMemory().getBlocks())if(block.isExecute()&&block.isInitialized())total+=block.getSize();return total;
     }
-    /** O(1) reads, safe on every search: Ghidra's Analyzed flag, the instruction count and the executable bytes. */
+    /** Fewer instructions than one per this many executable bytes: the Listing defines almost none of the code. */
+    static final long SPARSE_BYTES_PER_INSTRUCTION=64;
+    /**
+     * O(1) reads, safe on every search: Ghidra's Analyzed flag, the instruction count and the executable bytes. Imports
+     * analyzed by earlier releases do not carry the flag, so a program without it is sparse only while its Listing holds
+     * fewer than one instruction per SPARSE_BYTES_PER_INSTRUCTION executable bytes (x86 code averages about four bytes
+     * per instruction); otherwise its state is `defined`.
+     */
     static Map<String,Object> state(Program program){
         boolean analyzed=GhidraProgramUtilities.isAnalyzed(program);
+        long instructions=program.getListing().getNumInstructions(),executable=executableBytes(program);
         var out=new LinkedHashMap<String,Object>();
-        out.put("state",analyzed?"analyzed":"sparse");
+        out.put("state",analyzed?"analyzed":instructions*SPARSE_BYTES_PER_INSTRUCTION<executable?"sparse":"defined");
         out.put("analyzed",analyzed);
-        out.put("instructions",program.getListing().getNumInstructions());
-        out.put("executable_bytes",executableBytes(program));
+        out.put("instructions",instructions);
+        out.put("executable_bytes",executable);
         return out;
     }
     /** A function whose stored body is one address or whose entry has no instruction: Listing reads see nothing of it. */

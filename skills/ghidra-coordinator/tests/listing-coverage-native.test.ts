@@ -78,6 +78,9 @@ public class RenameStore extends GhidraScript { public void run() throws Excepti
     const broken=await wa.script!({code:'public class Broken extends ghidra.app.script.GhidraScript { public void run() { throw new IllegalStateException("boom"); } }',args:'',timeoutMinutes:60}) as Row;
     assert.equal(broken.success,false);assert.match(String(broken.failure),/boom/);
     await assert.rejects(wa.script!({code:'class NotAScript {}',args:'',timeoutMinutes:60}),/extends GhidraScript/);
+    // A script that does not compile: the compiler's error reaches the agent.
+    const uncompiled=await wa.script!({code:'public class Uncompiled extends ghidra.app.script.GhidraScript { public void run() { undefinedCall(); } }',args:'',timeoutMinutes:60}) as Row;
+    assert.equal(uncompiled.success,false);assert.match(String(uncompiled.console_output)+String(uncompiled.failure),/undefinedCall/,JSON.stringify(uncompiled));
     // A script file in a directory Ghidra does not know yet (as a context's ghidra_scripts).
     const scripts=join(directory,'context-scripts');await mkdir(scripts,{recursive:true});
     await writeFile(join(scripts,'CountFunctions.java'),`import ghidra.app.script.GhidraScript;
