@@ -624,11 +624,18 @@ export class Coordinator {
       }
     return {state:options.dryRun?'preview':'collected',released,retained,removedBlobs,skippedBlobs};
   }
-  /** Stops every worker of this owner (IPC owner shutdown or profile change). Working copies stay. */
-  async dispose(){
+  /**
+   * Stops every worker of this owner (IPC owner shutdown or profile change). Working copies stay. A worker whose save
+   * fails is kept for a profile change, which then fails; when the owner exits (`final`) it is stopped anyway: it saves
+   * once more on stop, and once the owner is gone no command could reach it (an orphan holding its copy, #216).
+   */
+  async dispose(final=false){
     await this.collecting;
     const keys=[...this.running.keys()];
-    const results=await Promise.allSettled(keys.map(key=>{const [session,target]=key.split('/') as [string,string];return this.ordered({session,target},()=>this.stopWorker({session,target}));}));
+    const results=await Promise.allSettled(keys.map(key=>{const [session,target]=key.split('/') as [string,string];return this.ordered({session,target},async()=>{
+      try{await this.stopWorker({session,target});}
+      catch(error){const current=this.running.get(key);if(final&&current){this.running.delete(key);await current.worker.stop();}throw error;}
+    });}));
     // A worker whose save fails is kept with its edits; the profile change or storage step that needed the stop waits.
     const unsaved=keys.filter((_,i)=>results[i]!.status==='rejected');
     if(unsaved.length)failure('coordinator.busy',`Could not save the working copies of ${unsaved.join(', ')}: ${(results.find(r=>r.status==='rejected') as PromiseRejectedResult).reason?.message}. Free space or close those contexts, then retry.`,{contexts:unsaved});

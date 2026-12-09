@@ -109,8 +109,18 @@ class Owner {
     const pending=profile.native;profile.native=undefined;
     if(pending)await pending.then(n=>n.native.close?.(),()=>{});
   }
+  /** Called with a profile whose workers could not be saved when the owner exits; their sessions and targets are in the error. */
+  shutdownFailed?:(c:CommandContext,error:unknown)=>void;
+  /**
+   * The owner exits: every profile's workers and native host stop, also after another profile failed. Nobody waits for
+   * the exit, so a save that failed on the way is reported to the profile's audit only.
+   */
   async dispose() {
-    for(const profile of this.profiles.values()){try{await profile.core.dispose();await this.closeNative(profile);}finally{profile.workspace?.close();}}
+    for(const profile of this.profiles.values()){
+      try{await profile.core.dispose(true);}
+      catch(error){try{this.shutdownFailed?.(profile.context,error);}catch{/* the shutdown goes on */}}
+      finally{await this.closeNative(profile);profile.workspace?.close();}
+    }
     this.profiles.clear();
   }
 }
@@ -360,6 +370,7 @@ const ghidraRecipe=[
 
 export function createDefinition(options: Options = {}): CliDefinition {
   const owner=new Owner(options),audit=new ActivityAudit();
+  owner.shutdownFailed=(c,error)=>audit.shutdownFailed(c,error);
   const storage=new AnalysisStorage(options.runtime?.profileStore,c=>owner.releaseStorage(c));owner.storage=storage;
   const research=(c:CommandContext)=>owner.research(c),workspace=(c:CommandContext)=>owner.workspace(c);
   const ghidra=extendQueries(extendQueries(extendQueries([...coreCommands(owner,options),...researchCommands(owner)],queryCommands(research)),mutationCommands(research)),
@@ -369,7 +380,8 @@ export function createDefinition(options: Options = {}): CliDefinition {
     name:'insight-cli',applicationId:'insight-cli',version:packageVersion,
     description:'Reverse-engineering toolbox with shared Ghidra analysis through a hub.\nAgents: read `insight-cli skill insight-ghidra` before using Ghidra, `insight-cli skill insight-re` for research in general.',
     examples:ghidraRecipe,
-    resources:[owner,audit],permissions:{categories:[{name:'Destructive',description:'Explicit deletion or replacement of retained research data',enabledByDefault:false}]},...(options.runtime?{runtime:options.runtime}:{}),
+    // Disposed in reverse: the owner stops its workers while the audit can still record a failed save.
+    resources:[audit,owner],permissions:{categories:[{name:'Destructive',description:'Explicit deletion or replacement of retained research data',enabledByDefault:false}]},...(options.runtime?{runtime:options.runtime}:{}),
     profile:{fields:fields.map(([name,flags,description])=>({name:name!,flags:flags!,description:description!,
       ...(name! in numericFields?{normalize:(value:unknown)=>number(value,numericFields[name!]!,1)}:{}),
       ...(name==='workerHeap'||name==='hostHeap'?{normalize:heapSize}:{})}))},

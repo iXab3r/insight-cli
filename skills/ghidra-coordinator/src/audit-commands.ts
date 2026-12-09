@@ -1,6 +1,7 @@
 import {command,Permission,CliError,type CommandContext,type CommandDefinition,type CommandInput,type IAppArguments} from '@eyeauras/cli-factory';
 import {join,resolve} from 'node:path';
 import {open} from 'node:fs/promises';
+import {randomUUID} from 'node:crypto';
 import {AuditStore,auditCommand,type AuditFilter} from './activity-audit.js';
 function invalid(message:string):never{throw new CliError(message,{code:'audit.invalid'});}
 function integer(value:unknown,max:number){const n=Number(value);if(!Number.isSafeInteger(n)||n<1||n>max)invalid('Audit cursor/limit is outside its supported bound.');return n;}
@@ -29,6 +30,16 @@ export class ActivityAudit {
  /** Factory deletes a profile's AppData after invalidation; the history connection must not hold it open. */
  invalidateProfile(app:IAppArguments){const directory=join(app.AppDataDirectory,'audit');this.stores.get(directory)?.close();this.stores.delete(directory);}
  dispose(){for(const store of this.stores.values())store.close();this.stores.clear();}
+ /**
+  * The owner exits and could not save these contexts' workers (#216): one event per context, with the Java exception
+  * class that Ghidra's save raised (never its message).
+  */
+ shutdownFailed(c:CommandContext,error:unknown){
+  const result=(error as {result?:{contexts?:unknown}}|null)?.result,contexts=Array.isArray(result?.contexts)?result.contexts as string[]:[];
+  const exception=/\b((?:ghidra|java|javax|db)\.[\w.$]+)/.exec(error instanceof Error?error.message:'')?.[1],operationId=randomUUID();
+  for(const key of contexts.length?contexts:['']){const [session,target]=String(key).split('/');
+   this.store(c).append(operationId,'ipc-server shutdown','worker.save-failed',{error,exception},{session,target});}
+ }
  run<T>(c:CommandContext,name:string,input:CommandInput,action:()=>Promise<T>){
   let warned=false;const store=this.store(c);
   return auditCommand(store,name,{session:input.options.session??input.args.session,target:input.options.target??input.args.target,requestId:input.options.requestId},action,code=>{

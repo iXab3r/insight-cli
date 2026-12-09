@@ -165,6 +165,16 @@ test('a worker that cannot save is kept: close and release fail with the reason 
   assert.equal((await a.discard(s)).state,'discarded');assert.equal(w.native.workers.size,0);
 });
 
+test('when the owner exits, a worker that cannot save is stopped anyway and the failure is reported (#216)',async t=>{
+  const w=await world(t),a=w.machine('a');
+  const opened=await a.open({file:w.file.path,session:'new'}),s={session:opened.session,target:opened.target};
+  const worker=[...w.native.workers.values()][0]!;
+  worker.save=async()=>{throw Object.assign(new Error('java.io.IOException: Unable to lock due to active transaction'),{code:'native.failed'});};
+  // No command could reach a worker of an exited owner: it gets its stop (and saves once more there) instead of an orphan.
+  await assert.rejects(a.dispose(true),(e:Error)=>{code('coordinator.busy')(e);assert.deepEqual((e as CliError).result,{contexts:[`${s.session}/${s.target}`]});return /active transaction/.test(e.message);});
+  assert.equal(w.native.workers.size,0);
+});
+
 test('close keeps the copy, release refuses unpublished work unless forced, and gc collects closed copies after a day and unused binaries',async t=>{
   const w=await world(t),a=w.machine('a'),b=w.machine('b');
   const opened=await a.open({file:w.file.path,session:'new'}),sa={session:opened.session,target:opened.target};
@@ -287,6 +297,20 @@ test('one hub connection and one project lookup serve every command; a hub that 
   w.hub.available=false;await assert.rejects(a.refresh(s),code('hub.unavailable'));
   w.hub.available=true;assert.deepEqual(await a.refresh(s),{...s,state:'current',version:3});
   assert.equal(connects,4);
+});
+
+test('the exiting owner stops a worker whose save fails and records the failure in the audit (#216)',async t=>{
+  const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']}]});
+  const hub=new FakeHub(),native=new FakeNative(),create=()=>f.createApplication(runtime=>createInsightCli({runtime,hub:async()=>hub,native:async()=>({native,runtimeFingerprint:'fp-1'})}));
+  const app=create(),input=await fakeFile(f.root,'fixture.exe','cli fixture');
+  const opened=await f.json(app,['ghidra','open',input.path,'--session','new']) as {session:string;target:string};
+  [...native.workers.values()][0]!.save=async()=>{throw Object.assign(new Error('java.io.IOException: Unable to lock due to active transaction'),{code:'native.failed'});};
+  await app.dispose();
+  assert.equal(native.workers.size,0,'no worker outlives its owner');
+  const next=create();t.after(()=>next.dispose());
+  const items=(await f.json(next,['audit','list','--command','ipc-server shutdown']) as {items:Record<string,unknown>[]}).items;
+  assert.deepEqual(items.map(i=>[i.event,i.session,i.target,i.exception,(i.failure as {code?:string})?.code]),
+    [['worker.save-failed',opened.session,opened.target,'java.io.IOException','coordinator.busy']]);
 });
 
 test('CLI wires open, targets, status, research routing and merge to the core',async t=>{
