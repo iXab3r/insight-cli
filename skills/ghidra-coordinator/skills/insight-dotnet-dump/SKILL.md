@@ -3,7 +3,7 @@ name: insight-dotnet-dump
 description: Capture a managed heap dump or inspect compatible .NET dumps with SOS to recover waiting stacks, objects, fields and retention evidence.
 ---
 
-# Insight .NET Dump 0.9.13
+# Insight .NET Dump 0.9.14
 
 Commands: `insight-cli dotnet-dump --help`. `insight-cli tools show dotnet-dump --json`
 lists tasks, inputs, platforms and readiness.
