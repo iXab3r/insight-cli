@@ -39,8 +39,8 @@ export class JvmNativeGhidra implements NativeGhidra {
     return (await runOperation(this.host,this.runtime,{operation:'exists',...repositoryRequest(repository),programPath})).exists===true;
   }
   /**
-   * Imports of the same program by several agents of this layer share one import and analysis: the first caller's
-   * answer is its own, the others see the program as existing. Other machines race through the server (first writer wins).
+   * Concurrent callers share the raw import. Only the first caller receives the publication result and may start
+   * initial analysis. Other machines race through the server (first writer wins).
    */
   async importPublish(input:{repository:RepositoryRef;file:string;programPath:string;name:string;analysis:boolean;loader?:LoaderInputs}){
     const r=input.repository,key=`${r.host}:${r.port}/${r.repository}/${input.programPath}`,running=this.imports.get(key);

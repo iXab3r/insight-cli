@@ -140,8 +140,8 @@ export class AuditStore {
    const db=this.reader();if(!db)return {initialized:false,storeId:null,count:0,oldestSequence:null,newestSequence:null,prunedEvents:0,retention,maintenance:{schemaVersion:3,runs:0,lastSweepMs:0,lastRemoved:0,sharedByProfile:true},unfinished:[],unfinishedMeaning:meaning};
    db.exec('BEGIN');
    try{
-    // Merge admission and legacy command start records identify attempts awaiting their outcome.
-    const unfinished=db.prepare("SELECT s.seq,s.operation_id,s.command,s.event,s.data FROM events s WHERE s.event IN ('command.started','merge.queued') AND NOT EXISTS(SELECT 1 FROM events e WHERE e.operation_id=s.operation_id AND e.event IN ('command.succeeded','command.failed')) ORDER BY seq DESC LIMIT 20").all().map(row=>{const record=readRecord(row);return {operationId:record.operationId,command:record.command,startedAtMs:Date.parse(record.at),pid:record.pid};});
+    // Merge admission, analysis starts and legacy command start records identify attempts awaiting their outcome.
+    const unfinished=db.prepare("SELECT s.seq,s.operation_id,s.command,s.event,s.data FROM events s WHERE s.event IN ('command.started','merge.queued','analysis.analyzing') AND NOT EXISTS(SELECT 1 FROM events e WHERE e.operation_id=s.operation_id AND e.event IN ('command.succeeded','command.failed')) ORDER BY seq DESC LIMIT 20").all().map(row=>{const record=readRecord(row);return {operationId:record.operationId,command:record.command,startedAtMs:Date.parse(record.at),pid:record.pid};});
     return {initialized:true,...this.snapshot(db),bytes:statSync(this.path).size,retention,
      maintenance:{schemaVersion:Number(db.prepare('PRAGMA user_version').get()?.user_version),runs:metadataNumber(db,'gcRuns'),lastSweepMs:metadataNumber(db,'lastSweepMs'),lastRemoved:metadataNumber(db,'lastGcRemoved'),sharedByProfile:true,journalMode:String(db.prepare('PRAGMA journal_mode').get()?.journal_mode)},
      unfinished,unfinishedMeaning:meaning};
@@ -154,8 +154,15 @@ export async function auditCommand<T>(store:AuditStore,command:string,options:un
  const operationId=randomUUID(),started=performance.now(),scope=commandCorrelation(options),request=field(options,'requestId');
  if(typeof request==='string'&&request.length<=4096)scope.callerHash=auditHash(request);
  const record=(event:string,raw:Record<string,unknown>)=>{try{store.append(operationId,command,event,raw,scope);}catch(error){try{warn(auditErrorCode(error));}catch{}}};
- const merging=command==='ghidra merge';
- const progress:MergeAudit=(phase,data={})=>{const event=progressEvent(command,phase);if(event)record(event,data);};
+ const merging=command==='ghidra merge'||command==='ghidra open';
+ let stage=command;
+ const progress:MergeAudit=(phase,data={})=>{
+   if(command==='ghidra open'&&phase==='initialAnalysis'){
+     Object.assign(scope,commandCorrelation(data));stage='ghidra analysis run';
+   }
+   if(command==='ghidra open'&&phase==='preparing')stage='ghidra merge';
+   const event=progressEvent(stage,phase);if(event)record(event,data);
+ };
  try{const value=await (progressCommands.has(command)?mergeAudit.run(progress,action):action());Object.assign(scope,commandCorrelation(value));record('command.succeeded',{durationMs:performance.now()-started,outcome:'success',state:field(value,'state'),...(merging?{version:field(value,'version')}:{}),bytes:field(value,'bytes'),retainedCount:field(value,'retainedCount')});return value;}
  catch(error){Object.assign(scope,commandCorrelation(field(error,'result')));record('command.failed',{durationMs:performance.now()-started,outcome:'failure',error});throw error;}
 }

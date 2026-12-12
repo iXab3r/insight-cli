@@ -44,7 +44,6 @@ public final class InsightWcOps {
     }
     /** The cancel flag of the request on this thread (#220), set when the owner sends `cancel` for it. */
     static final ThreadLocal<java.util.concurrent.atomic.AtomicBoolean> cancel=new ThreadLocal<>();
-    static boolean cancelled(){var flag=cancel.get();return flag!=null&&flag.get();}
     static Map<String,Object> reopen(String reason){
         phase("workerDeclined",Map.of("reason",reason));return Map.of("state","reopen");
     }
@@ -168,6 +167,7 @@ public final class InsightWcOps {
         for(Throwable t=failure;t!=null;t=t.getCause()==t?null:t.getCause()){
             if(text.length()>0)text.append(" <- caused by ");
             text.append(t.getClass().getName());if(t.getMessage()!=null&&!t.getMessage().isBlank())text.append(": ").append(t.getMessage());
+            for(Throwable cleanup:t.getSuppressed())text.append(" [suppressed: ").append(cleanup).append("]");
             last=t;
         }
         if(last.getMessage()==null||last.getMessage().isBlank()){
@@ -455,7 +455,7 @@ public final class InsightWcOps {
      */
     static Map<String,Object> checkin(Project project,RepositoryAdapter repository,DomainFile file,String path,String comment,boolean inUse)throws Exception {
         var server=file.getCheckoutStatus();long id=server.getCheckoutId();int latest=file.getLatestVersion();
-        if(!file.modifiedSinceCheckout())return Map.of("state","unchanged","version",latest);
+        if(!file.modifiedSinceCheckout())return Map.of("state","unchanged","version",server.getCheckoutVersion());
         var local=localItem(project,path);int localBase=local.getCheckoutVersion();
         String marker=checkinMarker(id,local.getCurrentVersion());
         // The server advances this checkout's record when it creates the version, before replying.

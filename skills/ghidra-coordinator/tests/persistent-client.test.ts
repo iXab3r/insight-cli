@@ -1,3 +1,5 @@
+import {Readable} from 'node:stream';
+import {commandInput} from '../src/arguments.js';
 import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {copyFile,mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
@@ -6,6 +8,17 @@ import {tmpdir} from 'node:os';
 import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
 import {connectInsight,InsightCommandError,InsightTransportError} from '../src/persistent-client.js';
+
+test('ordinary commands leave piped rows for the caller while transports and terminals retain input',async()=>{
+ const rows=Readable.from(['second\n','third\n']);
+ const relay=commandInput(['storage','show','--json'],rows);
+ for await(const row of relay)assert.fail('unexpected row '+row);
+ assert.equal(rows.read(),'second\n');assert.equal(rows.read(),'third\n');
+ assert.equal(commandInput(['--json-rpc'],rows),rows);
+ assert.equal(commandInput(['auth','login','--token-stdin'],rows),rows);
+ const tty=Object.assign(Readable.from([]),{isTTY:true});
+ assert.equal(commandInput(['profile','configure'],tty),tty);
+});
 
 test('default launcher uses the bin next to the imported client, including in paths with spaces',async t=>{
  const directory=await mkdtemp(join(tmpdir(),'insight package '));

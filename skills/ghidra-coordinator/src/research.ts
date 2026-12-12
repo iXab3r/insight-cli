@@ -190,9 +190,10 @@ export class Research {
       if(operation!=='/sdk/changes')fail('invalid','Only changes compare can use the base version.');
       // An unchanged copy equals its base version. Otherwise the worker opens the base version from the repository and
       // diffs only what Ghidra's change set of this checkout names; `before` values are placed in history by base_version.
-      const checkout=await this.core.checkoutState(selected);
-      if(!checkout.modified)return {base_version:checkout.version,categories:[],complete:true,read_only:true};
-      return {base_version:checkout.version,...this.changes(await this.core.withWorker(selected,worker=>nativeQuery(worker,operation,{...parameters,base_version:checkout.version})))};
+      const checkout=await this.core.compareCheckout(selected,(worker,version)=>nativeQuery(worker,operation,{...parameters,base_version:version}));
+      return {base_version:checkout.version,modified:checkout.modified,
+        scope:{addresses:'Ghidra checkout change set',categories:parameters.categories??['bytes','code_units','comments','symbols','functions','references','context','properties']},
+        ...(checkout.modified?this.changes(checkout.value):{categories:[],complete:true,read_only:true})};
     }
     return this.peer(selected,other,async(worker,peer)=>{
       if(operation==='/sdk/changes')return this.changes(await nativeQuery(worker,operation,{...parameters,peer_program:peer}));
@@ -305,10 +306,15 @@ export class Research {
   /** Runs one program change on the worker and checks its acknowledgement. */
   async mutate(selected:Scope,operation:string,parameters:Record<string,unknown>) {
     return this.using(selected,async(_backend,worker)=>{
-      const raw=await this.route(selected,worker,'POST',operation,parameters);
+      const script=operation==='/run_ghidra_script'||operation==='/run_script_inline';
+      const raw=await this.route(selected,worker,'POST',operation,parameters).catch(error=>{
+        if(script&&error instanceof Error)error.message+=' Script edits may remain in the working copy. Inspect ghidra status and changes compare.';
+        throw error;
+      });
       const response=raw&&typeof raw==='object'&&!Array.isArray(raw)?object(raw):{output:raw};
       if(['rejected','partial','failed','error'].includes(String(response.status))||response.success===false)
-        fail(operation.startsWith('/sdk/')?'rejected':'partial','Program operation reported a rejected or incomplete effect.',{...selected,response});
+        fail(operation.startsWith('/sdk/')?'rejected':'partial',script?'Script reported a rejected or incomplete effect. Edits may remain in the working copy.':'Program operation reported a rejected or incomplete effect.',{...selected,response});
+      if(script)return {...selected,state:'completed',value:response};
       return {...selected,state:'applied',sharedState:'unpublished',value:response};
     });
   }

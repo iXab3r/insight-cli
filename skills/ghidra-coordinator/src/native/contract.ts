@@ -29,7 +29,7 @@ export type NativeConflict={state:'conflict';conflicts:number;summary:string};
  */
 export interface NativeCall {signal?:AbortSignal;progress?:(phase:string,data?:Record<string,unknown>)=>void}
 /** Ghidra's Auto Version Tracking options by Ghidra's names (#220); absent ones keep Ghidra's defaults. */
-export interface TrackingOptions {options?:Record<string,unknown>}
+export interface TrackingOptions {summary?:boolean;options?:Record<string,unknown>}
 
 export interface NativeWorker {
   pid:number;

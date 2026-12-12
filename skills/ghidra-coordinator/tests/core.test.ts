@@ -441,3 +441,91 @@ test('a transient failure leaves a pooled copy free and the open checks out; a h
   const taken=await a.open({target:first.target,session:'new'});
   assert.equal(taken.mode,'headless','the GUI mode of an earlier holder is not inherited');
 });
+
+test('invalid build metadata fails before project creation, upload or registration',async t=>{
+  const w=await world(t),a=w.machine('a');
+  for(const change of [{addTags:['a b c']},{versionLabel:'x'.repeat(129)}])
+    await assert.rejects(a.addTarget(w.file.path,{change}),e=>(e as {code:string}).code==='hub.invalid');
+  assert.equal(w.hub.projectsByName.size,0);assert.equal(w.hub.blobs.size,0);
+});
+
+test('initial check-in holds the context through a long analysis and leaves later edits local',async t=>{
+  const w=await world(t),a=w.machine('a');
+  let signal!:()=>void,resume!:()=>void;
+  const started=new Promise<void>(resolve=>{signal=resolve;}),proceed=new Promise<void>(resolve=>{resume=resolve;});
+  t.mock.timers.enable({apis:['setTimeout']});
+  w.native.workerOps=true;
+  const start=w.native.startWorker.bind(w.native);let saves=0;
+  w.native.startWorker=async copy=>{
+    const worker=await start(copy);
+    worker.save=async()=>{saves++;};
+    worker.analyze=async()=>{
+      await worker.request('POST','/set',{field:'analysis',value:'done'});
+      signal();await proceed;return {};
+    };
+    return worker;
+  };
+  const {target}=await a.addTarget(w.file.path),s={session:'s',target:target.id};
+  const opening=a.open({...s,analysis:true});
+  await started;t.mock.timers.tick(16*60000);
+  const edit=set(a,s,'later','local');
+  resume();
+  const result=await opening;await edit;
+  assert.equal(result.version,2);assert.equal(result.latestVersion,undefined);assert.equal(result.modified,undefined);
+  assert.deepEqual(w.native.workerCalls,['checkin']);assert.equal(saves,0);
+  assert.equal([...w.native.items.values()][0]!.versions[1]!.later,undefined);
+  assert.equal(await get(a,s,'later'),'local');
+  assert.equal(w.native.workers.size,1);
+  t.mock.timers.tick(15*60000);
+  assert.equal((await a.status(s)).worker,'stopped');
+});
+
+test('failed close restores idle timeout for the retained worker',async t=>{
+  const w=await world(t),a=w.machine('a');
+  t.mock.timers.enable({apis:['setTimeout']});
+  const s=await a.open({file:w.file.path,session:'new'});
+  const worker=[...w.native.workers.values()][0]!;
+  worker.save=async()=>{throw Error('disk full');};
+  await assert.rejects(a.close(s),/disk full/);
+  assert.equal(worker.running,true);worker.save=async()=>{};
+  t.mock.timers.tick(15*60000);
+  assert.equal((await a.status(s)).worker,'stopped');
+});
+
+for(const stage of ['checkout','start','merge','conflict'])test('first import recovery after '+stage,async t=>{
+  const w=await world(t),a=w.machine('a'),start=w.native.startWorker.bind(w.native);
+  if(stage==='checkout')w.native.checkout=async()=>{throw Error('checkout unavailable');};
+  w.native.startWorker=async copy=>{
+    if(stage==='start')throw Error('worker unavailable');
+    const worker=await start(copy);worker.analyze=async()=>({});
+    worker.checkin=async()=>{if(stage==='conflict')return {state:'conflict',conflicts:1,summary:'native conflict'};throw Error('server unavailable');};
+    return worker;
+  };
+  await assert.rejects(a.open({file:w.file.path,session:'new',analysis:true,project:'Other Project'}),error=>{
+    const message=(error as Error).message;
+    assert.match(message,/Version 1 .* published.*--session s_\w+ --target t_\w+/);
+    if(stage==='conflict'){assert.match(message,/native conflict/);assert.doesNotMatch(message,/Retry ghidra merge/);}
+    else if(stage==='merge'){assert.match(message,/Analysis was saved\. Retry ghidra merge/);assert.doesNotMatch(message,/analysis run/);}
+    else assert.match(message,/ghidra open .*--project "Other Project".*ghidra analysis run .*then ghidra merge/);
+    return true;
+  });
+});
+
+test('close during initial analysis waits for publication on the current server endpoint',async t=>{
+  const w=await world(t),a=w.machine('a'),start=w.native.startWorker.bind(w.native);
+  const {target}=await a.addTarget(w.file.path),s={session:'s',target:target.id};
+  let closing:Promise<unknown>|undefined;
+  const order:string[]=[];
+  w.native.startWorker=async copy=>{
+    const worker=await start(copy),ensure=w.hub.ensureGhidra.bind(w.hub);
+    worker.analyze=async()=>{
+      closing=a.close(s).then(()=>order.push('closed'));
+      w.hub.ensureGhidra=async fp=>({...await ensure(fp),port:23456});
+      return {};
+    };
+    worker.checkin=async ref=>{order.push('checkin:'+ref.port);return {state:'unchanged',version:1};};
+    return worker;
+  };
+  await a.open({...s,analysis:true});await closing;
+  assert.deepEqual(order,['checkin:23456','closed']);
+});

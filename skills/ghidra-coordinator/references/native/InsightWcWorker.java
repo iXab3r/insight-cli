@@ -52,8 +52,9 @@ public final class InsightWcWorker {
         // Auto Version Tracking into the open program (#195), saved into the working copy; needs no server.
         if(InsightWcOps.text(q,"operation").equals("track")){
             Object consumer=new Object();Program program=(Program)InsightWcOps.file(project,path).getDomainObject(consumer,false,false,InsightWcOps.MONITOR);
-            try{return InsightVersionTracking.apply(program,InsightWcOps.text(q,"source"),InsightWcOps.text(q,"root"),q);}
-            finally{program.release(consumer);}
+            try(AutoCloseable release=()->program.release(consumer)){
+                return InsightVersionTracking.apply(program,InsightWcOps.text(q,"source"),InsightWcOps.text(q,"root"),q);
+            }
         }
         // Auto-analysis of the program or selected ranges (#213), saved into the working copy; needs no server.
         if(InsightWcOps.text(q,"operation").equals("analyze")){
@@ -152,7 +153,9 @@ public final class InsightWcWorker {
                 // The provider's own open writes nothing, so an untouched checkout stays unmodified.
                 Program program=provider.openDomainFile(file);
                 active[0]=provider.getProject();
-                ready.put("program",program.getDomainFile().getPathname());ready.put("readOnly",!program.getDomainFile().canSave()||!program.isChangeable());
+                ready.put("program",program.getDomainFile().getPathname());
+                boolean canSave=program.getDomainFile().canSave(),changeable=program.isChangeable();
+                ready.put("canSave",canSave);ready.put("changeable",changeable);ready.put("readOnly",!canSave||!changeable);
                 stop=()->{
                     for(Program open:provider.getAllOpenPrograms())
                         if(!open.getDomainFile().isReadOnly()&&open.getDomainFile().isInWritableProject())try{InsightWcOps.save(open,"insight worker stop");}catch(Exception failure){failure.printStackTrace(System.err);}

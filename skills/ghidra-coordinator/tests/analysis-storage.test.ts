@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createCliFixture} from '@eyeauras/cli-factory/testing';
 import {command,type CommandContext} from '@eyeauras/cli-factory';
-import {mkdir,readFile,writeFile,lstat,realpath,rm,symlink,rename} from 'node:fs/promises';
+import {HubStore} from '../src/hub/store.js';
+import {hubDataRoot} from '../src/hub/client.js';
+import {readHubSettings,writeHubSettings} from '../src/hub/settings.js';
+import {mkdir,utimes,readFile,writeFile,lstat,realpath,rm,symlink,rename} from 'node:fs/promises';
 import {join} from 'node:path';
 import {AnalysisStorage,analysisDirectory} from '../src/analysis-storage.js';
 import {cacheBase} from '../src/analysis-default.js';
@@ -298,4 +301,74 @@ test('lost default acknowledgement cannot adopt a replacement base on resume',as
   await assert.rejects(storage.migrate(c,base),/lost default reply/);await rename(base,base+'-original');await mkdir(base);
   const newer=join(f.root,'newer disk');await mkdir(newer);const recovery=new AnalysisStorage(f.profileStore,async()=>{});await recovery.setDefault(c,newer);
   await assert.rejects(recovery.resume(c),/replaced|volume|directory/);await assert.rejects(lstat(join(base,'insight-cli')));
+});
+
+test('migration accounts for saved VT, pooled and legacy copies and preserves lease age',async t=>{
+  const {c,storage,source,base,destination}=await setup(t);
+  const old=new Date(Date.now()-7*86400000);
+  for(const tree of ['contexts/s/t','copies/t/id','version-tracking/s/t/vt_0']) {
+    await mkdir(join(source,tree),{recursive:true});await writeFile(join(source,tree,'data'),'unpublished');
+  }
+  const record=join('contexts','s','t.json');
+  await writeFile(join(source,record),JSON.stringify({copy:'copies/t/id'}));await utimes(join(source,record),old,old);
+  assert.equal(((await storage.show(c,true)).usage as {files:number}).files,6);
+  await storage.migrate(c,base);
+  const copy=JSON.parse(await readFile(join(destination,record),'utf8')).copy;
+  for(const path of [copy,'contexts/s/t','version-tracking/s/t/vt_0'])
+    assert.equal(await readFile(join(destination,path,'data'),'utf8'),'unpublished');
+  assert.ok(Math.abs((await lstat(join(destination,record))).mtimeMs-old.getTime())<2);
+});
+
+test('older four-tree journal resumes, repairs and rolls back without moving later data',async t=>{
+  const {c,f,storage,source,base,destination}=await setup(t,async stage=>{if(stage==='reserved')throw Error('interrupted');});
+  await assert.rejects(storage.migrate(c,base,false,false,true),/interrupted/);
+  const path=join(source,'storage/migration.json'),j=JSON.parse(await readFile(path,'utf8'));
+  j.trees=['workspace','materials','temp','runtime'];await atomicWrite(path,j);
+  await mkdir(join(source,'copies'));await writeFile(join(source,'copies','data'),'old');
+  await storage.resume(c);
+  await mkdir(join(destination,'copies'));await writeFile(join(destination,'copies','data'),'new');
+  await f.profileStore.set('default',{analysisDirectory:undefined});
+  await storage.resume({...c,profile:await f.profileStore.get()},true);
+  const selected={...c,profile:await f.profileStore.get()};
+  assert.deepEqual((await storage.show(selected)).migration?.unmigrated,[{source:join(source,'copies'),destination:join(destination,'copies')}]);
+  await storage.rollback(selected);
+  assert.equal(await readFile(join(source,'copies/data'),'utf8'),'old');
+  assert.equal(await readFile(join(destination,'copies/data'),'utf8'),'new');
+});
+
+for(const mode of ['migrate','profile-only','default','resume'])test(mode+' preserves an implicit local hub across restart',async t=>{
+  const {c,storage,base}=await setup(t,async stage=>{if(mode==='resume'&&stage==='reserved')throw Error('interrupted');});
+  const roaming=c.appArguments.RoamingAppDataDirectory;
+  const root=async()=>hubDataRoot(c,await readHubSettings(roaming));
+  const before=await root();await mkdir(before,{recursive:true});
+  const hub=new HubStore(before),id=hub.hubId;
+  hub.insertProject(HubStore.newProject('fixture'));hub.close();
+  if(mode==='default'){await mkdir(base);await storage.setDefault(c,base);}
+  else if(mode==='resume'){await assert.rejects(storage.migrate(c,base),/interrupted/);await storage.resume(c);}
+  else await storage.migrate(c,base,false,false,mode==='profile-only');
+  assert.equal(await root(),before);
+  assert.equal((await readHubSettings(roaming)).dataRoot,mode==='profile-only'?undefined:before);
+  const after=new HubStore(await root());
+  try{assert.equal(after.hubId,id);assert.equal(after.projects()[0]?.name,'fixture');}finally{after.close();}
+});
+
+test('a default leaves a new installation, explicit hub and remote settings alone',async t=>{
+  const {c,storage,base,f}=await setup(t),roaming=c.appArguments.RoamingAppDataDirectory;
+  const local=await readHubSettings(roaming);
+  const implicit=hubDataRoot(c,local);
+  for(const [index,settings] of [local,{...local,dataRoot:f.root},{...local,hub:'remote' as const,remote:'localhost:13100'}].entries()){
+    const root=join(base,String(index));await mkdir(root,{recursive:true});
+    await writeHubSettings(roaming,settings);
+    await storage.setDefault(c,root);assert.deepEqual(await readHubSettings(roaming),settings);
+  }
+  assert.notEqual(hubDataRoot(c,local),implicit);
+});
+
+test('configure recognizes a profile containing only pooled copies',async t=>{
+  const {c,source,storage,base}=await setup(t);
+  for(const name of ['workspace','runtime'])await rm(join(source,name),{recursive:true});
+  await mkdir(join(source,'copies'));await writeFile(join(source,'copies','data'),'unpublished');
+  await assert.rejects(storage.migrate(c,base,false,true),/already has analysis data/);
+  await mkdir(base,{recursive:true});await storage.setDefault(c,base);
+  assert.equal(analysisDirectory(c),source);
 });

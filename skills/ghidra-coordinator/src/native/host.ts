@@ -96,7 +96,7 @@ export class NativeHost {
         ready=resolve;
         void exited.then(()=>{reject(this.died(host,'The Ghidra native host exited during startup'));});
       });
-      proc.stdout!.on('data',(chunk:Buffer)=>{
+      proc.stdout!.setEncoding('utf8').on('data',(chunk:string)=>{
         const parts=(lines+chunk.toString()).split(/\r?\n/);lines=parts.pop()??'';
         for(const line of parts){
           if(line==='INSIGHT_HOST_READY'){ready?.();continue;}

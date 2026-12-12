@@ -12,4 +12,4 @@ export function progressEvent(command:string,phase:string){
   if(command==='ghidra merge')return mergeEvent(phase);
   if(command==='ghidra analysis run')return analysisPhases.has(phase)?'analysis.'+phase:undefined;
 }
-export const progressCommands=new Set(['ghidra merge','ghidra analysis run']);
+export const progressCommands=new Set(['ghidra merge','ghidra analysis run','ghidra open']);

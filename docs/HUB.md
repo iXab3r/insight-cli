@@ -145,8 +145,13 @@ Hub data root:
 (nothing writes the source meanwhile), switch the setting, start, and then delete the source. The source
 `hub.lock` is held from the copy until the setting is switched, and the source is deleted only
 while its lock is free again: a hub that started there meanwhile keeps it.
-`--keep-source` keeps it. Machine-local storage (working copies, binary cache, runtime) keeps its
-own `storage move`.
+`--keep-source` keeps it. Changing the installation storage default pins an existing local hub
+to its current directory. Use `hub storage move` to relocate it explicitly.
+
+`storage migrate --directory DIR` moves the profile's analysis data, including `contexts`, `copies`
+and `version-tracking`. The hub and shared binary cache are separate. Use `storage show --usage` for size.
+Older migrations keep their original tree list for resume, repair and rollback. If `migration.unmigrated`
+lists paths, preserve both locations and inspect them before reconciling changes manually.
 
 GC runs on both sides and only removes what nothing references:
 
@@ -208,6 +213,17 @@ ghidra close --session S --target T      # done: the copy goes back to the pool
   the copy, `coordinator.notFound`. Open a new session instead of reopening an old one.
 - Unpublished edits are never handed on: they stay with the session that made them. Publish (`merge`) or drop
   them (`changes discard`) before `close`.
+
+### Initial analysis and unpublished work
+
+`ghidra open --analysis` publishes the raw import first. The same context queue then covers checkout,
+worker startup, analysis and check-in. The response reports Ghidra's resulting version and whether it
+published a change. Existing programs return `analysis: skipped`. Use `ghidra analysis run` explicitly
+when needed. `audit list --command "ghidra open"` includes both analysis and merge stages.
+
+A script returning `completed` can be read-only. A failed script can leave edits. For base comparisons,
+`changes compare` includes Ghidra's `modified` flag and the scope of ProgramDiff. Even when the selected
+categories are empty, other changes may remain. Discard only if you intend to lose local edits.
 
 ### Inspect a slow or failed merge
 
@@ -322,6 +338,8 @@ file itself (debugger, ILSpy) download it into the local cache once.
 product/build version, not a Ghidra version) and a list of `tags`, stored on the hub and shared by
 every client of the project. `hub targets set --target <id> [--version-label <label> |
 --clear-version-label] [--add-tags a,b] [--remove-tags c]` edits them;
+In PowerShell quote comma-separated tags, for example `--tags "a,b,c"`.
+Target registration validates the label and tags before uploading the binary.
 `hub targets list [--tags a,b] [--version-label <label>]` shows them and selects targets that
 have all the tags and exactly that label. Rules:
 
@@ -368,16 +386,23 @@ project (default: the profile's), `--target` a target, `--plan` a plan.
   sha256 (`hub targets add` registers it). When DEST already has a plan with that id, `--as ID` copies it under
   another one. The source plan stays: remove its project when it is no longer needed. Event numbers continue
   DEST's stream, so restart event paging there.
-- `ghidra version-tracking apply --session S --target DEST --source-target SRC` runs Ghidra's Auto
-  Version Tracking from the source context into the DEST working copy: its correlators match functions and
-  data between the builds, accept the matches and apply names, signatures, comments and data types. Open
-  both contexts first; review the result, then `ghidra merge` publishes it. `version-tracking create`,
-  `matches`, `markup` and `decide` inspect the matches without changing the working copy.
-- Both pass Ghidra's own settings through by Ghidra's names: `create --correlators` (required) and
-  `--options` per correlator, `apply --options` for Auto Version Tracking, accept-match and apply-markup options;
-  `version-tracking options` lists them, the correlators with Ghidra's defaults. Ghidra's duplicate correlators pair
-  every copy of a repeated function with every other copy: on large programs they run for hours. Progress is printed while Ghidra works, and a client that stops
-  cancels the native work.
+- `ghidra version-tracking create --session S --target DEST --source-target SRC --correlators "Exact Function Bytes Match"`
+  creates a saved VT project on snapshots. Review it with `matches`, `markup` and `decide`. Decisions stay
+  in this project. `list --usage` includes sizes. `delete --tracking ID` requires Destructive permission
+  and removes just that saved project. Working copy GC leaves these decisions alone.
+- `ghidra version-tracking apply --session S --target DEST --source-target SRC` starts fresh Ghidra
+  Auto VT, independent of saved decisions. Both contexts must be open. Specify `--source-session` if needed.
+  Inspect the native status and working copy before publishing with `ghidra merge`. A cancelled create
+  leaves no saved session. A cancelled or partial apply can leave local changes. If Ghidra has not initialized
+  association markup status, `markupStatusKnown` is false and unavailable counts are omitted.
+- `version-tracking options` lists Ghidra correlators and typed settings. Supply JSON by correlator for
+  create, or by option name for apply. The AutoVersionTrackingTask defaults can differ from Ghidra's
+  standalone script. In 12.1.4 the task enables duplicate matching with a 25-byte minimum. Repeated functions
+  can produce millions of pairs. To skip that pass, pass
+  `--options '{"Auto Version Tracking Options.Run Duplicate Function Correlator":false}'` to apply.
+  The result lists settings Ghidra actually read. Cancellation is cooperative.
+- `create --summary` and `matches --summary` use native match counts. Detailed pages still scan all matches
+  for exact unmatched totals. `--limit` bounds output. `apply --summary` skips the association scan after Auto VT.
 
 - `ghidra open --project P` opens in another hub project than the profile's; the context remembers it, so
   `merge`, `refresh`, `status` and the rest on that session and target use it. Every `work` command takes

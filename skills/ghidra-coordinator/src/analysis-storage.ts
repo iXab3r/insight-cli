@@ -31,7 +31,7 @@ export function analysisDirectory(c:Pick<CommandContext,'profile'|'appArguments'
   if(typeof value!=='string'||!isAbsolute(value)||value!==resolve(value))fail('configuration','Invalid analysis directory in the Factory profile.');
   return value;
 }
-interface Entry {path:string;kind:'directory'|'file'|'link';size:number;mode:number;link?:string}
+interface Entry {path:string;kind:'directory'|'file'|'link';size:number;mode:number;mtimeMs?:number;link?:string}
 interface Journal {
   schema:1;id:string;profile:string;source:string;destination:string;previous:string|null;destinationAnchor:string;
   state:'copying'|'verified'|'activating'|'committed'|'rolling_back'|'rolled_back'|'cleaning'|'cleaned';
@@ -47,7 +47,7 @@ async function inventory(root:string,trees:readonly string[],signal?:AbortSignal
     const base={path,size:st.isFile()?st.size:0,mode:st.mode&0o777};
     if(st.isDirectory()){
       entries.push({...base,kind:'directory'});for(const name of (await readdir(at)).sort())await visit(path+'/'+name);
-    }else if(st.isFile())entries.push({...base,kind:'file'});
+    }else if(st.isFile())entries.push({...base,kind:'file',...(path.startsWith('contexts/')?{mtimeMs:st.mtimeMs}:{})});
     else if(st.isSymbolicLink()){
       const target=await realpath(at);if(!analysisTrees.some(tree=>inside(join(root,tree),target)))fail('link','An analysis link escapes the migrated trees; retain and inspect it before migration.');
       entries.push({...base,kind:'link',link:await readlink(at)});
@@ -189,9 +189,14 @@ export class AnalysisStorage {
       if(withUsage){const entries=await inventory(root,analysisTrees,c.signal);usage={files:entries.filter(e=>e.kind==='file').length,bytes:entries.reduce((n,e)=>n+e.size,0)};}
     }
     catch(error){availability=error instanceof CliError?error.code:((error as NodeJS.ErrnoException).code??'unavailable');}
+    const unmigrated=[];
+    if(j&&j.state!=='rolled_back')for(const tree of analysisTrees){
+      if(!j.trees.includes(tree)&&await present(join(j.source,tree)))
+        unmigrated.push({source:join(j.source,tree),destination:join(j.destination,tree)});
+    }
     return {profile:c.profile.name,directory:root,configuration:c.profile.values.analysisDirectory!==undefined?'Factory profile analysisDirectory':shared&&root!==c.appArguments.AppDataDirectory?'Installation storage default':'Factory profile AppData',defaultBaseDirectory:shared?.base??null,defaultDirectory:shared?join(shared.base,c.appArguments.AppName,c.profile.name):c.appArguments.AppDataDirectory,availability,usage,
-      trees:analysisTrees,appData:c.appArguments.AppDataDirectory,included:['snapshots, immutable inputs, native projects and local server repositories','tool execution/verification working data','runtime installations, acquisition caches, selections and process receipts'],excluded:['profiles, permissions, IPC, logs and platform secrets'],
-      migration:j?{id:j.id,state:j.state,source:j.source,destination:j.destination,manifest:j.manifest,bytes:j.bytes,files:j.files,retainedSource:join(j.source,'.storage-retained',j.id),retainedSourceBytes:j.state==='committed'?j.bytes:0,progress:await readJson(join(this.control(c),'progress.json'))}:null};
+      trees:analysisTrees,appData:c.appArguments.AppDataDirectory,included:['working copies, context records and saved Version Tracking sessions','snapshots, immutable inputs, native projects and local server repositories','tool execution/verification working data','runtime installations, acquisition caches, selections and process receipts'],excluded:['profiles, permissions, IPC, logs and platform secrets'],
+      migration:j?{...(unmigrated.length?{unmigrated}:{}),id:j.id,state:j.state,source:j.source,destination:j.destination,manifest:j.manifest,bytes:j.bytes,files:j.files,retainedSource:join(j.source,'.storage-retained',j.id),retainedSourceBytes:j.state==='committed'?j.bytes:0,progress:await readJson(join(this.control(c),'progress.json'))}:null};
   }
   async migrate(c:CommandContext,directory:unknown,dryRun=false,emptyOnly=false,profileOnly=false,automatic?:StorageDefault){return this.exclusive(c,async()=>{
     // An automatic initialization's default was validated by prepare.
@@ -251,7 +256,10 @@ export class AnalysisStorage {
           const input=await open(source,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK),output=await open(partial,'wx',0o600);
           try{
             for await(const chunk of input.createReadStream({autoClose:false})){c.signal.throwIfAborted();await output.writeFile(chunk);}
-            await output.chmod((entry.mode&0o700)|0o400);await output.sync();
+            await output.chmod((entry.mode&0o700)|0o400);
+            // Lease expiry and garbage collection use the context record's mtime.
+            if(entry.mtimeMs!==undefined)await output.utimes(new Date(),new Date(entry.mtimeMs));
+            await output.sync();
           }finally{await input.close();await output.close();}
           await rename(partial,at);await sync(dirname(at),true);
         }
@@ -292,7 +300,7 @@ export class AnalysisStorage {
       fail('binding','Destination ownership does not match the retained migration. Profile repair was refused.');
     await this.mounted(c,j);
     if(j.defaultBinding)validateStorageDefault(c,j.defaultBinding);
-    for(const tree of analysisTrees){
+    for(const tree of j.trees){
       const target=join(j.destination,tree),alias=join(j.source,tree);
       try{
         if(!(await lstat(target)).isDirectory()||!(await lstat(alias)).isSymbolicLink())

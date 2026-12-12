@@ -1,7 +1,13 @@
+import {Readable} from 'node:stream';
 import type {OptionDefinition} from '@eyeauras/cli-factory';
 import {address} from './research.js';
 import {fail} from './model.js';
 import {parseDomainJson} from './json.js';
+// The IPC relay drains its input even for commands that never read it (e.g. inside a shell read loop).
+export function commandInput(argv:readonly string[],input:Readable&{isTTY?:boolean}){
+  return input.isTTY||argv.includes('--json-rpc')||argv.includes('--token-stdin')?input:Readable.from([]);
+}
+
 export interface Parameter {name:string;type:string;required:boolean;default?:string;semantic?:string;allowEmpty?:boolean}
 export const key=(name:string)=>name.replace(/_([a-z])/g,(_,letter:string)=>letter.toUpperCase());
 export const flag=(name:string)=>name.replaceAll('_','-');

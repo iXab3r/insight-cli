@@ -31,6 +31,7 @@ export class FeatureNative implements NativeGhidra {
   analyzeReply:Record<string,unknown>|Error={instructions:{before:0,after:10}};
   /** Scripts run in workers (#213), and the value they answer. */
   readonly scripts:Record<string,unknown>[]=[];
+  trackReply:Record<string,unknown>|Error={};
   scriptReply:Record<string,unknown>={success:true,console_output:'ran'};
   helperReply:(main:string,request:Record<string,unknown>,call?:NativeCall)=>unknown=(_main,request)=>request.output?{state:'exported'}:{items:[]};
   constructor(readonly ghidraHome:string){}
@@ -58,12 +59,14 @@ export class FeatureNative implements NativeGhidra {
     if(name==='InsightResearchQueries'&&scriptArgs(p).operation==='/listing_coverage')
       return {success:true,console_output:'INSIGHT_QUERY:'+JSON.stringify({value:{...this.listing,request:scriptArgs(p).parameters}})};
     if(name==='InsightTraceState'){const request=scriptArgs(p);this.traces.push(request);return {success:true,console_output:'INSIGHT_TRACE_STATE '+JSON.stringify({items:[],...request})};}
-    return {success:true,console_output:'INSIGHT_QUERY:'+JSON.stringify({value:{helper:name,...scriptArgs(p)}})};
+    const args=scriptArgs(p);
+    return {success:true,console_output:'INSIGHT_QUERY:'+JSON.stringify({value:{helper:name,...args,...(args.operation==='/sdk/changes'?{categories:[]}:{})}})};
   }
   async startWorker(copy:WorkingCopy,mode:'headless'|'gui'):Promise<NativeWorker>{
     const inner=await this.base.startWorker(copy);
     return {pid:inner.pid,program:copy.programPath,save:()=>inner.save(),stop:()=>inner.stop(),
       analyze:async request=>{this.analyses.push(request);if(this.analyzeReply instanceof Error)throw this.analyzeReply;return this.analyzeReply;},
+      track:async()=>{if(this.trackReply instanceof Error)throw this.trackReply;return this.trackReply;},
       script:async request=>{this.scripts.push(request);return this.scriptReply;},
       request:async(method,path,parameters)=>{
         this.requests.push({method,path,parameters,mode,program:copy.programPath});

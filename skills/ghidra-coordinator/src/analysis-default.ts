@@ -4,9 +4,11 @@ import {link,lstat,open,realpath,unlink} from 'node:fs/promises';
 import {isAbsolute,join,resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {atomicWrite,withToolLock} from './tool-runtime/store.js';
+import {defaultHubDataRoot,hubPaths} from './core/layout.js';
+import {readHubSettings,writeHubSettings} from './hub/settings.js';
 
 type Context=Pick<CommandContext,'profile'|'appArguments'>;
-export const analysisTrees=['workspace','materials','temp','runtime'];
+export const analysisTrees=['workspace','materials','temp','runtime','contexts','copies','version-tracking'];
 export interface StorageDefault {
   schema:1;base:string;application:string;id:string;revision:string;
 }
@@ -95,6 +97,13 @@ export async function writeStorageDefault(c:Context,base:string,revision:string=
     const marker=await claimStorageBase(c,base);
     const next={...marker,revision};
     if(process.platform!=='win32'){const dir=await open(base,'r');try{await dir.sync();}finally{await dir.close();}}
+    // Changing the profile default must not switch an existing local hub to an empty database.
+    const roaming=c.appArguments.RoamingAppDataDirectory,settings=await readHubSettings(roaming);
+    if(settings.hub==='local'&&!settings.dataRoot&&current?.base!==base){
+      const dataRoot=defaultHubDataRoot(roaming,current?.base,c.appArguments.AppName);
+      const db=await lstat(hubPaths(dataRoot).db).catch(error=>{if(!absent(error))throw error;});
+      if(db)await writeHubSettings(roaming,{...settings,dataRoot});
+    }
     await atomicWrite(policyPath(c),next);
     return {state:'configured',base,revision,binding:next};
   },(c as CommandContext).signal);
