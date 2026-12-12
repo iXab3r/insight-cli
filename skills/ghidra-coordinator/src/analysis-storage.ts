@@ -31,7 +31,7 @@ export function analysisDirectory(c:Pick<CommandContext,'profile'|'appArguments'
   if(typeof value!=='string'||!isAbsolute(value)||value!==resolve(value))fail('configuration','Invalid analysis directory in the Factory profile.');
   return value;
 }
-interface Entry {path:string;kind:'directory'|'file'|'link';size:number;mode:number;link?:string}
+interface Entry {path:string;kind:'directory'|'file'|'link';size:number;mode:number;mtimeMs?:number;link?:string}
 interface Journal {
   schema:1;id:string;profile:string;source:string;destination:string;previous:string|null;destinationAnchor:string;
   state:'copying'|'verified'|'activating'|'committed'|'rolling_back'|'rolled_back'|'cleaning'|'cleaned';
@@ -47,7 +47,7 @@ async function inventory(root:string,trees:readonly string[],signal?:AbortSignal
     const base={path,size:st.isFile()?st.size:0,mode:st.mode&0o777};
     if(st.isDirectory()){
       entries.push({...base,kind:'directory'});for(const name of (await readdir(at)).sort())await visit(path+'/'+name);
-    }else if(st.isFile())entries.push({...base,kind:'file'});
+    }else if(st.isFile())entries.push({...base,kind:'file',...(path.startsWith('contexts/')?{mtimeMs:st.mtimeMs}:{})});
     else if(st.isSymbolicLink()){
       const target=await realpath(at);if(!analysisTrees.some(tree=>inside(join(root,tree),target)))fail('link','An analysis link escapes the migrated trees; retain and inspect it before migration.');
       entries.push({...base,kind:'link',link:await readlink(at)});
@@ -189,9 +189,14 @@ export class AnalysisStorage {
       if(withUsage){const entries=await inventory(root,analysisTrees,c.signal);usage={files:entries.filter(e=>e.kind==='file').length,bytes:entries.reduce((n,e)=>n+e.size,0)};}
     }
     catch(error){availability=error instanceof CliError?error.code:((error as NodeJS.ErrnoException).code??'unavailable');}
+    const unmigrated=[];
+    if(j&&j.state!=='rolled_back')for(const tree of analysisTrees){
+      if(!j.trees.includes(tree)&&await present(join(j.source,tree)))
+        unmigrated.push({source:join(j.source,tree),destination:join(j.destination,tree)});
+    }
     return {profile:c.profile.name,directory:root,configuration:c.profile.values.analysisDirectory!==undefined?'Factory profile analysisDirectory':shared&&root!==c.appArguments.AppDataDirectory?'Installation storage default':'Factory profile AppData',defaultBaseDirectory:shared?.base??null,defaultDirectory:shared?join(shared.base,c.appArguments.AppName,c.profile.name):c.appArguments.AppDataDirectory,availability,usage,
-      trees:analysisTrees,appData:c.appArguments.AppDataDirectory,included:['snapshots, immutable inputs, native projects and local server repositories','tool execution/verification working data','runtime installations, acquisition caches, selections and process receipts'],excluded:['profiles, permissions, IPC, logs and platform secrets'],
-      migration:j?{id:j.id,state:j.state,source:j.source,destination:j.destination,manifest:j.manifest,bytes:j.bytes,files:j.files,retainedSource:join(j.source,'.storage-retained',j.id),retainedSourceBytes:j.state==='committed'?j.bytes:0,progress:await readJson(join(this.control(c),'progress.json'))}:null};
+      trees:analysisTrees,appData:c.appArguments.AppDataDirectory,included:['working copies, context records and saved Version Tracking sessions','snapshots, immutable inputs, native projects and local server repositories','tool execution/verification working data','runtime installations, acquisition caches, selections and process receipts'],excluded:['profiles, permissions, IPC, logs and platform secrets'],
+      migration:j?{...(unmigrated.length?{unmigrated}:{}),id:j.id,state:j.state,source:j.source,destination:j.destination,manifest:j.manifest,bytes:j.bytes,files:j.files,retainedSource:join(j.source,'.storage-retained',j.id),retainedSourceBytes:j.state==='committed'?j.bytes:0,progress:await readJson(join(this.control(c),'progress.json'))}:null};
   }
   async migrate(c:CommandContext,directory:unknown,dryRun=false,emptyOnly=false,profileOnly=false,automatic?:StorageDefault){return this.exclusive(c,async()=>{
     // An automatic initialization's default was validated by prepare.
@@ -251,7 +256,10 @@ export class AnalysisStorage {
           const input=await open(source,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK),output=await open(partial,'wx',0o600);
           try{
             for await(const chunk of input.createReadStream({autoClose:false})){c.signal.throwIfAborted();await output.writeFile(chunk);}
-            await output.chmod((entry.mode&0o700)|0o400);await output.sync();
+            await output.chmod((entry.mode&0o700)|0o400);
+            // Lease expiry and garbage collection use the context record's mtime.
+            if(entry.mtimeMs!==undefined)await output.utimes(new Date(),new Date(entry.mtimeMs));
+            await output.sync();
           }finally{await input.close();await output.close();}
           await rename(partial,at);await sync(dirname(at),true);
         }
@@ -283,7 +291,7 @@ export class AnalysisStorage {
       if(j.entries.length)fail('binding','Automatic profile initialization cannot delete existing analysis.');
       j.state='cleaning';await this.save(c,j);return this.finishCleanup(c,j);
     }
-    return {state:j.state,id:j.id,directory:j.destination,manifest:j.manifest,sourceRetained:true,defaultBaseDirectory:storageDefault(c)?.base??null,installationDefault:j.makeDefault?(j.defaultSuperseded?'superseded':'configured'):'unchanged',rollback:'storage rollback',cleanup:'storage cleanup'};
+    return {state:j.state,id:j.id,directory:j.destination,manifest:j.manifest,sourceRetained:true,defaultBaseDirectory:storageDefault(c)?.base??null,installationDefault:j.makeDefault?(j.defaultSuperseded?'superseded':'configured'):'unchanged',rollback:j.trees.includes('copies')?null:'storage rollback',cleanup:'storage cleanup'};
   }
   private async repairBinding(c:CommandContext,j:Journal){
     if(!['committed','cleaned'].includes(j.state))fail('repair','Profile repair requires a completed migration. Resume the pending transaction without --repair-profile.');
@@ -292,7 +300,7 @@ export class AnalysisStorage {
       fail('binding','Destination ownership does not match the retained migration. Profile repair was refused.');
     await this.mounted(c,j);
     if(j.defaultBinding)validateStorageDefault(c,j.defaultBinding);
-    for(const tree of analysisTrees){
+    for(const tree of j.trees){
       const target=join(j.destination,tree),alias=join(j.source,tree);
       try{
         if(!(await lstat(target)).isDirectory()||!(await lstat(alias)).isSymbolicLink())
@@ -328,6 +336,10 @@ export class AnalysisStorage {
     const j=await this.journal(c,true);if(!j)fail('missing','No migration journal exists.');
     if(j.state==='cleaned'||j.state==='cleaning')fail('retention','Retained source cleanup has begun. Resume cleanup; rollback can no longer restore a complete source.');
     if(j.state==='rolled_back')return {state:j.state,id:j.id};
+    // Once commands can use the destination, the retained checkout may share its ID with a newer server
+    // version. Restoring that checkout can make a new edit look like a check-in whose reply was lost.
+    if(j.state==='committed'&&j.trees.includes('copies'))
+      fail('retention','Cannot restore stale Ghidra checkouts after a completed migration. Keep the active profile. To relocate it, use storage cleanup then storage migrate to an empty destination.');
     if(j.state==='copying'||j.state==='verified')j.rollbackUnactivated=true;
     else await this.checkRetained(c,j);
     j.state='rolling_back';await this.save(c,j);return this.restore(c,j);
@@ -370,7 +382,7 @@ export class AnalysisStorage {
     command('configure','Choose storage for an empty profile and subsequent new profiles',({options:o},c)=>this.migrate(c,o.directory,false,true,Boolean(o.profileOnly)),{permission:Permission.Update,options:[directory,profileOnly]}),
     command('migrate','Copy and verify all analysis data, retain source, then switch storage',({options:o},c)=>this.migrate(c,o.directory,Boolean(o.dryRun),false,Boolean(o.profileOnly)),{permission:Permission.Update,options:[directory,profileOnly,{flags:'--dry-run',description:'Read-only path, capacity and quiescence preflight; create no migration'}]}),
     command('resume','Resume migration, or explicitly repair its completed profile binding',({options:o},c)=>this.resume(c,Boolean(o.repairProfile)),{permission:Permission.Update,options:[{flags:'--repair-profile',description:'Restore a completed migration setting after verifying destination ownership and compatibility paths'}]}),
-    command('rollback','Restore retained source; refuse after any destination content changes',(_i,c)=>this.rollback(c),{permission:Permission.Update}),
+    command('rollback','Undo an interrupted migration. Completed migrations that include working copies cannot be rolled back.',(_i,c)=>this.rollback(c),{permission:Permission.Update}),
     command('cleanup','Delete verified retained source copies; retain compatibility paths permanently',(_i,c)=>this.cleanup(c),{permission:'Destructive'}),
   ]);}
 }

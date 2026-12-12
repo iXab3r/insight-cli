@@ -25,6 +25,8 @@ export interface HubSettings {
   port:number;
   /** Absolute hub data root; absent = defaultHubDataRoot(). */
   dataRoot?:string;
+  /** Changing the storage default pinned an existing hub. Never initialise a new database in its place. */
+  requireExistingDatabase?:boolean;
   /** Minutes without clients after which the own hub stops its Ghidra Server; absent = 60. */
   ghidraIdleMinutes?:number;
 }

@@ -2,7 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createCliFixture} from '@eyeauras/cli-factory/testing';
 import {command,type CommandContext} from '@eyeauras/cli-factory';
-import {mkdir,readFile,writeFile,lstat,realpath,rm,symlink,rename} from 'node:fs/promises';
+import {HubStore} from '../src/hub/store.js';
+import {hubDataRoot,spawnDetachedHub} from '../src/hub/client.js';
+import {Hub} from '../src/hub/server.js';
+import {readHubSettings,writeHubSettings} from '../src/hub/settings.js';
+import {mkdir,utimes,readFile,writeFile,lstat,realpath,rm,symlink,rename} from 'node:fs/promises';
 import {join} from 'node:path';
 import {AnalysisStorage,analysisDirectory} from '../src/analysis-storage.js';
 import {cacheBase} from '../src/analysis-default.js';
@@ -123,8 +127,10 @@ test('copy failure retains source and unknown intents; rollback never replays sc
   await storage.rollback(c);assert.deepEqual(await readFile(join(source,'workspace/native database/program.db')),original);
   assert.equal((await lstat(join(source,'workspace'))).isDirectory(),true);
 });
-test('rollback after switch restores original paths when unchanged; cleanup is resumable and idempotent',async t=>{
-  const first=await setup(t);await first.storage.migrate(first.c,first.base);await first.storage.rollback({...first.c,profile:await first.f.profileStore.get()});
+test('rollback during interrupted activation restores original paths; cleanup is resumable and idempotent',async t=>{
+  const first=await setup(t,async stage=>{if(stage==='profile-switched')throw Error('interrupted');});
+  await assert.rejects(first.storage.migrate(first.c,first.base),/interrupted/);
+  await first.storage.rollback({...first.c,profile:await first.f.profileStore.get()});
   assert.equal((await first.f.profileStore.get()).values.analysisDirectory,null);assert.equal((await lstat(join(first.source,'workspace'))).isDirectory(),true);
   let once=true;const second=await setup(t,async at=>{if(at==='cleanup-reserved'&&once){once=false;throw Error('cleanup interrupted');}});
   await second.storage.migrate(second.c,second.base);const selected={...second.c,profile:await second.f.profileStore.get()};
@@ -139,12 +145,13 @@ test('resume never recreates a destination volume that is no longer mounted',asy
   await assert.rejects(storage.resume(c),/volume|directory/);await assert.rejects(lstat(destination));
   await storage.rollback(c);
 });
-test('a source changed before copying is copied as it is and rolls back without losing the new bytes',async t=>{
-  const {c,storage,source,base}=await setup(t,async phase=>{if(phase==='reserved')throw Error('interrupted');});
+test('resume copies current source bytes and a committed migration cannot reactivate stale copies',async t=>{
+  const {c,f,storage,source,base,destination}=await setup(t,async phase=>{if(phase==='reserved')throw Error('interrupted');});
   await assert.rejects(storage.migrate(c,base),/interrupted/);
   await writeFile(join(source,'workspace/native database/program.db'),'new source bytes');
-  await storage.resume(c);
-  assert.equal((await storage.rollback(c) as {state:string}).state,'rolled_back');
+  assert.equal((await storage.resume(c) as {rollback:unknown}).rollback,null);
+  await assert.rejects(storage.rollback({...c,profile:await f.profileStore.get()}),/stale Ghidra checkouts/);
+  assert.equal((await f.profileStore.get()).values.analysisDirectory,destination);
   assert.equal(await readFile(join(source,'workspace/native database/program.db'),'utf8'),'new source bytes');
 });
 test('the normal native launch gate accepts configured runtime storage without weakening child containment',async t=>{
@@ -157,7 +164,8 @@ test('the normal native launch gate accepts configured runtime storage without w
   assert.equal(receipt.root,join(source,'runtime/runs',result.process),'Physical IO must preserve the logical ownership contract');
 });
 test('a missing retained source prevents rollback and cleanup intent permanently disables rollback',async t=>{
-  const first=await setup(t);await first.storage.migrate(first.c,first.base);
+  const first=await setup(t,async stage=>{if(stage==='aliases-installed')throw Error('interrupted');});
+  await assert.rejects(first.storage.migrate(first.c,first.base),/interrupted/);
   const j=JSON.parse(await readFile(join(first.source,'storage/migration.json'),'utf8'));
   await rm(join(first.source,'.storage-retained',j.id,'workspace'),{recursive:true});
   await assert.rejects(first.storage.rollback({...first.c,profile:await first.f.profileStore.get()}),/Retained source is missing/);
@@ -295,7 +303,127 @@ for(const laterSelection of [false,true])test('lost default-selection acknowledg
 });
 test('lost default acknowledgement cannot adopt a replacement base on resume',async t=>{
   const {f,c,storage,base}=await setup(t,async phase=>{if(phase==='default-selected')throw Error('lost default reply');});
+  const roaming=c.appArguments.RoamingAppDataDirectory;
+  await writeHubSettings(roaming,{...await readHubSettings(roaming),dataRoot:join(f.root,'separate hub')});
   await assert.rejects(storage.migrate(c,base),/lost default reply/);await rename(base,base+'-original');await mkdir(base);
   const newer=join(f.root,'newer disk');await mkdir(newer);const recovery=new AnalysisStorage(f.profileStore,async()=>{});await recovery.setDefault(c,newer);
   await assert.rejects(recovery.resume(c),/replaced|volume|directory/);await assert.rejects(lstat(join(base,'insight-cli')));
+});
+
+test('migration accounts for saved VT, pooled and legacy copies and preserves lease age',async t=>{
+  const {c,storage,source,base,destination}=await setup(t);
+  const old=new Date(Date.now()-7*86400000);
+  for(const tree of ['contexts/s/t','copies/t/id','version-tracking/s/t/vt_0']) {
+    await mkdir(join(source,tree),{recursive:true});await writeFile(join(source,tree,'data'),'unpublished');
+  }
+  const record=join('contexts','s','t.json');
+  await writeFile(join(source,record),JSON.stringify({copy:'copies/t/id'}));await utimes(join(source,record),old,old);
+  assert.equal(((await storage.show(c,true)).usage as {files:number}).files,6);
+  await storage.migrate(c,base);
+  const copy=JSON.parse(await readFile(join(destination,record),'utf8')).copy;
+  for(const path of [copy,'contexts/s/t','version-tracking/s/t/vt_0'])
+    assert.equal(await readFile(join(destination,path,'data'),'utf8'),'unpublished');
+  assert.ok(Math.abs((await lstat(join(destination,record))).mtimeMs-old.getTime())<2);
+});
+
+test('older four-tree journal resumes, repairs and rolls back without moving later data',async t=>{
+  const {c,f,storage,source,base,destination}=await setup(t,async stage=>{if(stage==='reserved')throw Error('interrupted');});
+  await assert.rejects(storage.migrate(c,base,false,false,true),/interrupted/);
+  const path=join(source,'storage/migration.json'),j=JSON.parse(await readFile(path,'utf8'));
+  j.trees=['workspace','materials','temp','runtime'];await atomicWrite(path,j);
+  await mkdir(join(source,'copies'));await writeFile(join(source,'copies','data'),'old');
+  await storage.resume(c);
+  await mkdir(join(destination,'copies'));await writeFile(join(destination,'copies','data'),'new');
+  await f.profileStore.set('default',{analysisDirectory:undefined});
+  await storage.resume({...c,profile:await f.profileStore.get()},true);
+  const selected={...c,profile:await f.profileStore.get()};
+  assert.deepEqual((await storage.show(selected)).migration?.unmigrated,[{source:join(source,'copies'),destination:join(destination,'copies')}]);
+  await storage.rollback(selected);
+  assert.equal(await readFile(join(source,'copies/data'),'utf8'),'old');
+  assert.equal(await readFile(join(destination,'copies/data'),'utf8'),'new');
+});
+
+for(const mode of ['migrate','profile-only','default','resume'])test(mode+' preserves an implicit local hub across restart',async t=>{
+  const {c,storage,base}=await setup(t,async stage=>{if(mode==='resume'&&stage==='reserved')throw Error('interrupted');});
+  const roaming=c.appArguments.RoamingAppDataDirectory;
+  const root=async()=>hubDataRoot(c,await readHubSettings(roaming));
+  const before=await root();await mkdir(before,{recursive:true});
+  const hub=new HubStore(before),id=hub.hubId;
+  hub.insertProject(HubStore.newProject('fixture'));hub.close();
+  if(mode==='default'){await mkdir(base);await storage.setDefault(c,base);}
+  else if(mode==='resume'){await assert.rejects(storage.migrate(c,base),/interrupted/);await storage.resume(c);}
+  else await storage.migrate(c,base,false,false,mode==='profile-only');
+  assert.equal(await root(),before);
+  assert.equal((await readHubSettings(roaming)).dataRoot,mode==='profile-only'?undefined:before);
+  const after=new HubStore(await root());
+  try{assert.equal(after.hubId,id);assert.equal(after.projects()[0]?.name,'fixture');}finally{after.close();}
+});
+
+test('remote hub administration does not need the installation default volume',async t=>{
+  const {f,c,storage,base}=await setup(t),roaming=c.appArguments.RoamingAppDataDirectory;
+  await mkdir(base);await storage.setDefault(c,base);
+  await f.profileStore.set('default',{analysisDirectory:null});
+  await rename(base,base+'-away');
+  const hub=await Hub.start({dataRoot:join(f.root,'remote'),listen:'127.0.0.1',port:23228,log:()=>{},autostartRegistered:async()=>false});
+  try{
+    hub.store.insertProject(HubStore.newProject('remote-project'));
+    await writeHubSettings(roaming,{...await readHubSettings(roaming),hub:'remote',remote:'127.0.0.1:23228'});
+    const app=f.createApplication(runtime=>createInsightCli({runtime}));
+    const result=await f.json(app,['hub','projects','list']) as {items:{project:string}[]};
+    assert.deepEqual(result.items.map(p=>p.project),['remote-project']);
+  }finally{await hub.shutdown();}
+});
+
+test('changing default requires the previous volume when it may contain an implicit local hub',async t=>{
+  const {f,c,storage,base}=await setup(t),roaming=c.appArguments.RoamingAppDataDirectory;
+  const root=async()=>hubDataRoot(c,await readHubSettings(roaming));
+  await mkdir(base);await storage.setDefault(c,base);
+  const before=await root();await mkdir(before,{recursive:true});
+  const db=new HubStore(before),id=db.hubId;
+  db.insertProject(HubStore.newProject('fixture'));db.close();
+  const next=join(f.root,'second volume');await mkdir(next);
+  await rename(base,base+'-away');
+  await assert.rejects(root(),/missing or changed/);
+  await assert.rejects(storage.setDefault(c,next),/missing or changed/);
+  await mkdir(base);
+  await assert.rejects(root(),/missing or changed/);
+  await assert.rejects(storage.setDefault(c,next),/missing or changed/);
+  await assert.rejects(storage.setDefault(c,base),/missing or changed/);
+  await rm(base,{recursive:true});await rename(base+'-away',base);
+  assert.equal(await root(),before);
+  await storage.setDefault(c,next);
+  const saved=await readHubSettings(roaming);
+  assert.equal(saved.dataRoot,before);
+  assert.equal(saved.requireExistingDatabase,true);
+  const start=()=>Hub.start({...saved,dataRoot:hubDataRoot(c,saved),port:0,log:()=>{},autostartRegistered:async()=>false});
+  await rename(base,base+'-away');
+  assert.throws(()=>spawnDetachedHub(['--data-root',before],before,saved.requireExistingDatabase),/original volume/);
+  await assert.rejects(start(),/original volume/);
+  await assert.rejects(lstat(base),{code:'ENOENT'});
+  await mkdir(before,{recursive:true});
+  await assert.rejects(start(),/original volume/);
+  await rm(base,{recursive:true});await rename(base+'-away',base);
+  const after=await start();
+  try{assert.equal(after.store.hubId,id);assert.equal(after.store.projects()[0]?.name,'fixture');}finally{await after.shutdown();}
+});
+
+test('a default leaves a new installation, explicit hub and remote settings alone',async t=>{
+  const {c,storage,base,f}=await setup(t),roaming=c.appArguments.RoamingAppDataDirectory;
+  const local=await readHubSettings(roaming);
+  const implicit=hubDataRoot(c,local);
+  for(const [index,settings] of [local,{...local,dataRoot:f.root},{...local,hub:'remote' as const,remote:'localhost:13100'}].entries()){
+    const root=join(base,String(index));await mkdir(root,{recursive:true});
+    await writeHubSettings(roaming,settings);
+    await storage.setDefault(c,root);assert.deepEqual(await readHubSettings(roaming),settings);
+  }
+  assert.notEqual(hubDataRoot(c,local),implicit);
+});
+
+test('configure recognizes a profile containing only pooled copies',async t=>{
+  const {c,source,storage,base}=await setup(t);
+  for(const name of ['workspace','runtime'])await rm(join(source,name),{recursive:true});
+  await mkdir(join(source,'copies'));await writeFile(join(source,'copies','data'),'unpublished');
+  await assert.rejects(storage.migrate(c,base,false,true),/already has analysis data/);
+  await mkdir(base,{recursive:true});await storage.setDefault(c,base);
+  assert.equal(analysisDirectory(c),source);
 });

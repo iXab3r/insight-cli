@@ -1,7 +1,7 @@
 // `insight-cli hub ...` commands (docs/HUB.md, Lifecycle, Autostart, Configuration).
 import {AppArguments,Permission,command,localCommand,type CommandContext,type CommandDefinition} from '@eyeauras/cli-factory';
 import {appendFileSync,existsSync,renameSync,statSync} from 'node:fs';
-import {mkdir,readdir,rm,stat} from 'node:fs/promises';
+import {readdir,rm,stat} from 'node:fs/promises';
 import {basename,isAbsolute,join,relative,resolve,sep} from 'node:path';
 import {hubPaths,hubSettingsPath,type HubSettings} from '../core/layout.js';
 import {analysisDirectory} from '../analysis-storage.js';
@@ -45,8 +45,8 @@ export async function runHubProcess(o:Record<string,unknown>,signal?:AbortSignal
   const runtime:HubRuntime|undefined=o.java?{java:String(o.java),ghidraHome:String(o.ghidraHome),fingerprint:String(o.fingerprint)}:undefined;
   const dataRoot=o.dataRoot?resolve(String(o.dataRoot)):hubDataRoot({appArguments},settings);
   const autostart=platformAutostart(autostartName(appArguments.AppName));
-  await mkdir(dataRoot,{recursive:true});
   const hub=await Hub.start({dataRoot,listen:o.listen?listenAddress(o.listen):settings.listen,port:o.port?port(o.port):settings.port,runtime,
+    requireExistingDatabase:settings.requireExistingDatabase&&dataRoot===settings.dataRoot,
     ...(settings.ghidraIdleMinutes?{ghidraIdleStopMs:settings.ghidraIdleMinutes*60_000}:{}),
     log:hubLogger(hubLogPath(dataRoot)),autostartRegistered:async()=>(await autostart.probe()).installed});
   const stop=()=>void hub.shutdown();
@@ -95,6 +95,7 @@ async function configSet(c:CommandContext,o:Record<string,unknown>){
   if(o.runtime!==undefined&&o.runtime!=='profile')invalid("--runtime takes 'profile' (the Ghidra runtime of the selected profile).");
   if(o.port!==undefined)next.port=port(o.port);
   if(o.dataRoot!==undefined){const v=String(o.dataRoot);if(v==='default')delete next.dataRoot;else next.dataRoot=isAbsolute(v)?resolve(v):resolve(c.cwd,v);}
+  if(next.dataRoot!==before.dataRoot)delete next.requireExistingDatabase;
   if(o.ghidraIdleMinutes!==undefined)next.ghidraIdleMinutes=minutes(o.ghidraIdleMinutes);
   if(next.hub==='remote'&&!next.remote)invalid('--hub remote needs --remote <host:port>.');
   // The hub keeps its Ghidra runtime; `--runtime profile` is the explicit switch (needs no connected Ghidra clients).
@@ -139,7 +140,7 @@ async function service(c:CommandContext,action:'install'|'uninstall'|'status',at
 async function adminHub(c:CommandContext,o:{local?:boolean}={}){
   const settings=await readHubSettings(roaming(c));
   if(o.local&&settings.hub==='remote')invalid('This command works on the hub of this machine; this installation uses the remote hub '+settings.remote+'.');
-  return connect({settings,dataRoot:hubDataRoot(c,settings),runtime:profileRuntime(c),autostart:platformAutostart(autostartName(c.appArguments.AppName))});
+  return connect({settings,dataRoot:()=>hubDataRoot(c,settings),runtime:profileRuntime(c),autostart:platformAutostart(autostartName(c.appArguments.AppName))});
 }
 const required=(o:Record<string,unknown>,name:string,flag:string)=>{const v=o[name];if(typeof v!=='string'||!v)invalid(flag+' is required.');return v as string;};
 

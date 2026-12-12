@@ -34,13 +34,13 @@ test('open --analysis publishes the raw first import, then analyzes the working 
   assert.deepEqual(w.native.analyses,[{include:[],exclude:[]}],'the whole program, in the working copy');
   assert.equal([...w.native.base.items.values()][0]!.versions[0]!.analysis,'false','version 1 is the raw import');
   // Not this machine's import: nothing to analyze.
-  await w.json(['ghidra','open','--target',String(opened.target),'--session','new','--analysis']);
+  assert.equal((await w.json(['ghidra','open','--target',String(opened.target),'--session','new','--analysis'])).analysis,'skipped');
   assert.equal(w.native.analyses.length,1);
   // A failed analysis keeps version 1 and says how to finish.
   w.native.analyzeReply=new Error('Ghidra ran out of memory.');
   const input=await fakeFile(w.f.root,'b.exe','bytes of b');
   const failed=await w.failure(['ghidra','open',input.path,'--session','new','--analysis']);
-  assert.match(failed.message,/out of memory\. Version 1 \(the raw import\) is published without analysis: ghidra analysis run --session s_\w+ --target t_\w+, then ghidra merge/);
+  assert.match(failed.message,/out of memory\. Version 1 \(the raw import\) is published\. Initial analysis failed .*Run ghidra analysis run --session s_\w+ --target t_\w+, then ghidra merge/);
 });
 
 test('open passes explicit loader inputs to the first import and validates them',async t=>{
@@ -103,12 +103,15 @@ test('changes compare diffs the working copy against its base version, or anothe
   const w=await world(t),a=await w.open('a.exe'),b=await w.open('b.exe');
   // An unchanged copy equals its base: the worker is not asked.
   const before=w.native.requests.length;
-  assert.deepEqual((await w.json(['ghidra','changes','compare',...a.selected])).value,{base_version:1,categories:[],complete:true,read_only:true});
+  const clean=(await w.json(['ghidra','changes','compare',...a.selected])).value;
+  assert.equal(clean.scope.categories.length,8);
+  assert.deepEqual({...clean,scope:undefined},{base_version:1,modified:false,categories:[],complete:true,read_only:true,scope:undefined});
   assert.equal(w.native.requests.length,before);
   for(const copy of w.native.base.copies.values())copy.modified=true;
   // A changed copy: the worker opens the base version from its repository (no export, no imported peer) and diffs there.
   const base=await w.json(['ghidra','changes','compare',...a.selected,'--categories','["bytes"]']);
   const value=base.value as Record<string,any>;
+  assert.deepEqual(value.categories,[]);assert.equal(value.modified,true);assert.deepEqual(value.scope.categories,['bytes']);
   assert.equal(value.helper,'InsightSdkScript');assert.equal(value.operation,'/sdk/changes');assert.equal(value.base_version,1);
   assert.deepEqual(value.parameters,{categories:['bytes'],base_version:1});assert.equal(base.other,'base');
   assert.deepEqual(w.native.requests.map(r=>r.path).filter(p=>['/export_program','/import_program','/open_program','/close_program','/delete_file'].includes(p)),[]);
@@ -141,6 +144,7 @@ test('research routes facade-owned queries and inline-script leaves through fixe
   const inline=await w.json(['ghidra','scripts','run-inline',...a.selected,'--code','class X extends GhidraScript { public void run() {} }']);
   assert.deepEqual(w.native.scripts.at(-1),{code:'class X extends GhidraScript { public void run() {} }',args:'',timeoutMinutes:60},'60 minutes by default');
   assert.equal((await w.failure(['ghidra','scripts','run-inline',...a.selected,'--code','class Z extends GhidraScript {}','--timeout-minutes','0'])).code,'coordinator.invalid');assert.equal(inline.value.console_output,'ran');
+  for(const script of [ran,inline]){assert.equal(script.state,'completed');assert.equal('sharedState' in script,false);}
   w.native.scriptReply={success:false,console_output:'',failure:'java.lang.IllegalStateException: boom'};
   assert.match((await w.failure(['ghidra','scripts','run-inline',...a.selected,'--code','class Y extends GhidraScript {}'])).message,/rejected or incomplete/);
   w.native.scriptReply={success:true,console_output:'ran'};
@@ -200,6 +204,19 @@ test('version tracking correlates two working copies and keeps its native sessio
   assert.equal((await w.failure(['ghidra','version-tracking','create',...a.selected,'--source-target',a.target,'--correlators','Exact Function Bytes Match'])).code,'coordinator.invalid');
   const parent=String(call.request.root).replace(/[\\/]vt$/,'').replace(/[\\/][^\\/]+$/,'');
   assert.deepEqual(await readdir(parent),[created.tracking],'nothing is left from the refused create');
+  assert.equal(created.workflow,'saved-snapshots');
+  assert.ok((await w.json(['ghidra','version-tracking','list',...a.selected,'--usage'])).items[0].bytes>0);
+  await w.json(['ghidra','version-tracking','matches',...a.selected,'--tracking',created.tracking,'--summary']);
+  assert.equal(w.native.helpers.at(-1)!.request.summary,true);
+  const remove=['ghidra','version-tracking','delete',...a.selected,'--tracking',created.tracking];
+  assert.equal((await w.failure([...remove,'--project','another'])).code,'coordinator.invalid');
+  assert.deepEqual(await readdir(parent),[created.tracking]);
+  const project=(await w.hub.projects())[0]!;
+  assert.equal((await w.json(['ghidra','version-tracking','list',...a.selected,'--project',project.id])).items.length,1);
+  await w.json(['ghidra','close',...a.selected,'--release']);
+  assert.equal((await w.failure([...remove,'--project',project.name])).code,'coordinator.notFound');
+  await w.json(remove);
+  assert.deepEqual(await readdir(parent),[]);
 });
 
 test('version tracking passes correlators and options to Ghidra by Ghidra\'s names (#220)',async t=>{
@@ -262,4 +279,23 @@ test('native wave 2 arguments: helper errors, loader requests and GUI debugger e
   assert.deepEqual(loaderRequest({language:'x86:LE:32:default',imageBase:'400000',loaderOptions:{a:true}}),{language:'x86:LE:32:default',imageBase:'400000',loaderOptions:{a:true}});
   const runtime={java:'/jdk/bin/java',ghidraHome:'/ghidra',classpath:'/c',jvm:[],user:'u',temp:'/t'};
   assert.deepEqual(await debuggerEnvironment(runtime,'/t/w'),{},'without the pinned agent wheels a GUI worker gets no debugger Python');
+});
+
+test('fresh Auto VT reports partial and cancelled outcomes without publication advice',async t=>{
+  const w=await world(t),a=await w.open('a.exe'),b=await w.open('b.exe');
+  const args=['ghidra','version-tracking','apply',...a.selected,'--source-target',b.target,'--source-session',b.session,'--summary'];
+  for(const [reply,state] of [
+    [{cancelled:true},'cancelled'],
+    [{status:'Auto Version Tracking completed successfully with some apply markup errors. See the log'},'partial'],
+    [{status:'Unknown future status'},'completed'],
+  ] as const){
+    w.native.trackReply=reply;
+    const result=await w.json(args);
+    assert.equal(result.workflow,'fresh-auto-vt');assert.equal(result.state,state);
+    assert.equal(result.next,undefined);assert.deepEqual(result.value,reply);
+  }
+  w.native.trackReply=new Error('primary failure [suppressed: cleanup]');
+  const failed=await w.failure(args);
+  assert.match(failed.message,/destination apply .*primary failure .*cleanup/);
+  assert.ok(failed.message.includes(a.target));
 });

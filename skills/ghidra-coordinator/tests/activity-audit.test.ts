@@ -66,3 +66,17 @@ test('a failed command records its code and transport diagnostic, never its mess
  const {store}=await fixture(t),failure=new CliError('PRIVATE_MESSAGE',{code:'coordinator.transport',result:{transport:{phase:'fetch',method:'GET',port:19000,causeCodes:['ECONNRESET']}}});await assert.rejects(auditCommand(store,'ghidra open',{},async()=>{throw failure;}));
  const page=store.list();assert.doesNotMatch(JSON.stringify(page),/PRIVATE/);assert.deepEqual((page.items[0]!.failure as any).transport.causeCodes,['ECONNRESET']);
 });
+
+test('open records analysis and merge progress under one operation while it is running',async t=>{
+ const {store}=await fixture(t);
+ await auditCommand(store,'ghidra open',{},async()=>{
+   const log=mergeAudit.getStore()!;
+   log('initialAnalysis',{session:'s_abcdef123456',target:'t_'+'b'.repeat(32)});
+   log('analyzing');
+   assert.equal(store.status().unfinished[0]?.command,'ghidra open');
+   log('saved');log('preparing');log('checkin');log('nativeFailure');
+   const events=store.list().items;
+   assert.equal(new Set(events.map(e=>e.operationId)).size,1);
+   assert.deepEqual(events.map(e=>e.event).reverse(),['analysis.analyzing','analysis.saved','merge.preparing','merge.checkin','merge.nativeFailure']);
+ });
+});

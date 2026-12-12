@@ -9,7 +9,8 @@ import ghidra.feature.vt.api.db.VTSessionDB;
 import ghidra.feature.vt.api.main.*;
 import ghidra.feature.vt.api.util.VTOptions;
 import ghidra.feature.vt.gui.actions.AutoVersionTrackingTask;
-import ghidra.feature.vt.gui.util.VTOptionDefines;
+import static ghidra.feature.vt.gui.util.VTOptionDefines.*;
+import ghidra.feature.vt.api.util.VTAssociationStatusException;
 import ghidra.framework.options.OptionType;
 import ghidra.framework.options.ToolOptions;
 import ghidra.util.classfinder.ClassSearcher;
@@ -31,9 +32,10 @@ class InsightVersionTracking {
     static final class Progress extends TaskMonitorAdapter {
         static final long EVERY_NS=5_000_000_000L;
         String message="";long maximum,value,reported=System.nanoTime();
+        final java.util.concurrent.atomic.AtomicBoolean cancellation=InsightWcOps.cancel.get();
         Progress(){super(true);}
         // Ghidra 12 checks both: isCancelled() in loops, checkCancelled() (its own field, not isCancelled()) elsewhere.
-        @Override public boolean isCancelled(){return InsightWcOps.cancelled()||super.isCancelled();}
+        @Override public boolean isCancelled(){return (cancellation!=null&&cancellation.get())||super.isCancelled();}
         @Override public void checkCanceled()throws CancelledException{if(isCancelled())throw new CancelledException();}
         @Override public void checkCancelled()throws CancelledException{if(isCancelled())throw new CancelledException();}
         @Override public void setMessage(String text){message=text==null?"":text;report();}
@@ -55,19 +57,48 @@ class InsightVersionTracking {
         Map<String,VTProgramCorrelatorFactory> out=new LinkedHashMap<>();for(var factory:all)out.put(factory.getName(),factory);
         return out;
     }
-    /**
-     * The option names `apply` passes to Ghidra (VTOptionDefines): Auto Version Tracking's, and the accept and apply-markup
-     * options it hands to the markup it applies. Ghidra reads each with its own default.
-     */
-    static List<String> autoOptionNames()throws Exception{
-        List<String> groups=List.of(VTOptionDefines.AUTO_VT_OPTIONS_NAME,VTOptionDefines.ACCEPT_MATCH_OPTIONS_NAME,VTOptionDefines.APPLY_MARKUP_OPTIONS_NAME);
-        Set<String> out=new TreeSet<>();
-        for(var field:VTOptionDefines.class.getFields())
-            if(field.getType()==String.class&&java.lang.reflect.Modifier.isStatic(field.getModifiers())){
-                String name=(String)field.get(null);
-                for(String group:groups)if(name.startsWith(group+"."))out.add(name);
-            }
-        return new ArrayList<>(out);
+    // AutoVersionTrackingTask 12.1.4 passes literal fallbacks to ToolOptions. These describe the
+    // task (not AutoVersionTrackingScript), and never override what the installed task actually reads.
+    // The remaining defaults and enum types come from Ghidra's VTOptionDefines.
+    record Setting(OptionType type,Object fallback){}
+    static Map<String,Setting> autoSettings(){
+        Map<String,Setting> settings=new TreeMap<>();
+        for(String name:List.of(RUN_EXACT_SYMBOL_OPTION,RUN_EXACT_DATA_OPTION,RUN_EXACT_FUNCTION_BYTES_OPTION,
+            RUN_EXACT_FUNCTION_INST_OPTION,RUN_DUPE_FUNCTION_OPTION,RUN_REF_CORRELATORS_OPTION,APPLY_IMPLIED_MATCHES_OPTION))
+            settings.put(name,new Setting(OptionType.BOOLEAN_TYPE,true));
+        for(String name:List.of(CREATE_IMPLIED_MATCHES_OPTION,AUTO_CREATE_IMPLIED_MATCH))
+            settings.put(name,new Setting(OptionType.BOOLEAN_TYPE,false));
+        for(String name:List.of(APPLY_FUNCTION_NAME_ON_ACCEPT,APPLY_DATA_NAME_ON_ACCEPT,DISPLAY_APPLY_MARKUP_OPTIONS))
+            settings.put(name,new Setting(OptionType.BOOLEAN_TYPE,null));
+        Map.of(SYMBOL_CORRELATOR_MIN_LEN_OPTION,3,DATA_CORRELATOR_MIN_LEN_OPTION,5,FUNCTION_CORRELATOR_MIN_LEN_OPTION,10,
+            DUPE_FUNCTION_CORRELATOR_MIN_LEN_OPTION,25,MIN_VOTES_OPTION,2,MAX_CONFLICTS_OPTION,2)
+            .forEach((name,n)->settings.put(name,new Setting(OptionType.INT_TYPE,n)));
+        settings.put(REF_CORRELATOR_MIN_SCORE_OPTION,new Setting(OptionType.DOUBLE_TYPE,0.95));
+        settings.put(REF_CORRELATOR_MIN_CONF_OPTION,new Setting(OptionType.DOUBLE_TYPE,10.0));
+        settings.put(FUNCTION_NAME,new Setting(OptionType.ENUM_TYPE,DEFAULT_OPTION_FOR_FUNCTION_NAME));
+        settings.put(FUNCTION_RETURN_TYPE,new Setting(OptionType.ENUM_TYPE,DEFAULT_OPTION_FOR_FUNCTION_RETURN_TYPE));
+        settings.put(LABELS,new Setting(OptionType.ENUM_TYPE,DEFAULT_OPTION_FOR_LABELS));
+        settings.put(PLATE_COMMENT,new Setting(OptionType.ENUM_TYPE,DEFAULT_OPTION_FOR_PLATE_COMMENTS));
+        settings.put(PRE_COMMENT,new Setting(OptionType.ENUM_TYPE,DEFAULT_OPTION_FOR_PRE_COMMENTS));
+        settings.put(END_OF_LINE_COMMENT,new Setting(OptionType.ENUM_TYPE,DEFAULT_OPTION_FOR_EOL_COMMENTS));
+        settings.put(REPEATABLE_COMMENT,new Setting(OptionType.ENUM_TYPE,DEFAULT_OPTION_FOR_REPEATABLE_COMMENTS));
+        settings.put(POST_COMMENT,new Setting(OptionType.ENUM_TYPE,DEFAULT_OPTION_FOR_POST_COMMENTS));
+        settings.put(DATA_MATCH_DATA_TYPE,new Setting(OptionType.ENUM_TYPE,DEFAULT_OPTION_FOR_DATA_MATCH_DATA_TYPE));
+        settings.put(FUNCTION_SIGNATURE,new Setting(OptionType.ENUM_TYPE,DEFAULT_OPTION_FOR_FUNCTION_SIGNATURE));
+        settings.put(CALLING_CONVENTION,new Setting(OptionType.ENUM_TYPE,DEFAULT_OPTION_FOR_CALLING_CONVENTION));
+        settings.put(INLINE,new Setting(OptionType.ENUM_TYPE,DEFAULT_OPTION_FOR_INLINE));
+        settings.put(NO_RETURN,new Setting(OptionType.ENUM_TYPE,DEFAULT_OPTION_FOR_NO_RETURN));
+        settings.put(PARAMETER_DATA_TYPES,new Setting(OptionType.ENUM_TYPE,DEFAULT_OPTION_FOR_PARAMETER_DATA_TYPES));
+        settings.put(PARAMETER_NAMES,new Setting(OptionType.ENUM_TYPE,DEFAULT_OPTION_FOR_PARAMETER_NAMES));
+        settings.put(HIGHEST_NAME_PRIORITY,new Setting(OptionType.ENUM_TYPE,DEFAULT_OPTION_FOR_HIGHEST_NAME_PRIORITY));
+        settings.put(PARAMETER_COMMENTS,new Setting(OptionType.ENUM_TYPE,DEFAULT_OPTION_FOR_PARAMETER_COMMENTS));
+        settings.put(VAR_ARGS,new Setting(OptionType.ENUM_TYPE,DEFAULT_OPTION_FOR_VAR_ARGS));
+        settings.put(CALL_FIXUP,new Setting(OptionType.ENUM_TYPE,DEFAULT_OPTION_FOR_CALL_FIXUP));
+        settings.put(PARAMETER_NAMES_REPLACE_IF_SAME_PRIORITY,new Setting(OptionType.BOOLEAN_TYPE,DEFAULT_OPTION_FOR_PARAMETER_NAMES_REPLACE_IF_SAME_PRIORITY));
+        settings.put(IGNORE_INCOMPLETE_MARKUP_ITEMS,new Setting(OptionType.BOOLEAN_TYPE,DEFAULT_OPTION_FOR_IGNORE_INCOMPLETE_MARKUP_ITEMS));
+        settings.put(IGNORE_EXCLUDED_MARKUP_ITEMS,new Setting(OptionType.BOOLEAN_TYPE,DEFAULT_OPTION_FOR_IGNORE_EXCLUDED_MARKUP_ITEMS));
+        settings.put(USE_NAMESPACE_FUNCTIONS,new Setting(OptionType.BOOLEAN_TYPE,DEFAULT_OPTION_FOR_NAMESPACE_FUNCTIONS));
+        return settings;
     }
     /** An option value as JSON shows it, with its type (and an enum's choices). */
     static Map<String,Object> described(Object value,OptionType type){
@@ -85,7 +116,10 @@ class InsightVersionTracking {
             Map<String,Object> row=new LinkedHashMap<>();
             row.put("name",factory.getName());row.put("description",factory.getDescription());row.put("options",defaults);correlators.add(row);
         }
-        return Map.of("correlators",correlators,"auto_version_tracking_options",autoOptionNames());
+        Map<String,Object> details=new TreeMap<>();
+        autoSettings().forEach((name,s)->details.put(name,described(s.fallback(),s.type())));
+        return Map.of("correlators",correlators,"auto_version_tracking_options",details.keySet(),
+            "auto_version_tracking_details",details,"defaults","AutoVersionTrackingTask 12.1.4 and VTOptionDefines. Missing defaults are unknown. Only options read by the running task appear in apply results.");
     }
     /** One caller value as the type Ghidra asks for; an enum by the name of one of its constants. */
     @SuppressWarnings({"unchecked","rawtypes"})
@@ -93,6 +127,11 @@ class InsightVersionTracking {
         if(raw==null||!raw.isJsonPrimitive())throw new IllegalArgumentException("Option "+name+" needs a boolean, number or string");
         var p=raw.getAsJsonPrimitive();
         try{
+            if(switch(type){
+                case INT_TYPE,LONG_TYPE,DOUBLE_TYPE,FLOAT_TYPE->!p.isNumber()||!Double.isFinite(p.getAsDouble());
+                case STRING_TYPE,ENUM_TYPE->!p.isString();
+                default->false;
+            })throw new IllegalArgumentException();
             return switch(type){
                 case BOOLEAN_TYPE->{if(!p.isBoolean())throw new IllegalArgumentException();yield p.getAsBoolean();}
                 case INT_TYPE->p.getAsBigDecimal().intValueExact();
@@ -127,17 +166,26 @@ class InsightVersionTracking {
      * is recorded with the value used, Ghidra's default included.
      */
     static final class AutoOptions extends ToolOptions {
-        final JsonObject given;final Map<String,Object> used=new TreeMap<>();
-        AutoOptions(JsonObject given){super("Version Tracking");this.given=given;}
-        Object read(String name,Object fallback,OptionType type){
-            Object chosen=given.has(name)?value(name,given.get(name),type,fallback):fallback;
+        final Map<String,Object> given=new HashMap<>(),used=new TreeMap<>();
+        AutoOptions(JsonObject input){
+            super("Version Tracking");
+            // Ghidra may catch a conversion error inside a markup task. Convert before starting any transaction.
+            var known=autoSettings();
+            for(var entry:input.entrySet()){
+                String name=entry.getKey();var setting=known.get(name);
+                if(setting==null)throw new IllegalArgumentException("Unknown Auto Version Tracking option "+name+"; version-tracking options lists them");
+                given.put(name,value(name,entry.getValue(),setting.type(),setting.fallback()));
+            }
+        }
+        Object read(String name,Object fallback){
+            Object chosen=given.getOrDefault(name,fallback);
             used.put(name,chosen instanceof Enum<?> choice?choice.name():chosen);return chosen;
         }
-        @Override public boolean getBoolean(String name,boolean fallback){return (Boolean)read(name,fallback,OptionType.BOOLEAN_TYPE);}
-        @Override public int getInt(String name,int fallback){return (Integer)read(name,fallback,OptionType.INT_TYPE);}
-        @Override public double getDouble(String name,double fallback){return (Double)read(name,fallback,OptionType.DOUBLE_TYPE);}
+        @Override public boolean getBoolean(String name,boolean fallback){return (Boolean)read(name,fallback);}
+        @Override public int getInt(String name,int fallback){return (Integer)read(name,fallback);}
+        @Override public double getDouble(String name,double fallback){return (Double)read(name,fallback);}
         @SuppressWarnings("unchecked")
-        @Override public <T extends Enum<T>> T getEnum(String name,T fallback){return (T)read(name,fallback,OptionType.ENUM_TYPE);}
+        @Override public <T extends Enum<T>> T getEnum(String name,T fallback){return (T)read(name,fallback);}
     }
     static JsonObject object(JsonObject p,String key){return p.has(key)&&p.get(key).isJsonObject()?p.getAsJsonObject(key):new JsonObject();}
     /**
@@ -148,39 +196,56 @@ class InsightVersionTracking {
      * session still holds it, and only then is the session released.
      */
     static Map<String,Object> apply(Program destination,String sourceSnapshot,String root,JsonObject p)throws Exception{
-        JsonObject given=object(p,"options");
-        List<String> known=autoOptionNames();
-        // ToolOptions would ignore a misspelt name; a value that is not a JSON scalar can never be read as one.
-        for(var entry:given.entrySet()){
-            if(!known.contains(entry.getKey()))throw new IllegalArgumentException("Unknown Auto Version Tracking option "+entry.getKey()+"; version-tracking options lists them");
-            if(!entry.getValue().isJsonPrimitive())throw new IllegalArgumentException("Option "+entry.getKey()+" needs a boolean, number or string");
-        }
-        Object consumer=new Object();GhidraProject project=null;Program source=null;VTSessionDB session=null;Progress monitor=new Progress();
+        var options=new AutoOptions(object(p,"options"));
+        Object consumer=new Object();Progress monitor=new Progress();
         try{
-            project=GhidraProject.createProject(root,"source",true);
-            DomainFile file=project.getProjectData().getRootFolder().createFile("Source",Path.of(sourceSnapshot).toFile(),TaskMonitor.DUMMY);
-            source=(Program)file.getDomainObject(consumer,true,false,TaskMonitor.DUMMY);
-            session=new VTSessionDB("Auto Version Tracking",source,destination,consumer);
-            var options=new AutoOptions(given);
-            new AutoVersionTrackingTask(session,options).run(monitor);
-            InsightWcOps.save(destination,"Auto Version Tracking");
-            List<Object> sets=new ArrayList<>(),markupErrors=new ArrayList<>();int accepted=0,applied=0;
-            for(var set:session.getMatchSets())sets.add(Map.of("correlator",set.getProgramCorrelatorInfo().getName(),"matches",set.getMatchCount()));
-            // One association per source/destination pair, however many correlators found it.
-            for(var association:session.getAssociationManager().getAssociations()){
-                if(association.getStatus()!=VTAssociationStatus.ACCEPTED)continue;
-                accepted++;var markup=association.getMarkupStatus();if(markup.hasAppliedMarkup())applied++;
-                if(markup.hasErrors())markupErrors.add(Map.of("source",association.getSourceAddress().toString(),"destination",association.getDestinationAddress().toString()));
+            monitor.checkCancelled();
+            var project=GhidraProject.createProject(root,"source",true);
+            try(AutoCloseable close=project::close){
+                DomainFile file=project.getProjectData().getRootFolder().createFile("Source",Path.of(sourceSnapshot).toFile(),monitor);
+                var source=(Program)file.getDomainObject(consumer,true,false,monitor);
+                try(AutoCloseable release=()->source.release(consumer)){
+                    monitor.checkCancelled();
+                    var session=new VTSessionDB("Auto Version Tracking",source,destination,consumer);
+                    try(AutoCloseable end=()->session.release(consumer)){
+                        var task=new AutoVersionTrackingTask(session,options);
+                        task.run(monitor);
+                        // Auto VT commits work already performed on cancellation.
+                        InsightWcOps.save(destination,"Auto Version Tracking");
+                        Map<String,Object> result=new LinkedHashMap<>();
+                        result.put("options",options.used);result.put("status",task.getStatusMsg());
+                        if(monitor.isCancelled()||task.getStatusMsg()==null){result.put("cancelled",true);return result;}
+                        result.put("source",source.getName());result.put("sourceFunctions",source.getFunctionManager().getFunctionCount());
+                        result.put("destinationFunctions",destination.getFunctionManager().getFunctionCount());
+                        List<Object> sets=new ArrayList<>();
+                        for(var set:session.getMatchSets())sets.add(Map.of("correlator",set.getProgramCorrelatorInfo().getName(),"matches",set.getMatchCount()));
+                        result.put("matchSets",sets);
+                        if(!summary(p))associationCounts(session,result,monitor);
+                        return result;
+                    }
+                }
             }
-            Map<String,Object> result=new LinkedHashMap<>();
-            result.put("source",source.getName());result.put("sourceFunctions",source.getFunctionManager().getFunctionCount());
-            result.put("destinationFunctions",destination.getFunctionManager().getFunctionCount());
-            result.put("accepted",accepted);result.put("withAppliedMarkup",applied);result.put("markupErrors",markupErrors);result.put("matchSets",sets);
-            result.put("options",options.used);
-            // Cancelled, Ghidra keeps what it applied so far (AutoVersionTrackingTask commits on cancel).
-            if(monitor.isCancelled())result.put("cancelled",true);
-            return result;
-        }finally{if(session!=null)session.release(consumer);if(source!=null)source.release(consumer);if(project!=null)project.close();}
+        }catch(CancelledException cancelled){
+            if(cancelled.getSuppressed().length>0)throw cancelled;
+            return Map.of("cancelled",true,"options",options.used);
+        }
+    }
+    static boolean summary(JsonObject p){return p.has("summary")&&p.get("summary").getAsBoolean();}
+    static void associationCounts(VTSessionDB session,Map<String,Object> result,Progress monitor){
+        List<Object> errors=new ArrayList<>();int accepted=0,applied=0;boolean known=true;
+        for(var association:session.getAssociationManager().getAssociations()){
+            if(monitor.isCancelled()){result.put("cancelled",true);return;}
+            if(association.getStatus()!=VTAssociationStatus.ACCEPTED)continue;
+            accepted++;
+            // The GUI's MatchStatusUpdaterAssociationHook requires a VTController. Headless bits can be uninitialized.
+            var markup=association.getMarkupStatus();
+            if(!markup.isInitialized()){known=false;continue;}
+            if(markup.hasAppliedMarkup())applied++;
+            if(markup.hasErrors())errors.add(Map.of("source",association.getSourceAddress().toString(),"destination",association.getDestinationAddress().toString()));
+        }
+        result.put("accepted",accepted);result.put("markupStatusKnown",known);
+        if(known)result.put("withAppliedMarkup",applied);
+        if(known||!errors.isEmpty())result.put("markupErrors",errors);
     }
     static String text(JsonObject p,String key){return p.has(key)?p.get(key).getAsString():"";}
     static Map<String,Object> match(VTMatch value){var association=value.getAssociation();return Map.of("set_id",value.getMatchSet().getID(),
@@ -188,24 +253,29 @@ class InsightVersionTracking {
         "similarity",value.getSimilarityScore().getScore(),"confidence",value.getConfidenceScore().getScore(),
         "status",association.getStatus().toString(),"type",association.getType().toString(),"markup_status",association.getMarkupStatus().toString());}
     /** One page of matches and of each unmatched list: `offset` and `limit` apply to each of them. */
-    static Object matches(VTSessionDB session,JsonObject p){
+    static Object matches(VTSessionDB session,JsonObject p,Progress monitor)throws CancelledException{
         long limit=p.has("limit")?p.get("limit").getAsLong():100,offset=p.has("offset")?p.get("offset").getAsLong():0,total=0;List<Object> rows=new ArrayList<>(),sets=new ArrayList<>();Set<Address> sourceMatches=new HashSet<>(),destinationMatches=new HashSet<>();
         for(var set:session.getMatchSets()){
-            sets.add(Map.of("id",set.getID(),"correlator",set.getProgramCorrelatorInfo().getName(),"count",set.getMatchCount()));
-            for(var value:set.getMatches()){sourceMatches.add(value.getSourceAddress());destinationMatches.add(value.getDestinationAddress());if(total++<offset)continue;if(rows.size()<limit)rows.add(match(value));}}
+            int count=set.getMatchCount();
+            sets.add(Map.of("id",set.getID(),"correlator",set.getProgramCorrelatorInfo().getName(),"count",count));
+            monitor.checkCancelled();
+            if(summary(p)){total+=count;continue;}
+            for(var value:set.getMatches()){monitor.checkCancelled();sourceMatches.add(value.getSourceAddress());destinationMatches.add(value.getDestinationAddress());if(total++<offset)continue;if(rows.size()<limit)rows.add(match(value));}}
+        if(summary(p))return Map.of("match_sets",sets,"total",total);
         return Map.of("match_sets",sets,"items",rows,"total",total,"offset",offset,"limit",limit,"complete",offset+rows.size()>=total,
-            "unmatched_source",unmatched(session.getSourceProgram(),sourceMatches,offset,limit),"unmatched_destination",unmatched(session.getDestinationProgram(),destinationMatches,offset,limit),
+            "unmatched_source",unmatched(session.getSourceProgram(),sourceMatches,offset,limit,monitor),"unmatched_destination",unmatched(session.getDestinationProgram(),destinationMatches,offset,limit,monitor),
             "score_semantics","Native VT scores are correlator-specific, not calibrated probabilities. Unmatched means no association from these configured correlators, not proof of no equivalent function.");
     }
     /** A page of the functions of `program` no correlator associated. */
-    static Object unmatched(Program program,Set<Address> matched,long offset,long limit){List<Object> rows=new ArrayList<>();long total=0;var iterator=program.getFunctionManager().getFunctions(true);
-        while(iterator.hasNext()){Function function=iterator.next();if(matched.contains(function.getEntryPoint()))continue;
+    static Object unmatched(Program program,Set<Address> matched,long offset,long limit,Progress monitor)throws CancelledException{List<Object> rows=new ArrayList<>();long total=0;var iterator=program.getFunctionManager().getFunctions(true);
+        while(iterator.hasNext()){monitor.checkCancelled();Function function=iterator.next();if(matched.contains(function.getEntryPoint()))continue;
             if(total++>=offset&&rows.size()<limit)rows.add(Map.of("name",function.getName(),"address",function.getEntryPoint().toString()));}
         return Map.of("items",rows,"total",total,"complete",offset+rows.size()>=total);}
     static VTAssociation association(VTSessionDB session,JsonObject p){
         Address from=session.getSourceProgram().getAddressFactory().getAddress(text(p,"source_address")),to=session.getDestinationProgram().getAddressFactory().getAddress(text(p,"destination_address"));
         if(from==null||to==null)throw new IllegalArgumentException("Invalid VT association addresses");
-        for(var set:session.getMatchSets())for(var value:set.getMatches())if(value.getSourceAddress().equals(from)&&value.getDestinationAddress().equals(to))return value.getAssociation();
+        var association=session.getAssociationManager().getAssociation(from,to);
+        if(association!=null)return association;
         throw new IllegalArgumentException("VT association is not in this session");
     }
     static Object markup(VTAssociation association,TaskMonitor monitor)throws Exception{
@@ -237,36 +307,65 @@ class InsightVersionTracking {
     static Object run(JsonObject p)throws Exception{
         String operation=text(p,"operation"),root=text(p,"root");
         if(operation.equals("options"))return catalog();
-        Object consumer=new Object();GhidraProject project=null;VTSessionDB session=null;Program source=null,destination=null;
-        TaskMonitor monitor=TaskMonitor.DUMMY;
-        try{
-            project=operation.equals("create")?GhidraProject.createProject(root,"project",false):GhidraProject.openProject(root,"project",false);
+        Object consumer=new Object();Progress monitor=new Progress();
+        boolean create=operation.equals("create");
+        var project=create?GhidraProject.createProject(root,"project",false):GhidraProject.openProject(root,"project",false);
+        try(AutoCloseable close=project::close){
             var data=project.getProjectData();
-            if(operation.equals("create")){
-                DomainFile first=data.getRootFolder().createFile("Source",Path.of(text(p,"source_snapshot")).toFile(),monitor);
-                DomainFile second=data.getRootFolder().createFile("Destination",Path.of(text(p,"destination_snapshot")).toFile(),monitor);
-                source=(Program)first.getDomainObject(consumer,true,false,monitor);destination=(Program)second.getDomainObject(consumer,true,false,monitor);
-                session=new VTSessionDB("OwnedVersionTracking",source,destination,consumer);int transaction=session.startTransaction("Correlate owned versions");boolean committed=false;
-                try{
-                    try{correlate(session,p,new Progress());}
-                    catch(CancelledException cancelled){throw new InsightWcOps.Refusal("failed","Version Tracking was cancelled; nothing was stored.");}
-                    committed=true;
-                }finally{session.endTransaction(transaction,committed);}
-                data.getRootFolder().createFile("Session",session,monitor);
-            }else{
-                DomainFile file=data.getFile("/Session");if(file==null)throw new IllegalArgumentException("Native VT session is absent");session=(VTSessionDB)file.getDomainObject(consumer,true,false,monitor);
+            if(create){
+                var folder=data.getRootFolder();
+                DomainFile first=folder.createFile("Source",Path.of(text(p,"source_snapshot")).toFile(),monitor);
+                DomainFile second=folder.createFile("Destination",Path.of(text(p,"destination_snapshot")).toFile(),monitor);
+                var source=(Program)first.getDomainObject(consumer,true,false,monitor);
+                try(AutoCloseable releaseSource=()->source.release(consumer)){
+                    var destination=(Program)second.getDomainObject(consumer,true,false,monitor);
+                    try(AutoCloseable releaseDestination=()->destination.release(consumer)){
+                        var session=new VTSessionDB("OwnedVersionTracking",source,destination,consumer);
+                        try(AutoCloseable releaseSession=()->session.release(consumer)){
+                            try(var tx=session.openTransaction("Correlate owned versions")){
+                                tx.abortOnClose();
+                                correlate(session,p,monitor);
+                                tx.commitOnClose();
+                            }
+                            folder.createFile("Session",session,monitor);
+                            return matches(session,p,monitor);
+                        }
+                    }
+                }
             }
-            Object result;
-            if(operation.equals("create")||operation.equals("matches"))result=matches(session,p);
-            else if(operation.equals("markup"))result=markup(association(session,p),monitor);
-            else if(operation.equals("decide")){
-                VTAssociation value=association(session,p);String decision=text(p,"decision");int transaction=session.startTransaction("Explicit match decision");boolean committed=false,closed=false;
-                try{switch(decision){case "accepted":value.setAccepted();break;case "rejected":value.setRejected();break;case "available":value.clearStatus();break;default:throw new IllegalArgumentException("Unknown match decision");}committed=true;}
-                catch(Exception rejected){closed=true;session.endTransaction(transaction,false);return Map.of("state","rejected","reason","native_association_constraint");}
-                finally{if(!closed)session.endTransaction(transaction,committed);}
-                session.save("Explicit facade match decision",monitor);result=Map.of("source",value.getSourceAddress().toString(),"destination",value.getDestinationAddress().toString(),"status",value.getStatus().toString());
-            }else throw new IllegalArgumentException("Unknown VT operation");
-            return result;
-        }finally{if(session!=null)session.release(consumer);if(source!=null)source.release(consumer);if(destination!=null)destination.release(consumer);if(project!=null)project.close();}
+            DomainFile file=data.getFile("/Session");
+            if(file==null)throw new IllegalArgumentException("Native VT session is absent");
+            var session=(VTSessionDB)file.getDomainObject(consumer,true,false,monitor);
+            try(AutoCloseable release=()->session.release(consumer)){
+                return switch(operation){
+                    case "matches"->matches(session,p,monitor);
+                    case "markup"->markup(association(session,p),monitor);
+                    case "decide"->decide(session,p,monitor);
+                    default->throw new IllegalArgumentException("Unknown VT operation");
+                };
+            }
+        }catch(CancelledException cancelled){
+            if(cancelled.getSuppressed().length>0)throw cancelled;
+            throw new InsightWcOps.Refusal("failed",operation.equals("create")?"Version Tracking was cancelled; nothing was stored.":"Version Tracking was cancelled.");
+        }
+    }
+    static Object decide(VTSessionDB session,JsonObject p,Progress monitor)throws Exception{
+        VTAssociation value=association(session,p);
+        try(var tx=session.openTransaction("Explicit match decision")){
+            tx.abortOnClose();
+            try{
+                switch(text(p,"decision")){
+                    case "accepted"->value.setAccepted();
+                    case "rejected"->value.setRejected();
+                    case "available"->value.clearStatus();
+                    default->throw new IllegalArgumentException("Unknown match decision");
+                }
+            }catch(VTAssociationStatusException rejected){
+                return Map.of("state","rejected","reason","native_association_constraint","message",rejected.toString());
+            }
+            tx.commitOnClose();
+        }
+        session.save("Explicit facade match decision",monitor);
+        return Map.of("source",value.getSourceAddress().toString(),"destination",value.getDestinationAddress().toString(),"status",value.getStatus().toString());
     }
 }

@@ -9,6 +9,7 @@ import {basename,dirname,join} from 'node:path';
 import {CliError} from '@eyeauras/cli-factory';
 import type {HubClient,HubProject,HubStatus,HubTarget,HubTargetChange} from '../hub/contract.js';
 import type {CheckoutStatus,LoaderInputs,NativeCall,NativeConflict,NativeGhidra,NativeWorker,RepositoryRef,WorkingCopy} from '../native/contract.js';
+import {targetTag,versionLabel} from '../hub/settings.js';
 import {localPaths,programPath} from './layout.js';
 
 /** A context: session and target; `project`, when given, must be the hub project the context was opened in (#198). */
@@ -103,8 +104,22 @@ export class Coordinator {
   /** Commands on one context run one at a time; other contexts are independent. */
   private async ordered<T>(s:Scope,action:()=>Promise<T>):Promise<T> {
     const key=this.key(s),previous=this.queues.get(key),task=(previous??Promise.resolve()).catch(()=>{}).then(action);
+    const current=this.running.get(key);
+    if(current?.timer){clearTimeout(current.timer);current.timer=undefined;}
     this.queues.set(key,task);
-    try{return await task;}catch(error){throw this.surface(error);}finally{if(this.queues.get(key)===task)this.queues.delete(key);}
+    try{return await task;}catch(error){throw this.surface(error);}finally{
+      if(this.queues.get(key)===task){
+        this.queues.delete(key);
+        // Only a drained queue is idle. A failed save also leaves its worker eligible for a later stop.
+        const entry=this.running.get(key);
+        if(entry){
+          const timer=setTimeout(()=>{
+            if(entry.timer===timer)void this.ordered(s,()=>this.stopWorker(s)).catch(()=>{});
+          },(this.o.idleMinutes??15)*60_000);
+          entry.timer=timer;timer.unref();
+        }
+      }
+    }
   }
   /** A failure as the user sees it; an unavailable hub drops the cached client and project, an unknown or moved project the project. */
   private surface(error:unknown):unknown{
@@ -188,10 +203,13 @@ export class Coordinator {
    * `open --target` imports it when first needed. Repeating it changes nothing; a version label and tags may be set at once.
    */
   async addTarget(file:string,o:{project?:string;change?:HubTargetChange}={}){
+    const change=o.change??{};
+    if('versionLabel' in change)versionLabel(change.versionLabel);
+    change.addTags?.forEach(targetTag);
     return this.withHub(async hub=>{
       const p=await this.project(hub,o.project??this.o.project),sha256=await fileSha256(file),uploaded=await hub.putBlob(sha256,file);
       const registered=await hub.registerTarget(p.id,{sha256,name:basename(file)});
-      const change=o.change??{},changed='versionLabel' in change||change.addTags?.length;
+      const changed='versionLabel' in change||change.addTags?.length;
       const target=changed?await hub.updateTarget(p.id,registered.target.id,change):registered.target;
       return {project:p.name,target,uploaded,registered:registered.created,alsoIn:registered.alsoIn??[]};
     });
@@ -229,6 +247,8 @@ export class Coordinator {
           ...(input.loader?{loader:input.loader}:{})})).state==='published';
       }
       const session=input.session==='new'?newSession():input.session,s={session,target:target.id};
+      const initial=input.analysis&&published;
+      let stage:'checkout'|'start'|'analysis'|'merge'='checkout';
       const opened=await this.ordered(s,async()=>{
         // A new session takes a free pooled copy of this program when there is one; otherwise it checks out (#201).
         const handed=input.session==='new'?await this.handOut(s,project.id,native,ref):undefined;
@@ -242,39 +262,41 @@ export class Coordinator {
         // A running worker holds the copy, which is checked out already: reopening only reads its status and keeps the worker.
         const reuse=this.running.has(key),status=reuse?await this.modified(s,await native.status(ref,this.copy(record))):handed??await native.checkout(ref,this.copy(record));
         await this.save(record);
-        if(reuse)this.touch(s);else await this.startWorker(record,native,mode);
-        return {session,target:target.id,name:target.name,sha256:target.sha256,project:projectName,
-          // Only what this open did: a target that already existed reports none of them.
-          ...(uploaded?{uploaded}:{}),...(registered?{registered}:{}),...(published?{published}:{}),mode,...this.view(status),
-          // The same binary is registered in other projects too: its analysis there is separate (#191).
+        stage='start';
+        if(!reuse)await this.startWorker(record,native,mode);
+        const info={session,target:target.id,name:target.name,sha256:target.sha256,project:projectName,
+          ...(uploaded?{uploaded}:{}),...(registered?{registered}:{}),...(published?{published}:{}),mode,
           ...(alsoIn.length?{alsoIn,note:'This binary is also registered in '+alsoIn.join(', ')+'; Ghidra analysis is kept per project.'}:{})};
+        if(!initial)return {...info,...this.view(status),...(input.analysis?{analysis:'skipped',reason:'The program already exists. Use ghidra analysis run for explicit analysis.'}:{})};
+
+        // Keep the queue through publication so no later command can add edits to the initial analysis.
+        stage='analysis';
+        mergeAudit.getStore()?.('initialAnalysis',s);
+        const worker=this.running.get(key)!.worker;
+        if(!worker.analyze)failure('coordinator.unsupported','This native layer cannot run analysis in the worker.');
+        await worker.analyze({include:[],exclude:[]});
+        stage='merge';
+        const merged=await this.checkin(s,'insight-cli initial analysis',record);
+        const outcome:{version:number;checkedOut:boolean;modified?:boolean;latestVersion?:number}={
+          version:merged.version,checkedOut:status.checkedOut};
+        return {...info,analysis:merged.state,...outcome};
+      }).catch(error=>{
+        if(initial&&error instanceof Error){
+          const scope=`--session ${session} --target ${target.id}`;
+          error.message+=` Version 1 (the raw import) is published. Initial ${stage} failed for ${scope}.`;
+          if(stage==='merge'){
+            if(!(error instanceof CliError&&error.code==='coordinator.conflict'))
+              error.message+=` Analysis was saved. Retry ghidra merge ${scope}.`;
+          }else{
+            if(stage!=='analysis')error.message+=` First run ghidra open ${scope} --project "${projectName}".`;
+            error.message+=` Run ghidra analysis run ${scope}, then ghidra merge ${scope}.`;
+          }
+        }
+        throw error;
       });
       this.collectInBackground();
-      return input.analysis&&published?{...opened,...await this.initialAnalysis(s)}:opened;
+      return opened;
     }catch(error){throw this.surface(error);}
-  }
-  /**
-   * Auto-analysis of a first import (#219): in the working copy, saved there, then published with Ghidra's merge, which
-   * connects to the server only then. Hours of analysis no longer depend on one connection, and a failure keeps
-   * version 1 and whatever the working copy holds; the error names the step to repeat.
-   */
-  private async initialAnalysis(s:Scope){
-    let analyzed=false;
-    try{
-      await this.withWorker(s,worker=>{
-        if(!worker.analyze)failure('coordinator.unsupported','This native layer cannot run analysis in the worker.');
-        return worker.analyze({include:[],exclude:[]});
-      });
-      analyzed=true;
-      const merged=await this.merge(s,{comment:'insight-cli initial analysis'});
-      return {analysis:merged.state,version:merged.version};
-    }catch(error){
-      const scope=`--session ${s.session} --target ${s.target}`;
-      (error as Error).message+=analyzed
-        ?` Version 1 (the raw import) is published and the analysis is saved in the working copy: ghidra merge ${scope} publishes it.`
-        :` Version 1 (the raw import) is published without analysis: ghidra analysis run ${scope}, then ghidra merge, analyzes and publishes it.`;
-      throw error;
-    }
   }
   /**
    * Hands a free pooled copy of `s.target` in hub project `projectId` to the new session `s` (#201): closed, or open and
@@ -355,7 +377,11 @@ export class Coordinator {
    */
   async use(s:Scope){return this.ordered(s,()=>this.context(s));}
   /** The hub project a context was opened in (undefined: the profile's). */
-  async contextProject(s:Scope){return (await this.record(s))?.project;}
+  async contextProject(s:Scope){
+    const record=await this.record(s);
+    if(!record&&s.project!==undefined)failure('coordinator.notFound','No context to resolve --project for this session and target.',{...s});
+    return record?.project;
+  }
   /** Root of a context's working copy (scripts and other context-local files). */
   async copyRoot(s:Scope){return (await this.copyOf(s)).root;}
   /** Mode of an open context. */
@@ -379,16 +405,14 @@ export class Coordinator {
       }finally{await rm(scratch,{recursive:true,force:true}).catch(()=>{});}
     });
   }
-  /** Writes the version the working copy is based on (or `version`) from the repository as a GZF at `output`. Needs the hub. */
-  /** Ghidra's checkout state of a context's working copy: its version and whether it holds changes. */
-  async checkoutState(s:Scope):Promise<{version:number;modified:boolean}> {
-    try{
-      const record=await this.use(s);const {native,ref}=await this.repository(record.project);
-      // With the running worker's unsaved edits, as ghidra status reports them.
-      const status=await this.modified(s,await native.status(ref,this.copy(record)));
-      if(!status.version)failure('coordinator.notFound','The working copy has no checkout to compare with.',{...s});
-      return {version:status.version,modified:status.modified};
-    }catch(error){throw this.surface(error);}
+  /** Compare the same checkout whose state we report, without starting a worker for a clean copy. */
+  async compareCheckout<T>(s:Scope,diff:(worker:NativeWorker,version:number)=>Promise<T>){
+    return this.ordered(s,async()=>{
+      const record=await this.context(s),{native,ref}=await this.repository(record.project);
+      const {version,modified}=await this.modified(s,await native.status(ref,this.copy(record)));
+      if(!version)failure('coordinator.notFound','The working copy has no checkout to compare with.',{...s});
+      return {version,modified,value:modified?await diff(await this.workerFor(record),version):undefined};
+    });
   }
   /** Saves every running worker of a session into its working copy. */
   async saveAll(session:string){
@@ -413,15 +437,12 @@ export class Coordinator {
 
   /** Runs a research step on the context's worker. A stopped worker starts again from the working copy alone, without the hub. */
   async withWorker<T>(s:Scope,action:(worker:NativeWorker)=>Promise<T>):Promise<T> {
-    return this.ordered(s,async()=>{
-      const record=await this.context(s);
-      let current=this.running.get(this.key(s));
-      if(!current){
-        await this.startWorker(record,await this.localNative(),record.mode);current=this.running.get(this.key(s))!;
-      }
-      this.touch(s);
-      return action(current.worker);
-    });
+    return this.ordered(s,async()=>action(await this.workerFor(await this.context(s))));
+  }
+  private async workerFor(record:ContextRecord){
+    const key=this.key(record);
+    if(!this.running.has(key))await this.startWorker(record,await this.localNative(),record.mode);
+    return this.running.get(key)!.worker;
   }
   request(s:Scope,method:'GET'|'POST',path:string,parameters:Record<string,unknown>={}){return this.withWorker(s,worker=>worker.request(method,path,parameters));}
   /** Saves the worker's program into the working copy (not to the server). */
@@ -433,15 +454,9 @@ export class Coordinator {
   }
   private async startWorker(s:Scope&{copy?:string},native:NativeGhidra,mode:ToolMode){
     const key=this.key(s),worker=await native.startWorker(this.copy(s),mode),entry:Running={worker,mode};
-    this.running.set(key,entry);this.touch(s);
+    this.running.set(key,entry);
     // A worker that exits on its own (crash, killed) is forgotten: the next call starts a new one, and merge or close do not save through it.
     void worker.exited?.then(()=>{if(this.running.get(key)===entry){if(entry.timer)clearTimeout(entry.timer);this.running.delete(key);}});
-  }
-  private touch(s:Scope){
-    const current=this.running.get(this.key(s));if(!current)return;
-    if(current.timer)clearTimeout(current.timer);
-    // A cool-down whose save fails keeps the worker and tries again after the next idle period.
-    current.timer=setTimeout(()=>{void this.ordered(s,()=>this.stopWorker(s)).catch(()=>this.touch(s));},(this.o.idleMinutes??15)*60_000);current.timer.unref();
   }
   private async stopWorker(s:Scope,dropEdits=false){
     const current=this.running.get(this.key(s));if(!current)return;
@@ -459,27 +474,29 @@ export class Coordinator {
    */
   private native<T>(s:Scope,action:(native:NativeGhidra,ref:RepositoryRef,copy:WorkingCopy)=>Promise<T>,closedOk=false,
     inWorker?:(worker:NativeWorker,ref:RepositoryRef)=>Promise<T|undefined>,dropEdits=false):Promise<T> {
-    const progress=mergeAudit.getStore();
-    return this.ordered(s,async()=>{
+    return this.ordered(s,()=>this.nativeInContext(s,action,closedOk,inWorker,dropEdits));
+  }
+  private async nativeInContext<T>(s:Scope,action:(native:NativeGhidra,ref:RepositoryRef,copy:WorkingCopy)=>Promise<T>,closedOk=false,
+    inWorker?:(worker:NativeWorker,ref:RepositoryRef)=>Promise<T|undefined>,dropEdits=false,saved?:ContextRecord):Promise<T> {
+      const progress=mergeAudit.getStore();
       progress?.('preparing');
-      const record=closedOk?await this.record(s):await this.context(s);
+      const record=saved??(closedOk?await this.record(s):await this.context(s));
+      if(saved)await this.used(s);
       if(!record)failure('coordinator.notFound','No context for this session and target.',{...s});
       const {native,ref}=await this.repository(record.project);
       const current=this.running.get(this.key(s));
       if(inWorker&&current){
-        progress?.('saving');
-        await current.worker.save();
+        if(!saved){progress?.('saving');await current.worker.save();}
         let result:T|undefined;
         // A refused native merge can leave Ghidra objects open in the worker: it stops (its copy keeps the work), and
         // resolving goes through discard or the GUI, which start their own.
         try{result=await inWorker(current.worker,ref);}
         catch(error){if((error as {code?:string}).code==='coordinator.conflict')await this.stopWorker(s).catch(()=>{});throw error;}
-        if(result!==undefined){this.touch(s);return result;}
+        if(result!==undefined)return result;
         progress?.('reopen');
       }
-      await this.stopWorker(s,dropEdits);
+      await this.stopWorker(s,dropEdits||!!saved);
       return action(native,ref,this.copy(record));
-    });
   }
   private view(status:CheckoutStatus){return {version:status.version,latestVersion:status.latestVersion,modified:status.modified,checkedOut:status.checkedOut};}
   /** The checkout's modified flag, or-ed with the running worker's unsaved edits (they reach the copy on save, stop or merge). */
@@ -496,7 +513,12 @@ export class Coordinator {
   async merge(s:Scope,options:{comment?:string;close?:boolean}={}) {
     const progress=mergeAudit.getStore();
     progress?.('queued');
-    const comment=options.comment??'insight-cli merge';
+    const result=await this.ordered(s,()=>this.checkin(s,options.comment??'insight-cli merge'));
+    if(options.close){progress?.('closing');await this.close(s);}
+    return {...s,state:result.state,version:result.version,...(options.close?{closed:true,released:false}:{})};
+  }
+  private checkin(s:Scope,comment:string,saved?:ContextRecord){
+    const progress=mergeAudit.getStore();
     const published=(outcome:{state:'published'|'unchanged';version:number}|NativeConflict)=>{
       if(outcome.state==='conflict'){
         progress?.('conflict',{conflicts:outcome.conflicts});
@@ -504,7 +526,7 @@ export class Coordinator {
       }
       return outcome as {state:'published'|'unchanged';version:number};
     };
-    const result=await this.native(s,async(native,ref,copy)=>{
+    return this.nativeInContext(s,async(native,ref,copy)=>{
       progress?.('host');
       return published(await native.checkin(ref,copy,comment));
     },false,async(worker,ref)=>{
@@ -512,10 +534,7 @@ export class Coordinator {
       progress?.('worker');
       const outcome=await worker.checkin?.(ref,comment);
       return outcome&&published(outcome);
-    });
-    // `--close` closes like `close`: the copy keeps its checkout and goes back to the pool (#201).
-    if(options.close){progress?.('closing');await this.close(s);}
-    return {...s,state:result.state,version:result.version,...(options.close?{closed:true,released:false}:{})};
+    },false,saved);
   }
   /** Merges newer server versions into the working copy. */
   async refresh(s:Scope) {
@@ -619,6 +638,8 @@ export class Coordinator {
     const released:Scope[]=[],retained:(Scope&{reason:string})[]=[],removedBlobs:string[]=[],skippedBlobs:{sha256:string;reason:string}[]=[];
     const now=options.now??Date.now(),servers=new Map<string,Promise<{native:NativeGhidra;ref:RepositoryRef}>>();
     for(const s of await this.scopes()){
+      // A GC scan is not worker activity. Leave running workers and their idle deadlines alone.
+      if(this.running.has(this.key(s)))continue;
       await this.ordered(s,async()=>{
         // Decided in the context's order: an open or a call queued before this step keeps the context.
         const record=await this.record(s);if(!record||this.running.has(this.key(s)))return;

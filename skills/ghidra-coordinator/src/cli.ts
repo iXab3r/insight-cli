@@ -187,7 +187,7 @@ function targetCommands(owner:Owner):CommandDefinition[] {
       return {project:r.project,target:r.target.id,name:r.target.name,sha256:r.target.sha256,size:r.target.size,versionLabel:r.target.versionLabel,tags:r.target.tags,
         uploaded:r.uploaded,registered:r.registered,...(r.alsoIn.length?{alsoIn:r.alsoIn,note:'This binary is also registered in '+r.alsoIn.join(', ')+'; Ghidra analysis is kept per project.'}:{})};
     },{permission:Permission.Update,options:[hubProject,{flags:'--version-label <label>',description:'Version label of the binary\'s build'},
-      {flags:'--tags <tags>',description:'Tags, comma separated'}]}),
+      {flags:'--tags <tags>',description:'Comma-separated tags. Quote the list in PowerShell, e.g. --tags "a,b,c".'}]}),
     command('list','List the project\'s targets with their version label and tags; --tags and --version-label select builds',async({options:o},c)=>{
       // A target matches when it has every listed tag and, with --version, exactly that label (tags compare lower-case, labels as written).
       const tags=commaList(o.tags).map(t=>t.toLowerCase()),label=o.versionLabel===undefined?undefined:String(o.versionLabel).trim();
@@ -227,7 +227,7 @@ function coreCommands(owner:Owner,options:Options):CommandDefinition[] {
       {flags:'--project <name>',description:'Hub project (default: the profile hub project); later commands on this session and target use it'},
       {flags:'--target <id>',description:'Open a registered target instead of supplying a file'},
       {flags:'--mode <mode>',description:'headless (default) or gui'},
-      {flags:'--analysis',description:'When this machine imports the target first: publish version 1 without analysis, then analyze the working copy and publish it with ghidra merge'},
+      {flags:'--analysis',description:'First import only. Publish the raw version, analyze the copy and merge. Existing programs report skipped. Use ghidra analysis run to analyze explicitly.'},
       {flags:'--no-analysis',description:'Skip initial automatic analysis (the default); later: ghidra analysis run, for the whole program or selected blocks'},
       {flags:'--language <id>',description:'Loader language when this machine imports the target first (e.g. x86:LE:32:default)'},
       {flags:'--compiler-spec <id>',description:'Compiler spec for --language'},

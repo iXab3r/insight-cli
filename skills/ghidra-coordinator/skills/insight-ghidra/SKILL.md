@@ -43,15 +43,20 @@ changed.
 - With the Work ledger: `work next --plan P` (its answer names the `target` to open), edit the leased functions,
   `ghidra merge`, then `work submit`, and `ghidra refresh` before the next `work next`.
 - Debugger, GUI and archive commands report `not_available` in this build.
-- Between builds: `version-tracking apply --source-target SRC` runs Ghidra's Auto Version Tracking into this
-  working copy, then `ghidra merge` publishes it. `version-tracking create --source-target SRC --correlators ...`
-  correlates for review (`matches`, `markup`, `decide`) without changing the working copy.
-  Both take Ghidra's own names: `version-tracking options` lists the correlators with their options and defaults,
-  and Auto Version Tracking's options. `create --options '{"<correlator>":{"<option>":value}}'`,
-  `apply --options '{"<option>":value}'` with Auto Version Tracking, accept-match and apply-markup option names;
-  Ghidra's defaults apply to the rest, and `apply` reports every value it used. Ghidra's duplicate correlators pair every copy of a repeated function with every other copy: on a
-  large program with many identical small functions they run for hours. Progress is printed while Ghidra works, and
-  stopping the client cancels it. `matches` pages the matches and the unmatched lists (`--limit`, `--offset`).
+- `ghidra version-tracking create --source-target SRC --correlators ...` saves snapshots for review.
+  Use `matches`, `markup` and `decide` with the returned `--tracking` ID. Decisions stay in that session.
+  After releasing the working copy, omit `--project` and use the original session and target IDs.
+  `list --usage` shows bytes. `delete --tracking ID` permanently removes those snapshots and decisions.
+- `ghidra version-tracking apply --source-target SRC` runs fresh Auto VT into the current working copy.
+  It ignores saved decisions. Inspect the result before `ghidra merge`. A cancelled or partial apply can leave
+  local edits. When `markupStatusKnown` is false, headless Ghidra has no reliable per-association totals.
+- `version-tracking options` lists Ghidra names, types, enum choices and known defaults.
+  Use `create --options '{"<correlator>":{"<option>":value}}'` or `apply --options '{"<option>":value}'`.
+  Ghidra supplies omitted settings. The apply result shows the settings actually read.
+- Ghidra 12.1.4 Auto VT checks duplicates by default. Repeated functions can produce millions of pairs.
+  To disable that pass use `apply --options '{"Auto Version Tracking Options.Run Duplicate Function Correlator":false}'`.
+  Use `--summary` on create or matches to skip rows and unmatched functions, or on apply to skip association counts.
+  Detailed pages scan whole match sets even with `--limit`. Cancellation takes effect at Ghidra monitor checks.
 
 Recipes (`ghidra` subcommands: `insight-cli ghidra listing ...`; all take `--session S --target T`):
 - Addresses are hexadecimal everywhere, printed with or without `0x` (`140002444` = `0x140002444`); input takes both.
@@ -77,7 +82,8 @@ Recipes (`ghidra` subcommands: `insight-cli ghidra listing ...`; all take `--ses
   `symbols rename-symbol --symbol 0xADDR --new-name N`. Parameters and locals: `functions rename-variables`
   `--function A --variable-renames '{"param_1":"file_name"}'`.
 - Rename a function: `functions rename --address A --name N` (`symbols rename-symbol` on a function creates a label).
-- Unpublished edits: `changes compare` lists them with before/after and the base version. Abandoning a task: `changes discard`, then `close`.
+- `changes compare` reports the base version, Ghidra's `modified` flag and selected ProgramDiff categories.
+  An empty list can coexist with unpublished changes. Only use `changes discard` if you intend to lose them.
 - Conflict on `merge` (another agent changed the same place first): `changes compare` shows your edits (not
   theirs), so note them; `changes discard` takes the latest version, `comments get` (or the like) shows what
   the other agent published; apply your edits again on top of it and `merge`.
@@ -100,8 +106,10 @@ one-byte bodies. Instruction search, `xrefs`, defined strings and function bodie
   answer counts instructions and those Ghidra created outside the selection. Afterwards Ghidra counts the program as
   analyzed: blocks you left out stay undefined, and searches there are no evidence. Publish with `ghidra merge`.
 - `open --analysis` on a first import publishes version 1 without analysis, then analyzes the working copy and
-  publishes it as version 2 with `ghidra merge`; if that step fails, its error names the command that finishes it.
+  merges it. Existing programs return `analysis: skipped`. After a failure follow the reported recovery step.
+  Inspect progress with `audit list --command "ghidra open"`.
 - Anything else is a Ghidra script: `scripts run-inline --code '<class ... extends GhidraScript>'` or `scripts run`.
+  `completed` means the script ran. Failed scripts can also leave edits. Use `ghidra status` for `modified`.
   A script is cancelled after `--timeout-minutes` (default 60): call `monitor.checkCancelled()` in long loops. A
   worker stuck in a script that does not stop: `ghidra close --kill` (edits since the last save are lost).
 

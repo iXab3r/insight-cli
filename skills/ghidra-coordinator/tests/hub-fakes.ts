@@ -84,7 +84,7 @@ export class FakeNative implements NativeGhidra {
   async checkin(r:RepositoryRef,copy:WorkingCopy,_comment:string):Promise<{state:'published'|'unchanged';version:number}|NativeConflict>{
     this.idle(copy);return this.publish(r,copy);}
   private publish(r:RepositoryRef,copy:WorkingCopy):{state:'published'|'unchanged';version:number}|NativeConflict{
-    const c=this.copies.get(copy.root)!,item=this.item(r,copy);if(!c.modified)return {state:'unchanged',version:item.versions.length};
+    const c=this.copies.get(copy.root)!,item=this.item(r,copy);if(!c.modified)return {state:'unchanged',version:c.base};
     const merged=this.merge(c,item);if('state' in merged)return merged;item.versions.push(merged.fields);c.base=item.versions.length;c.fields={...merged.fields};c.modified=false;
     return {state:'published',version:item.versions.length};}
   async update(r:RepositoryRef,copy:WorkingCopy):Promise<{state:'updated'|'current';version:number}|NativeConflict>{
@@ -114,6 +114,7 @@ export class FakeWorker implements NativeWorker {
   private alive=true;
   private exit!:()=>void;
   readonly exited=new Promise<void>(resolve=>{this.exit=resolve;});
+  analyze?:NativeWorker['analyze'];
   checkin?:NativeWorker['checkin'];
   update?:NativeWorker['update'];
   constructor(private readonly copy:Copy,private readonly stopped:()=>void){}

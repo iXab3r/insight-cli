@@ -54,3 +54,18 @@ test('the native fixture is a well-formed PE32',()=>{
   assert.equal(pe.toString('latin1',0,2),'MZ');assert.equal(pe.toString('latin1',pe.readUInt32LE(0x3c),pe.readUInt32LE(0x3c)+4),'PE\0\0');
   assert.equal(pe.readUInt16LE(0x44),0x14c);assert.equal(pe[0x200],0xe8);
 });
+
+test('worker startup waits for a complete UTF-8 line and detaches before normal replies',async()=>{
+  const {PassThrough}=await import('node:stream'),{EventEmitter}=await import('node:events');
+  const {workerReady}=await import('../src/native/worker.js'),{Tail}=await import('../src/native/jvm.js');
+  const proc=Object.assign(new EventEmitter(),{stdout:new PassThrough()});
+  const ready=workerReady(proc as unknown as import('node:child_process').ChildProcess,new Tail());
+  const bytes=Buffer.from('log\nINSIGHT_WC_READY {"name":"Ω"}\r\n'),at=bytes.indexOf('Ω')+1;
+  proc.stdout.write(bytes.subarray(0,at));proc.stdout.write(bytes.subarray(at,-1));
+  assert.equal(proc.stdout.listenerCount('data'),1);
+  proc.stdout.write('\n');assert.deepEqual(await ready,{name:'Ω'});
+  assert.equal(proc.stdout.listenerCount('data'),0);assert.equal(proc.listenerCount('close'),0);
+  const early=workerReady(proc as unknown as import('node:child_process').ChildProcess,new Tail());
+  proc.stdout.write('INSIGHT_WC {"error":"invalid","message":"early failure"}\n');
+  await assert.rejects(early,/early failure/);assert.equal(proc.stdout.listenerCount('data'),0);
+});

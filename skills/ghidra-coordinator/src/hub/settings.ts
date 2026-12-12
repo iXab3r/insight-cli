@@ -65,6 +65,7 @@ export function validateHubSettings(value:unknown):HubSettings{
   if(v.hub==='remote')settings.remote=remoteAddress(v.remote);
   else if(v.remote!==undefined)settings.remote=remoteAddress(v.remote);
   if(v.dataRoot!==undefined){if(typeof v.dataRoot!=='string'||!isAbsolute(v.dataRoot))invalid('Hub data root must be an absolute path.');settings.dataRoot=resolve(v.dataRoot as string);}
+  if(settings.dataRoot&&v.requireExistingDatabase===true)settings.requireExistingDatabase=true;
   if(v.ghidraIdleMinutes!==undefined)settings.ghidraIdleMinutes=minutes(v.ghidraIdleMinutes);
   return settings;
 }
@@ -98,4 +99,21 @@ export function objectKey(value:unknown):string{
   if(!key||key.length>1024||/[\0-\x1f\x7f\\]/.test(key)||key.split('/').some(s=>!s||s==='.'||s==='..'))
     invalid('Object key must be 1-1024 characters of non-empty /-separated segments, without control characters, backslashes, . or ..');
   return key;
+}
+/**
+ * A target's human-readable build version: trimmed, case kept, 1-128 printable characters; empty clears it (null).
+ * It names the binary's product build, not a Ghidra version.
+ */
+export function versionLabel(value:unknown):string|null{
+  if(value===null)return null;
+  if(typeof value!=='string')invalid('versionLabel must be a string or null.');
+  const label=(value as string).trim();if(!label)return null;
+  if(label.length>128||/[\0-\x1f\x7f]/.test(label))invalid('versionLabel must be at most 128 printable characters.');
+  return label;
+}
+/** A target tag: trimmed and lower-cased, 1-64 of a-z 0-9 . _ - + : starting with a letter or digit. */
+export function targetTag(value:unknown):string{
+  const tag=typeof value==='string'?value.trim().toLowerCase():'';
+  if(!/^[a-z0-9][a-z0-9._+:-]{0,63}$/.test(tag))invalid(`Tag ${JSON.stringify(value)} must be 1-64 of a-z 0-9 . _ - + : starting with a letter or digit.`);
+  return tag;
 }

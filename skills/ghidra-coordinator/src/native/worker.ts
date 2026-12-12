@@ -51,7 +51,7 @@ export class JvmWorker implements NativeWorker {
       for(const p of this.pending.splice(0))p.reject(nativeError('failed','The worker exited before answering.'));
       return rm(temp,{recursive:true,force:true}).catch(()=>{});
     });
-    child.stdout?.on('data',(chunk:Buffer)=>{
+    child.stdout?.setEncoding('utf8').on('data',(chunk:string)=>{
       const parts=(this.lines+chunk.toString()).split(/\r?\n/);this.lines=parts.pop()??'';
       for(const line of parts){
         if(line.startsWith('INSIGHT_WC_PROGRESS ')){
@@ -147,9 +147,36 @@ export async function debuggerEnvironment(r:NativeRuntime,temp:string,host?:Nati
   return {INSIGHT_DEBUGGER_PYTHON:python,PYTHONPATH:python,PYTHONNOUSERSITE:'1',PYTHONDONTWRITEBYTECODE:'1',PYTHONPYCACHEPREFIX:join(python,'isolated-cache')};
 }
 
+/** Only startup consumes READY. Hand the stream to JvmWorker once the full line has arrived. */
+export function workerReady(proc:ChildProcess,stderr:Tail){
+  const stdout=proc.stdout!.setEncoding('utf8'),tail=new Tail();
+  return new Promise<Record<string,unknown>>((resolve,reject)=>{
+    let buffer='';
+    function detach(){stdout.off('data',data);proc.off('error',failed);proc.off('close',closed);}
+    function failed(error:Error){detach();reject(error);}
+    function closed(){
+      detach();
+      try{parseReply(tail.text,stderr.text);reject(nativeError('failed','The worker exited during startup.'));}
+      catch(error){reject(error);}
+    }
+    function data(chunk:string){
+      tail.push(chunk);
+      const lines=(buffer+chunk).split(/\r?\n/);buffer=lines.pop()!;
+      for(const line of lines){
+        if(!line.startsWith('INSIGHT_WC_READY ')&&!line.startsWith('INSIGHT_WC '))continue;
+        detach();
+        try{resolve(line.startsWith('INSIGHT_WC_READY ')?JSON.parse(line.slice(17)):parseReply(line));}
+        catch(error){reject(error);}
+        return;
+      }
+    }
+    stdout.on('data',data);proc.once('error',failed);proc.once('close',closed);
+  });
+}
+
 export async function startWorker(r:NativeRuntime,copy:WorkingCopy,mode:'headless'|'gui',host:NativeHost|undefined):Promise<JvmWorker>{
   await mkdir(r.temp,{recursive:true});const temp=await mkdtemp(join(r.temp,'worker-')),port=await freePort();
-  let child:ChildProcess|undefined;const stdout=new Tail(),stderr=new Tail();
+  let child:ChildProcess|undefined;const stderr=new Tail();
   try{
     const request={root:copy.root,programPath:copy.programPath,mode,bridgePort:String(port)};
     // The JVM's user.home is `temp` (jvmArguments), so this is the ~/ghidra_scripts the bridge resolves helperEntry in.
@@ -160,17 +187,7 @@ export async function startWorker(r:NativeRuntime,copy:WorkingCopy,mode:'headles
       env:jvmEnvironment(temp,{GHIDRA_MCP_FILE_ROOT:copy.root,GHIDRA_MCP_SHARED_PROJECT_DIR:copy.root,GHIDRA_MCP_ALLOW_SCRIPTS:'1',...agents})});
     proc.stdin.on('error',()=>{});
     proc.stderr.on('data',c=>stderr.push(c));
-    const ready=await new Promise<Record<string,unknown>>((resolve,reject)=>{
-      let buffer='';
-      proc.stdout.on('data',chunk=>{
-        stdout.push(chunk);buffer+=chunk.toString();
-        const line=buffer.split(/\r?\n/).find(l=>l.startsWith('INSIGHT_WC_READY ')||l.startsWith('INSIGHT_WC '));
-        if(!line)return;
-        try{resolve(line.startsWith('INSIGHT_WC_READY ')?JSON.parse(line.slice(17)):parseReply(line));}catch(error){reject(error);}
-      });
-      proc.once('error',reject);
-      proc.once('close',()=>{try{parseReply(stdout.text,stderr.text);reject(nativeError('failed','The worker exited during startup.'));}catch(error){reject(error);}});
-    });
+    const ready=await workerReady(proc,stderr);
     const worker=new JvmWorker(proc,proc.pid!,`http://127.0.0.1:${port}/`,copy.programPath,temp);
     if(mode==='gui'){
       for(;;){
@@ -178,7 +195,7 @@ export async function startWorker(r:NativeRuntime,copy:WorkingCopy,mode:'headles
         catch(error){if(!worker.running)throw error;await new Promise(r=>setTimeout(r,250));}
       }
       await worker.request('POST','/open_program',{path:copy.programPath});
-    }else if(ready.readOnly===true){await worker.stop();throw nativeError('invalid','The worker opened the working copy read-only.');}
+    }else if(ready.readOnly===true){await worker.stop();throw nativeError('invalid',`The worker opened the working copy read-only (canSave=${ready.canSave}, changeable=${ready.changeable}).`);}
     return worker;
   }catch(error){if(process.env.INSIGHT_NATIVE_DEBUG&&child)(error as Error).message+='\n'+stderr.text;
     if(child&&child.exitCode===null&&child.signalCode===null){child.kill('SIGKILL');await new Promise(r=>child!.once('close',r));}
