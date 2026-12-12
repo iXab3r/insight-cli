@@ -3,7 +3,7 @@ name: insight-interop
 description: Trace a .NET P/Invoke declaration to an explicitly supplied native library export and Ghidra function through insight-cli ilspy query, binary query and scoped ghidra APIs. Use for managed/native linkage evidence while keeping static correspondence separate from observed loading or execution.
 ---
 
-# Insight Interop 0.9.13
+# Insight Interop 0.9.14
 
 Commands: `insight-cli ilspy --help`. `insight-cli tools show managed-native-linkage --json`
 lists tasks, inputs, platforms and readiness.
