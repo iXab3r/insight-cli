@@ -359,6 +359,21 @@ for(const mode of ['migrate','profile-only','default','resume'])test(mode+' pres
   try{assert.equal(after.hubId,id);assert.equal(after.projects()[0]?.name,'fixture');}finally{after.close();}
 });
 
+test('remote hub administration does not need the installation default volume',async t=>{
+  const {f,c,storage,base}=await setup(t),roaming=c.appArguments.RoamingAppDataDirectory;
+  await mkdir(base);await storage.setDefault(c,base);
+  await f.profileStore.set('default',{analysisDirectory:null});
+  await rename(base,base+'-away');
+  const hub=await Hub.start({dataRoot:join(f.root,'remote'),listen:'127.0.0.1',port:23228,log:()=>{},autostartRegistered:async()=>false});
+  try{
+    hub.store.insertProject(HubStore.newProject('remote-project'));
+    await writeHubSettings(roaming,{...await readHubSettings(roaming),hub:'remote',remote:'127.0.0.1:23228'});
+    const app=f.createApplication(runtime=>createInsightCli({runtime}));
+    const result=await f.json(app,['hub','projects','list']) as {items:{project:string}[]};
+    assert.deepEqual(result.items.map(p=>p.project),['remote-project']);
+  }finally{await hub.shutdown();}
+});
+
 test('changing default requires the previous volume when it may contain an implicit local hub',async t=>{
   const {f,c,storage,base}=await setup(t),roaming=c.appArguments.RoamingAppDataDirectory;
   const root=async()=>hubDataRoot(c,await readHubSettings(roaming));

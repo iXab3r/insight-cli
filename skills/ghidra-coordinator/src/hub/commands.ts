@@ -140,7 +140,7 @@ async function service(c:CommandContext,action:'install'|'uninstall'|'status',at
 async function adminHub(c:CommandContext,o:{local?:boolean}={}){
   const settings=await readHubSettings(roaming(c));
   if(o.local&&settings.hub==='remote')invalid('This command works on the hub of this machine; this installation uses the remote hub '+settings.remote+'.');
-  return connect({settings,dataRoot:hubDataRoot(c,settings),runtime:profileRuntime(c),autostart:platformAutostart(autostartName(c.appArguments.AppName))});
+  return connect({settings,dataRoot:()=>hubDataRoot(c,settings),runtime:profileRuntime(c),autostart:platformAutostart(autostartName(c.appArguments.AppName))});
 }
 const required=(o:Record<string,unknown>,name:string,flag:string)=>{const v=o[name];if(typeof v!=='string'||!v)invalid(flag+' is required.');return v as string;};
 
