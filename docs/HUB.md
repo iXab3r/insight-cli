@@ -146,10 +146,14 @@ Hub data root:
 `hub.lock` is held from the copy until the setting is switched, and the source is deleted only
 while its lock is free again: a hub that started there meanwhile keeps it.
 `--keep-source` keeps it. Changing the installation storage default pins an existing local hub
-to its current directory. Use `hub storage move` to relocate it explicitly.
+to its current directory. Keep the previous volume mounted while changing the default if the local
+hub has no explicit directory. Use `hub storage move` to relocate it explicitly.
 
 `storage migrate --directory DIR` moves the profile's analysis data, including `contexts`, `copies`
 and `version-tracking`. The hub and shared binary cache are separate. Use `storage show --usage` for size.
+`storage rollback` can undo an interrupted migration. Once a migration that includes working copies
+completes, restoring old checkouts could lose later edits. To move again, keep the active profile,
+run `storage cleanup` to delete the retained source, then migrate to an empty destination.
 Older migrations keep their original tree list for resume, repair and rollback. If `migration.unmigrated`
 lists paths, preserve both locations and inspect them before reconciling changes manually.
 

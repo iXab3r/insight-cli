@@ -126,8 +126,10 @@ test('copy failure retains source and unknown intents; rollback never replays sc
   await storage.rollback(c);assert.deepEqual(await readFile(join(source,'workspace/native database/program.db')),original);
   assert.equal((await lstat(join(source,'workspace'))).isDirectory(),true);
 });
-test('rollback after switch restores original paths when unchanged; cleanup is resumable and idempotent',async t=>{
-  const first=await setup(t);await first.storage.migrate(first.c,first.base);await first.storage.rollback({...first.c,profile:await first.f.profileStore.get()});
+test('rollback during interrupted activation restores original paths; cleanup is resumable and idempotent',async t=>{
+  const first=await setup(t,async stage=>{if(stage==='profile-switched')throw Error('interrupted');});
+  await assert.rejects(first.storage.migrate(first.c,first.base),/interrupted/);
+  await first.storage.rollback({...first.c,profile:await first.f.profileStore.get()});
   assert.equal((await first.f.profileStore.get()).values.analysisDirectory,null);assert.equal((await lstat(join(first.source,'workspace'))).isDirectory(),true);
   let once=true;const second=await setup(t,async at=>{if(at==='cleanup-reserved'&&once){once=false;throw Error('cleanup interrupted');}});
   await second.storage.migrate(second.c,second.base);const selected={...second.c,profile:await second.f.profileStore.get()};
@@ -142,12 +144,13 @@ test('resume never recreates a destination volume that is no longer mounted',asy
   await assert.rejects(storage.resume(c),/volume|directory/);await assert.rejects(lstat(destination));
   await storage.rollback(c);
 });
-test('a source changed before copying is copied as it is and rolls back without losing the new bytes',async t=>{
-  const {c,storage,source,base}=await setup(t,async phase=>{if(phase==='reserved')throw Error('interrupted');});
+test('resume copies current source bytes and a committed migration cannot reactivate stale copies',async t=>{
+  const {c,f,storage,source,base,destination}=await setup(t,async phase=>{if(phase==='reserved')throw Error('interrupted');});
   await assert.rejects(storage.migrate(c,base),/interrupted/);
   await writeFile(join(source,'workspace/native database/program.db'),'new source bytes');
-  await storage.resume(c);
-  assert.equal((await storage.rollback(c) as {state:string}).state,'rolled_back');
+  assert.equal((await storage.resume(c) as {rollback:unknown}).rollback,null);
+  await assert.rejects(storage.rollback({...c,profile:await f.profileStore.get()}),/stale Ghidra checkouts/);
+  assert.equal((await f.profileStore.get()).values.analysisDirectory,destination);
   assert.equal(await readFile(join(source,'workspace/native database/program.db'),'utf8'),'new source bytes');
 });
 test('the normal native launch gate accepts configured runtime storage without weakening child containment',async t=>{
@@ -160,7 +163,8 @@ test('the normal native launch gate accepts configured runtime storage without w
   assert.equal(receipt.root,join(source,'runtime/runs',result.process),'Physical IO must preserve the logical ownership contract');
 });
 test('a missing retained source prevents rollback and cleanup intent permanently disables rollback',async t=>{
-  const first=await setup(t);await first.storage.migrate(first.c,first.base);
+  const first=await setup(t,async stage=>{if(stage==='aliases-installed')throw Error('interrupted');});
+  await assert.rejects(first.storage.migrate(first.c,first.base),/interrupted/);
   const j=JSON.parse(await readFile(join(first.source,'storage/migration.json'),'utf8'));
   await rm(join(first.source,'.storage-retained',j.id,'workspace'),{recursive:true});
   await assert.rejects(first.storage.rollback({...first.c,profile:await first.f.profileStore.get()}),/Retained source is missing/);
@@ -298,6 +302,8 @@ for(const laterSelection of [false,true])test('lost default-selection acknowledg
 });
 test('lost default acknowledgement cannot adopt a replacement base on resume',async t=>{
   const {f,c,storage,base}=await setup(t,async phase=>{if(phase==='default-selected')throw Error('lost default reply');});
+  const roaming=c.appArguments.RoamingAppDataDirectory;
+  await writeHubSettings(roaming,{...await readHubSettings(roaming),dataRoot:join(f.root,'separate hub')});
   await assert.rejects(storage.migrate(c,base),/lost default reply/);await rename(base,base+'-original');await mkdir(base);
   const newer=join(f.root,'newer disk');await mkdir(newer);const recovery=new AnalysisStorage(f.profileStore,async()=>{});await recovery.setDefault(c,newer);
   await assert.rejects(recovery.resume(c),/replaced|volume|directory/);await assert.rejects(lstat(join(base,'insight-cli')));
@@ -348,6 +354,27 @@ for(const mode of ['migrate','profile-only','default','resume'])test(mode+' pres
   else await storage.migrate(c,base,false,false,mode==='profile-only');
   assert.equal(await root(),before);
   assert.equal((await readHubSettings(roaming)).dataRoot,mode==='profile-only'?undefined:before);
+  const after=new HubStore(await root());
+  try{assert.equal(after.hubId,id);assert.equal(after.projects()[0]?.name,'fixture');}finally{after.close();}
+});
+
+test('changing default requires the previous volume when it may contain an implicit local hub',async t=>{
+  const {f,c,storage,base}=await setup(t),roaming=c.appArguments.RoamingAppDataDirectory;
+  const root=async()=>hubDataRoot(c,await readHubSettings(roaming));
+  await mkdir(base);await storage.setDefault(c,base);
+  const before=await root();await mkdir(before,{recursive:true});
+  const db=new HubStore(before),id=db.hubId;
+  db.insertProject(HubStore.newProject('fixture'));db.close();
+  const next=join(f.root,'second volume');await mkdir(next);
+  await rename(base,base+'-away');
+  await assert.rejects(storage.setDefault(c,next),/missing or changed/);
+  await mkdir(base);
+  await assert.rejects(storage.setDefault(c,next),/missing or changed/);
+  await assert.rejects(storage.setDefault(c,base),/missing or changed/);
+  await rm(base,{recursive:true});await rename(base+'-away',base);
+  assert.equal(await root(),before);
+  await storage.setDefault(c,next);
+  assert.equal((await readHubSettings(roaming)).dataRoot,before);
   const after=new HubStore(await root());
   try{assert.equal(after.hubId,id);assert.equal(after.projects()[0]?.name,'fixture');}finally{after.close();}
 });

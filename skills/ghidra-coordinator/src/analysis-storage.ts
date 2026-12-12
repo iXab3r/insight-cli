@@ -291,7 +291,7 @@ export class AnalysisStorage {
       if(j.entries.length)fail('binding','Automatic profile initialization cannot delete existing analysis.');
       j.state='cleaning';await this.save(c,j);return this.finishCleanup(c,j);
     }
-    return {state:j.state,id:j.id,directory:j.destination,manifest:j.manifest,sourceRetained:true,defaultBaseDirectory:storageDefault(c)?.base??null,installationDefault:j.makeDefault?(j.defaultSuperseded?'superseded':'configured'):'unchanged',rollback:'storage rollback',cleanup:'storage cleanup'};
+    return {state:j.state,id:j.id,directory:j.destination,manifest:j.manifest,sourceRetained:true,defaultBaseDirectory:storageDefault(c)?.base??null,installationDefault:j.makeDefault?(j.defaultSuperseded?'superseded':'configured'):'unchanged',rollback:j.trees.includes('copies')?null:'storage rollback',cleanup:'storage cleanup'};
   }
   private async repairBinding(c:CommandContext,j:Journal){
     if(!['committed','cleaned'].includes(j.state))fail('repair','Profile repair requires a completed migration. Resume the pending transaction without --repair-profile.');
@@ -336,6 +336,10 @@ export class AnalysisStorage {
     const j=await this.journal(c,true);if(!j)fail('missing','No migration journal exists.');
     if(j.state==='cleaned'||j.state==='cleaning')fail('retention','Retained source cleanup has begun. Resume cleanup; rollback can no longer restore a complete source.');
     if(j.state==='rolled_back')return {state:j.state,id:j.id};
+    // Once commands can use the destination, the retained checkout may share its ID with a newer server
+    // version. Restoring that checkout can make a new edit look like a check-in whose reply was lost.
+    if(j.state==='committed'&&j.trees.includes('copies'))
+      fail('retention','Cannot restore stale Ghidra checkouts after a completed migration. Keep the active profile. To relocate it, use storage cleanup then storage migrate to an empty destination.');
     if(j.state==='copying'||j.state==='verified')j.rollbackUnactivated=true;
     else await this.checkRetained(c,j);
     j.state='rolling_back';await this.save(c,j);return this.restore(c,j);
@@ -378,7 +382,7 @@ export class AnalysisStorage {
     command('configure','Choose storage for an empty profile and subsequent new profiles',({options:o},c)=>this.migrate(c,o.directory,false,true,Boolean(o.profileOnly)),{permission:Permission.Update,options:[directory,profileOnly]}),
     command('migrate','Copy and verify all analysis data, retain source, then switch storage',({options:o},c)=>this.migrate(c,o.directory,Boolean(o.dryRun),false,Boolean(o.profileOnly)),{permission:Permission.Update,options:[directory,profileOnly,{flags:'--dry-run',description:'Read-only path, capacity and quiescence preflight; create no migration'}]}),
     command('resume','Resume migration, or explicitly repair its completed profile binding',({options:o},c)=>this.resume(c,Boolean(o.repairProfile)),{permission:Permission.Update,options:[{flags:'--repair-profile',description:'Restore a completed migration setting after verifying destination ownership and compatibility paths'}]}),
-    command('rollback','Restore retained source; refuse after any destination content changes',(_i,c)=>this.rollback(c),{permission:Permission.Update}),
+    command('rollback','Undo an interrupted migration. Completed migrations that include working copies cannot be rolled back.',(_i,c)=>this.rollback(c),{permission:Permission.Update}),
     command('cleanup','Delete verified retained source copies; retain compatibility paths permanently',(_i,c)=>this.cleanup(c),{permission:'Destructive'}),
   ]);}
 }

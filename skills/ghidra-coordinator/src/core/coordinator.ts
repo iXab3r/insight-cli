@@ -638,6 +638,8 @@ export class Coordinator {
     const released:Scope[]=[],retained:(Scope&{reason:string})[]=[],removedBlobs:string[]=[],skippedBlobs:{sha256:string;reason:string}[]=[];
     const now=options.now??Date.now(),servers=new Map<string,Promise<{native:NativeGhidra;ref:RepositoryRef}>>();
     for(const s of await this.scopes()){
+      // A GC scan is not worker activity. Leave running workers and their idle deadlines alone.
+      if(this.running.has(this.key(s)))continue;
       await this.ordered(s,async()=>{
         // Decided in the context's order: an open or a call queued before this step keeps the context.
         const record=await this.record(s);if(!record||this.running.has(this.key(s)))return;

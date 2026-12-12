@@ -480,6 +480,16 @@ test('initial check-in holds the context through a long analysis and leaves late
   assert.equal((await a.status(s)).worker,'stopped');
 });
 
+test('GC previews and collection leave the worker idle deadline unchanged',async t=>{
+  const w=await world(t),a=w.machine('a');
+  t.mock.timers.enable({apis:['setTimeout']});
+  const s=await a.open({file:w.file.path,session:'new'});
+  t.mock.timers.tick(10*60000);
+  await a.gc({dryRun:true});await a.gc({});
+  t.mock.timers.tick(5*60000);
+  assert.equal((await a.status(s)).worker,'stopped');
+});
+
 test('failed close restores idle timeout for the retained worker',async t=>{
   const w=await world(t),a=w.machine('a');
   t.mock.timers.enable({apis:['setTimeout']});

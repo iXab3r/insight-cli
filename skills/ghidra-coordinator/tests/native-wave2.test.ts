@@ -11,6 +11,9 @@ import {ProgramFiles} from '../src/program-files.js';
 import {Debugger} from '../src/debugger.js';
 import {VersionTracking} from '../src/version-tracking.js';
 import {FakeHub} from './hub-fakes.js';
+import {createCliFixture} from '@eyeauras/cli-factory/testing';
+import type {CommandContext} from '@eyeauras/cli-factory';
+import {AnalysisStorage,analysisDirectory} from '../src/analysis-storage.js';
 import {compileTestServer,startTestServer,tinyPe,type TestServer} from './native-wc-fixture.js';
 
 // Real Ghidra on disposable data: loader inputs at the first import, research through helper scripts in the worker,
@@ -210,4 +213,31 @@ public class Leftover extends GhidraScript { public void run() throws Exception 
     await core.close(s,{release:true,force:true});return;
   }
   await core.close(s,{release:true});
+
+  // A restored copy of the same checkout can reuse its local check-in counter and lose the next edit.
+  const fixture=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']}]});
+  const context=async()=>({appArguments:fixture.appArguments,profile:await fixture.profileStore.get(),signal:new AbortController().signal,
+    cwd:fixture.root,environment:{},fetch:globalThis.fetch} as unknown as CommandContext);
+  const machine=(c:CommandContext)=>new Coordinator({hub:async()=>hub,native:async()=>({native,runtimeFingerprint:inputs.fingerprint}),
+    analysis:analysisDirectory(c),cacheBase:fixture.root,project:'demo',gcIntervalMinutes:0});
+  const storage=new AnalysisStorage(fixture.profileStore,async()=>core!.dispose());
+  const original=await context(),input=join(fixture.root,'move.exe');
+  await writeFile(input,Buffer.concat([tinyPe(),Buffer.from('storage fixture')]));
+  core=machine(original);
+  const openedForMove=await core.open({file:input,session:'new',analysis:true});
+  const moved={session:openedForMove.session,target:openedForMove.target};
+  assert.equal(openedForMove.version,2);
+  await storage.migrate(original,join(fixture.root,'new disk'),false,false,true);
+  const selected=await context();
+  core=machine(selected);
+  await new Research(core).edit(moved,'00401010','comment.eol','first text');
+  assert.equal((await core.merge(moved)).version,3);
+  await assert.rejects(storage.rollback(selected),/stale Ghidra checkouts/);
+  core=machine(await context());
+  const afterMove=new Research(core);
+  await afterMove.edit(moved,'00401010','comment.eol','second text');
+  assert.equal((await core.merge(moved)).version,4);
+  const independent=await core.open({target:moved.target,session:'new'});
+  const note=await afterMove.comment({session:independent.session,target:moved.target},'00401010','eol');
+  assert.ok('text' in note&&note.text==='second text',JSON.stringify(note));
 });
