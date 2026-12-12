@@ -45,6 +45,7 @@ changed.
 - Debugger, GUI and archive commands report `not_available` in this build.
 - `ghidra version-tracking create --source-target SRC --correlators ...` saves snapshots for review.
   Use `matches`, `markup` and `decide` with the returned `--tracking` ID. Decisions stay in that session.
+  After releasing the working copy, omit `--project` and use the original session and target IDs.
   `list --usage` shows bytes. `delete --tracking ID` permanently removes those snapshots and decisions.
 - `ghidra version-tracking apply --source-target SRC` runs fresh Auto VT into the current working copy.
   It ignores saved decisions. Inspect the result before `ghidra merge`. A cancelled or partial apply can leave

@@ -377,7 +377,11 @@ export class Coordinator {
    */
   async use(s:Scope){return this.ordered(s,()=>this.context(s));}
   /** The hub project a context was opened in (undefined: the profile's). */
-  async contextProject(s:Scope){return (await this.record(s))?.project;}
+  async contextProject(s:Scope){
+    const record=await this.record(s);
+    if(!record&&s.project!==undefined)failure('coordinator.notFound','No context to resolve --project for this session and target.',{...s});
+    return record?.project;
+  }
   /** Root of a context's working copy (scripts and other context-local files). */
   async copyRoot(s:Scope){return (await this.copyOf(s)).root;}
   /** Mode of an open context. */

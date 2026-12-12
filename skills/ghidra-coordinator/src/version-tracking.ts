@@ -63,6 +63,11 @@ export class VersionTracking {
   private async helper(operation:string,root:string,p:Record<string,unknown>={},call?:NativeCall){
     return this.core.helper('InsightVersionTracking',{...p,operation,root:join(root,'vt')},call);
   }
+  // Saved sessions outlive their working copies. Only an explicit --project needs a context record.
+  private async savedParent(s:Scope){
+    if(s.project!==undefined)await this.core.contextProject(s);
+    return this.parent(s);
+  }
   private async owner(s:Scope,tracking:string):Promise<{root:string;owner:Owner}>{
     const root=join(this.parent(s),trackingId(tracking));
     try{return {root,owner:JSON.parse(await readFile(join(root,'owner.json'),'utf8')) as Owner};}
@@ -71,18 +76,23 @@ export class VersionTracking {
   /** Ghidra's correlators, typed Auto VT options and known defaults. */
   async options(){return {value:await this.core.helper('InsightVersionTracking',{operation:'options'})};}
   async list(s:Scope,usage=false){
-    const names=await readdir(this.parent(s)).catch(error=>{if(error.code==='ENOENT')return [] as string[];throw error;});
+    const parent=await this.savedParent(s);
+    const names=await readdir(parent).catch(error=>{if(error.code==='ENOENT')return [] as string[];throw error;});
     const items=[];
     for(const name of names.filter(n=>/^vt_[a-f0-9]{16}$/.test(n)).sort()){
       try{
-        items.push(usage?await this.saved(s,name,async({owner,root})=>({...owner,bytes:await size(root)})):(await this.owner(s,name)).owner);
+        if(usage)items.push(await withToolLock(parent,name,async()=>{
+          const {owner,root}=await this.owner(s,name);
+          return {...owner,bytes:await size(root)};
+        }));
+        else items.push((await this.owner(s,name)).owner);
       }catch(error){if((error as {code?:string}).code!=='coordinator.notFound')throw error;}
     }
     return {...s,items};
   }
   /** Serialize deletion with operations on the same saved Ghidra session, across command instances. */
-  private saved<T>(s:Scope,tracking:string,action:(session:{root:string;owner:Owner})=>Promise<T>){
-    return withToolLock(this.parent(s),trackingId(tracking),async()=>action(await this.owner(s,tracking)));
+  private async saved<T>(s:Scope,tracking:string,action:(session:{root:string;owner:Owner})=>Promise<T>){
+    return withToolLock(await this.savedParent(s),trackingId(tracking),async()=>action(await this.owner(s,tracking)));
   }
   async remove(s:Scope,tracking:string){
     return this.saved(s,tracking,async({root})=>{

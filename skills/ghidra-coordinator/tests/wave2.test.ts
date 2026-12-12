@@ -208,7 +208,14 @@ test('version tracking correlates two working copies and keeps its native sessio
   assert.ok((await w.json(['ghidra','version-tracking','list',...a.selected,'--usage'])).items[0].bytes>0);
   await w.json(['ghidra','version-tracking','matches',...a.selected,'--tracking',created.tracking,'--summary']);
   assert.equal(w.native.helpers.at(-1)!.request.summary,true);
-  await w.json(['ghidra','version-tracking','delete',...a.selected,'--tracking',created.tracking]);
+  const remove=['ghidra','version-tracking','delete',...a.selected,'--tracking',created.tracking];
+  assert.equal((await w.failure([...remove,'--project','another'])).code,'coordinator.invalid');
+  assert.deepEqual(await readdir(parent),[created.tracking]);
+  const project=(await w.hub.projects())[0]!;
+  assert.equal((await w.json(['ghidra','version-tracking','list',...a.selected,'--project',project.id])).items.length,1);
+  await w.json(['ghidra','close',...a.selected,'--release']);
+  assert.equal((await w.failure([...remove,'--project',project.name])).code,'coordinator.notFound');
+  await w.json(remove);
   assert.deepEqual(await readdir(parent),[]);
 });
 
