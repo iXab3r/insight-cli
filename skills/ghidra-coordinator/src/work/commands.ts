@@ -300,11 +300,13 @@ export function workCommands(access:Access,connect:(c:CommandContext)=>Promise<H
       return access(c,w=>saveDashboard(w,()=>call<Snapshot>(c,'brief',{project:id,limit:200},o),id,o.output===undefined?undefined:resolve(c.cwd,string(o.output))));
     },{permission:Permission.ReadOnly,options:[project,hubProject,{flags:'--output <path>',description:'Optional new snapshot HTML file; existing files are never overwritten'}]}),
     command('evidence','Download and locate a retained content-addressed work attachment',async({options:o},c)=>{
-      const digest=sha(o.sha256),size=integer(o.size,1,Number.MAX_SAFE_INTEGER);
-      const path=localPaths(analysisDirectory(c),cacheBase(c)).blobCache(digest);
-      const cached=await stat(path).then(s=>s.isFile(),()=>false);
+      const digest=sha(o.sha256),expected=integer(o.size,1,Number.MAX_SAFE_INTEGER);
+      const path=localPaths(analysisDirectory(c),cacheBase(c)).blobCache(digest),length=()=>stat(path).then(s=>s.isFile()?s.size:undefined,()=>undefined);
       // Blobs belong to the hub, not to a project: no hub project is needed (or created) to download one.
-      if(!cached)await hubs.download(c,digest,path);
+      let size=await length();
+      if(size===undefined){await hubs.download(c,digest,path);size=(await length())!;}
+      // The size is the retained file's own, never the caller's (#212): an expectation it does not meet is refused.
+      if(size!==expected)fail('invalid',`Attachment ${digest} has ${size} bytes, not ${expected}.`,{sha256:digest,size,expectedSize:expected,path});
       return {sha256:digest,size,path,hubProject:hubProjectName(c)};
     },{permission:Permission.ReadOnly,options:[{flags:'--sha256 <sha>',description:'Retained attachment hash',required:true},{flags:'--size <bytes>',description:'Retained attachment size',required:true}]}),
   ])];

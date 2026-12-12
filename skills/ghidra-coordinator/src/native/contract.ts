@@ -23,6 +23,14 @@ export interface CheckoutStatus {
 
 export type NativeConflict={state:'conflict';conflicts:number;summary:string};
 
+/**
+ * A long native call (#220): `signal` cancels its Ghidra monitor (the call then fails), `progress` receives its native
+ * stages while it runs.
+ */
+export interface NativeCall {signal?:AbortSignal;progress?:(phase:string,data?:Record<string,unknown>)=>void}
+/** Ghidra's Auto Version Tracking options by Ghidra's names (#220); absent ones keep Ghidra's defaults. */
+export interface TrackingOptions {options?:Record<string,unknown>}
+
 export interface NativeWorker {
   pid:number;
   /** Program path the worker serves (optional for fakes). */
@@ -49,7 +57,7 @@ export interface NativeWorker {
    * Ghidra's Auto Version Tracking from the program GZF `source` into the open program, saved into the working copy;
    * `root` is an empty directory for the temporary source project (#195). Optional for fakes.
    */
-  track?(source:string,root:string):Promise<Record<string,unknown>>;
+  track?(source:string,root:string,options?:TrackingOptions,call?:NativeCall):Promise<Record<string,unknown>>;
   /**
    * Ghidra's auto-analysis of the open program, or of the selected ranges only, saved into the working copy (#213). It
    * runs without the script time limit. Optional for fakes.
@@ -78,7 +86,7 @@ export interface NativeGhidra {
   readonly java?:string;
   readonly extensionRoots?:readonly string[];
   /** Runs one file-level helper (InsightSdkFiles, InsightFunctionDatabases, InsightVersionTracking) in the native host; returns its value. */
-  helper?(main:string,request:Record<string,unknown>):Promise<unknown>;
+  helper?(main:string,request:Record<string,unknown>,call?:NativeCall):Promise<unknown>;
   /** True if the program exists in the repository. */
   exists(repository:RepositoryRef,programPath:string):Promise<boolean>;
   /**

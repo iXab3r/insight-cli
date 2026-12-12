@@ -8,7 +8,7 @@ import {mergeAudit} from '../merge-audit.js';
 import {basename,dirname,join} from 'node:path';
 import {CliError} from '@eyeauras/cli-factory';
 import type {HubClient,HubProject,HubStatus,HubTarget,HubTargetChange} from '../hub/contract.js';
-import type {CheckoutStatus,LoaderInputs,NativeConflict,NativeGhidra,NativeWorker,RepositoryRef,WorkingCopy} from '../native/contract.js';
+import type {CheckoutStatus,LoaderInputs,NativeCall,NativeConflict,NativeGhidra,NativeWorker,RepositoryRef,WorkingCopy} from '../native/contract.js';
 import {localPaths,programPath} from './layout.js';
 
 /** A context: session and target; `project`, when given, must be the hub project the context was opened in (#198). */
@@ -224,7 +224,8 @@ export class Coordinator {
       // first, so its binary is downloaded only when the program is absent.
       if(input.file||!await native.exists(ref,path)){
         file??=await this.download(hub,target);
-        published=(await native.importPublish({repository:ref,file,programPath:path,name:target.name,analysis:Boolean(input.analysis),
+        // Version 1 is the raw import, published over a short connection; analysis follows in the working copy (#219).
+        published=(await native.importPublish({repository:ref,file,programPath:path,name:target.name,analysis:false,
           ...(input.loader?{loader:input.loader}:{})})).state==='published';
       }
       const session=input.session==='new'?newSession():input.session,s={session,target:target.id};
@@ -249,8 +250,31 @@ export class Coordinator {
           ...(alsoIn.length?{alsoIn,note:'This binary is also registered in '+alsoIn.join(', ')+'; Ghidra analysis is kept per project.'}:{})};
       });
       this.collectInBackground();
-      return opened;
+      return input.analysis&&published?{...opened,...await this.initialAnalysis(s)}:opened;
     }catch(error){throw this.surface(error);}
+  }
+  /**
+   * Auto-analysis of a first import (#219): in the working copy, saved there, then published with Ghidra's merge, which
+   * connects to the server only then. Hours of analysis no longer depend on one connection, and a failure keeps
+   * version 1 and whatever the working copy holds; the error names the step to repeat.
+   */
+  private async initialAnalysis(s:Scope){
+    let analyzed=false;
+    try{
+      await this.withWorker(s,worker=>{
+        if(!worker.analyze)failure('coordinator.unsupported','This native layer cannot run analysis in the worker.');
+        return worker.analyze({include:[],exclude:[]});
+      });
+      analyzed=true;
+      const merged=await this.merge(s,{comment:'insight-cli initial analysis'});
+      return {analysis:merged.state,version:merged.version};
+    }catch(error){
+      const scope=`--session ${s.session} --target ${s.target}`;
+      (error as Error).message+=analyzed
+        ?` Version 1 (the raw import) is published and the analysis is saved in the working copy: ghidra merge ${scope} publishes it.`
+        :` Version 1 (the raw import) is published without analysis: ghidra analysis run ${scope}, then ghidra merge, analyzes and publishes it.`;
+      throw error;
+    }
   }
   /**
    * Hands a free pooled copy of `s.target` in hub project `projectId` to the new session `s` (#201): closed, or open and
@@ -315,9 +339,9 @@ export class Coordinator {
   /** The native layer alone (no hub): file-level helpers and installation facts. */
   async nativeLayer():Promise<NativeGhidra>{try{return (await this.o.native()).native;}catch(error){throw this.surface(error);}}
   /** Runs one file-level native helper in the native host (no hub, no worker). */
-  async helper(main:string,request:Record<string,unknown>):Promise<unknown>{
+  async helper(main:string,request:Record<string,unknown>,call?:NativeCall):Promise<unknown>{
     const native=await this.nativeLayer();if(!native.helper)failure('coordinator.unsupported','This native layer cannot run file-level helpers.');
-    try{return await native.helper(main,request);}catch(error){throw this.surface(error);}
+    try{return await native.helper(main,request,call);}catch(error){throw this.surface(error);}
   }
   /** A new private scratch directory on this machine; the caller removes it. */
   async scratch(prefix='work'):Promise<string>{const parent=join(this.o.analysis,'temp',prefix);await mkdir(parent,{recursive:true});return mkdtemp(join(parent,'x-'));}

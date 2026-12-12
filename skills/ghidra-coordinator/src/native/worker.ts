@@ -5,7 +5,8 @@ import {copyFile,mkdir,mkdtemp,rm} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {createServer} from 'node:net';
 import {join} from 'node:path';
-import type {NativeConflict,NativeWorker,AnalyzeRequest,RepositoryRef,ScriptRequest,WorkingCopy} from './contract.js';
+import type {NativeCall,NativeConflict,NativeWorker,AnalyzeRequest,RepositoryRef,ScriptRequest,TrackingOptions,WorkingCopy} from './contract.js';
+import {randomUUID} from 'node:crypto';
 import {javaClasspathArguments} from '../tool-runtime/java-arguments.js';
 import type {NativeHost} from './host.js';
 import {send,type HttpReply} from '../http.js';
@@ -67,10 +68,20 @@ export class JvmWorker implements NativeWorker {
       }
     });
   }
-  private operate(request:Record<string,unknown>):Promise<Record<string,unknown>>{
+  private operate(request:Record<string,unknown>,call:NativeCall={}):Promise<Record<string,unknown>>{
     if(!this.running||!this.child.stdin)return Promise.reject(nativeError('failed','The worker has stopped.'));
-    const progress=request.operation==='checkin'||request.operation==='save'||request.operation==='analyze'?mergeAudit.getStore():undefined;
-    return new Promise((resolve,reject)=>{this.pending.push({resolve,reject,progress});this.child.stdin!.write(JSON.stringify(progress?{...request,traceMerge:true}:request)+'\n');});
+    call.signal?.throwIfAborted();
+    const progress=call.progress??(request.operation==='checkin'||request.operation==='save'||request.operation==='analyze'?mergeAudit.getStore():undefined);
+    // A cancellable request names itself, so a late cancel never reaches the next request (#220).
+    const key=call.signal?randomUUID():undefined;
+    const answer=new Promise<Record<string,unknown>>((resolve,reject)=>{
+      this.pending.push({resolve,reject,progress});
+      this.child.stdin!.write(JSON.stringify({...request,...(progress?{traceMerge:true}:{}),...(key?{cancelKey:key}:{})})+'\n');
+    });
+    if(!key)return answer;
+    const cancel=()=>{if(this.running)this.child.stdin?.write(JSON.stringify({cancel:key})+'\n');};
+    call.signal!.addEventListener('abort',cancel,{once:true});
+    return answer.finally(()=>call.signal!.removeEventListener('abort',cancel));
   }
   private async versioned<S extends string>(request:Record<string,unknown>,states:readonly S[]):Promise<{state:S;version:number}|NativeConflict|undefined>{
     const value=await this.operate(request);return value.state==='reopen'?undefined:versionResult(value,states);
@@ -78,7 +89,7 @@ export class JvmWorker implements NativeWorker {
   checkin(repository:RepositoryRef,comment:string){return this.versioned({operation:'checkin',...repositoryRequest(repository),comment},['published','unchanged'] as const);}
   update(repository:RepositoryRef){return this.versioned({operation:'update',...repositoryRequest(repository)},['updated','current'] as const);}
   async changed(){return (await this.operate({operation:'changed'})).changed===true;}
-  track(source:string,root:string){return this.operate({operation:'track',source,root});}
+  track(source:string,root:string,options:TrackingOptions={},call?:NativeCall){return this.operate({operation:'track',source,root,...options},call);}
   analyze(request:AnalyzeRequest){return this.operate({operation:'analyze',...request});}
   /** The fail-safe of an agent's script: its monitor is cancelled at the limit, the worker killed a minute later. */
   async script(request:ScriptRequest){

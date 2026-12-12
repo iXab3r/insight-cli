@@ -26,6 +26,23 @@ async function world(t:Parameters<typeof createCliFixture>[0]) {
   return {f,app:app as App,hub,native,home,open,failure,json:(args:string[])=>f.json(app,args) as Promise<Record<string,any>>};
 }
 
+test('open --analysis publishes the raw first import, then analyzes the working copy and merges it (#219)',async t=>{
+  const w=await world(t);
+  const opened=await w.open('a.exe',['--analysis']) as Record<string,unknown>;
+  // The fake analysis changes nothing, so the merge is Ghidra's `unchanged`; the answer reports the merge's own state.
+  assert.deepEqual([opened.published,opened.analysis],[true,'unchanged']);
+  assert.deepEqual(w.native.analyses,[{include:[],exclude:[]}],'the whole program, in the working copy');
+  assert.equal([...w.native.base.items.values()][0]!.versions[0]!.analysis,'false','version 1 is the raw import');
+  // Not this machine's import: nothing to analyze.
+  await w.json(['ghidra','open','--target',String(opened.target),'--session','new','--analysis']);
+  assert.equal(w.native.analyses.length,1);
+  // A failed analysis keeps version 1 and says how to finish.
+  w.native.analyzeReply=new Error('Ghidra ran out of memory.');
+  const input=await fakeFile(w.f.root,'b.exe','bytes of b');
+  const failed=await w.failure(['ghidra','open',input.path,'--session','new','--analysis']);
+  assert.match(failed.message,/out of memory\. Version 1 \(the raw import\) is published without analysis: ghidra analysis run --session s_\w+ --target t_\w+, then ghidra merge/);
+});
+
 test('open passes explicit loader inputs to the first import and validates them',async t=>{
   const w=await world(t);
   await w.open('a.exe',['--language','x86:LE:32:default','--compiler-spec','windows','--image-base','0x10000000','--loader','PeLoader','--loader-options','{"Load System Libraries From Disk":false}']);
@@ -167,7 +184,7 @@ test('UI commands switch the context to a GUI worker and shape the bridge answer
 test('version tracking correlates two working copies and keeps its native session under the destination',async t=>{
   const w=await world(t),a=await w.open('a.exe'),b=await w.open('b.exe');
   w.native.helperReply=(_m,request)=>request.operation==='decide'&&request.decision==='rejected'?{state:'rejected'}:{operation:request.operation,root:request.root};
-  const created=await w.json(['ghidra','version-tracking','create',...a.selected,'--source-target',b.target,'--source-session',b.session]);
+  const created=await w.json(['ghidra','version-tracking','create',...a.selected,'--source-target',b.target,'--source-session',b.session,'--correlators','Exact Function Bytes Match']);
   assert.match(created.tracking,/^vt_[a-f0-9]{16}$/);assert.deepEqual(created.source,{session:b.session,target:b.target});
   const call=w.native.helpers.at(-1)!;assert.equal(call.main,'InsightVersionTracking');
   assert.ok(String(call.request.root).includes(created.tracking));
@@ -180,9 +197,29 @@ test('version tracking correlates two working copies and keeps its native sessio
   assert.equal(decided.state,'applied');
   assert.equal((await w.failure(['ghidra','version-tracking','decide',...a.selected,'--tracking',created.tracking,'--source-address','0x401000','--destination-address','0x401000','--decision','rejected'])).code,'coordinator.rejected');
   assert.equal((await w.failure(['ghidra','version-tracking','matches',...b.selected,'--tracking',created.tracking])).code,'coordinator.notFound');
-  assert.equal((await w.failure(['ghidra','version-tracking','create',...a.selected,'--source-target',a.target])).code,'coordinator.invalid');
+  assert.equal((await w.failure(['ghidra','version-tracking','create',...a.selected,'--source-target',a.target,'--correlators','Exact Function Bytes Match'])).code,'coordinator.invalid');
   const parent=String(call.request.root).replace(/[\\/]vt$/,'').replace(/[\\/][^\\/]+$/,'');
   assert.deepEqual(await readdir(parent),[created.tracking],'nothing is left from the refused create');
+});
+
+test('version tracking passes correlators and options to Ghidra by Ghidra\'s names (#220)',async t=>{
+  const w=await world(t),a=await w.open('a.exe'),b=await w.open('b.exe');
+  const source=['--source-target',b.target,'--source-session',b.session];
+  // No correlator is chosen for the caller: Ghidra's names, in the caller's order, with the caller's options only.
+  assert.equal((await w.failure(['ghidra','version-tracking','create',...a.selected,...source])).code,'usage');
+  await w.json(['ghidra','version-tracking','create',...a.selected,...source,'--correlators','Exact Function Bytes Match, Exact Function Mnemonics Match',
+    '--options','{"Exact Function Bytes Match":{"Function Minimum Size":4}}','--limit','5']);
+  const call=w.native.helpers.at(-1)!.request;
+  assert.deepEqual([call.operation,call.correlators,call.options,call.limit,call.offset],
+    ['create',['Exact Function Bytes Match','Exact Function Mnemonics Match'],{'Exact Function Bytes Match':{'Function Minimum Size':4}},5,0]);
+  assert.equal((await w.failure(['ghidra','version-tracking','create',...a.selected,...source,'--correlators','X','--options','[1]'])).code,'coordinator.invalid');
+  // The catalog is Ghidra's; apply passes Auto Version Tracking options through unchanged.
+  w.native.helperReply=(_m,request)=>({operation:request.operation});
+  assert.equal((await w.json(['ghidra','version-tracking','options'])).value.operation,'options');
+  // A failed create leaves nothing behind.
+  w.native.helperReply=()=>{throw new Error('Version Tracking was cancelled; nothing was stored.');};
+  await w.failure(['ghidra','version-tracking','create',...a.selected,...source,'--correlators','Exact Function Bytes Match']);
+  assert.deepEqual((await w.json(['ghidra','version-tracking','list',...a.selected])).items.length,1);
 });
 
 test('archive and sync-policy are gone',async t=>{

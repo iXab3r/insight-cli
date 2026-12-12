@@ -2,7 +2,7 @@
 // workers that record their requests and answer the bridge paths these features use.
 import {writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import type {LoaderInputs,NativeGhidra,NativeWorker,AnalyzeRequest,RepositoryRef,WorkingCopy} from '../src/native/contract.js';
+import type {LoaderInputs,NativeCall,NativeGhidra,NativeWorker,AnalyzeRequest,RepositoryRef,WorkingCopy} from '../src/native/contract.js';
 import {FakeNative} from './hub-fakes.js';
 
 export interface Recorded {method:string;path:string;parameters:Record<string,unknown>;mode:string;program:string}
@@ -28,11 +28,11 @@ export class FeatureNative implements NativeGhidra {
   listing:Record<string,unknown>={state:'analyzed',analyzed:true,instructions:3,executable_bytes:4096};
   /** Analyses asked of workers, and the value they answer. */
   readonly analyses:AnalyzeRequest[]=[];
-  analyzeReply:Record<string,unknown>={instructions:{before:0,after:10}};
+  analyzeReply:Record<string,unknown>|Error={instructions:{before:0,after:10}};
   /** Scripts run in workers (#213), and the value they answer. */
   readonly scripts:Record<string,unknown>[]=[];
   scriptReply:Record<string,unknown>={success:true,console_output:'ran'};
-  helperReply:(main:string,request:Record<string,unknown>)=>unknown=(_main,request)=>request.output?{state:'exported'}:{items:[]};
+  helperReply:(main:string,request:Record<string,unknown>,call?:NativeCall)=>unknown=(_main,request)=>request.output?{state:'exported'}:{items:[]};
   constructor(readonly ghidraHome:string){}
   exists(r:RepositoryRef,path:string){return this.base.exists(r,path);}
   async importPublish(input:Parameters<FakeNative['importPublish']>[0]&{loader?:LoaderInputs}){this.loaders.push(input.loader);return this.base.importPublish(input);}
@@ -42,9 +42,9 @@ export class FeatureNative implements NativeGhidra {
   update(r:RepositoryRef,copy:WorkingCopy){return this.base.update(r,copy);}
   discard(r:RepositoryRef,copy:WorkingCopy){return this.base.discard(r,copy);}
   release(r:RepositoryRef,copy:WorkingCopy,force:boolean){return this.base.release(r,copy,force);}
-  async helper(main:string,request:Record<string,unknown>){
+  async helper(main:string,request:Record<string,unknown>,call?:NativeCall){
     this.helpers.push({main,request});
-    const value=this.helperReply(main,request);
+    const value=await this.helperReply(main,request,call);
     if(request.output)await writeFile(String(request.output),'native output');
     return value;
   }
@@ -63,7 +63,7 @@ export class FeatureNative implements NativeGhidra {
   async startWorker(copy:WorkingCopy,mode:'headless'|'gui'):Promise<NativeWorker>{
     const inner=await this.base.startWorker(copy);
     return {pid:inner.pid,program:copy.programPath,save:()=>inner.save(),stop:()=>inner.stop(),
-      analyze:async request=>{this.analyses.push(request);return this.analyzeReply;},
+      analyze:async request=>{this.analyses.push(request);if(this.analyzeReply instanceof Error)throw this.analyzeReply;return this.analyzeReply;},
       script:async request=>{this.scripts.push(request);return this.scriptReply;},
       request:async(method,path,parameters)=>{
         this.requests.push({method,path,parameters,mode,program:copy.programPath});

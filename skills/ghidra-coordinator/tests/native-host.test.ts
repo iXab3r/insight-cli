@@ -9,12 +9,15 @@ import {JvmNativeGhidra} from '../src/native/ghidra.js';
 
 // The host protocol against a stand-in process: what InsightNativeHost does, without Ghidra.
 const STAND_IN=`
-const rl=require('node:readline').createInterface({input:process.stdin});let running=0,closing=false,imports=0;
+const rl=require('node:readline').createInterface({input:process.stdin});let running=0,closing=false,imports=0;const cancellable=new Map();
 const send=v=>process.stdout.write('INSIGHT_HOST '+JSON.stringify(v)+'\\n');
 console.log('INSIGHT_HOST_READY');
 rl.on('line',line=>{
-  const q=JSON.parse(line),mode=q.request?.mode;running++;
+  const q=JSON.parse(line),mode=q.request?.mode;
+  if(q.kind==='cancel'){cancellable.get(q.id)?.();return;}
+  running++;
   const done=v=>{send({id:q.id,...v});running--;if(closing&&!running)process.exit(0);};
+  if(mode==='cancellable'){send({id:q.id,phase:'correlating',data:{traced:q.request.traceMerge===true}});return cancellable.set(q.id,()=>done({error:'failed',message:'cancelled'}));}
   if(mode==='crash'){process.stderr.write('java.lang.OutOfMemoryError: boom\\n');process.exit(3);}
   if(mode==='hang')return;
   if(q.request?.traceMerge)setTimeout(()=>send({id:q.id,phase:'checkin',data:{baseVersion:q.request.value}}),q.request.delay/2);
@@ -35,6 +38,17 @@ test('concurrent check-in progress follows the request that sent it',async t=>{
     assert.deepEqual(seen,[['checkin',{baseVersion:value}]]);
   };
   await Promise.all([check(1,60),check(2,10)]);
+});
+
+test('a cancelled caller cancels its request in the host, which answers; other requests run on (#220)',async t=>{
+  const {host,op}=await fixture(t);
+  const abort=new AbortController(),seen:unknown[]=[];
+  const running=host.call({kind:'helper',main:'InsightVersionTracking',request:{mode:'cancellable'}},{signal:abort.signal,progress:(phase,data)=>{seen.push([phase,data]);abort.abort();}});
+  const cancelled=assert.rejects(running,/cancelled/);
+  assert.equal((await op({value:'other'})).echo,'other');
+  await cancelled;
+  assert.deepEqual(seen,[['correlating',{traced:true}]]);
+  await assert.rejects(host.call({kind:'op',request:{value:1}},{signal:abort.signal}),{name:'AbortError'});
 });
 
 async function fixture(t:{after:(f:()=>Promise<void>)=>void},idleMs=60_000){
