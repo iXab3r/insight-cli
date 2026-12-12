@@ -42,6 +42,9 @@ public final class InsightWcOps {
     static void phase(String phase,Map<String,Object> fields){
         var trace=mergeTrace.get();if(trace!=null)trace.accept(phase,fields);
     }
+    /** The cancel flag of the request on this thread (#220), set when the owner sends `cancel` for it. */
+    static final ThreadLocal<java.util.concurrent.atomic.AtomicBoolean> cancel=new ThreadLocal<>();
+    static boolean cancelled(){var flag=cancel.get();return flag!=null&&flag.get();}
     static Map<String,Object> reopen(String reason){
         phase("workerDeclined",Map.of("reason",reason));return Map.of("state","reopen");
     }
@@ -86,8 +89,8 @@ public final class InsightWcOps {
             }
         };
     }
-    static Map<String,Object> traced(JsonObject request,java.io.PrintStream out,Long hostRequest,
-            java.util.concurrent.Callable<Map<String,Object>> operation)throws Exception {
+    static <T> T traced(JsonObject request,java.io.PrintStream out,Long hostRequest,
+            java.util.concurrent.Callable<T> operation)throws Exception {
         if(!request.has("traceMerge"))return operation.call();
         long pid=ProcessHandle.current().pid();
         mergeTrace.set((phase,data)->{

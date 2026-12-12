@@ -373,6 +373,11 @@ project (default: the profile's), `--target` a target, `--plan` a plan.
   data between the builds, accept the matches and apply names, signatures, comments and data types. Open
   both contexts first; review the result, then `ghidra merge` publishes it. `version-tracking create`,
   `matches`, `markup` and `decide` inspect the matches without changing the working copy.
+- Both pass Ghidra's own settings through by Ghidra's names: `create --correlators` (required) and
+  `--options` per correlator, `apply --options` for Auto Version Tracking, accept-match and apply-markup options;
+  `version-tracking options` lists them, the correlators with Ghidra's defaults. Ghidra's duplicate correlators pair
+  every copy of a repeated function with every other copy: on large programs they run for hours. Progress is printed while Ghidra works, and a client that stops
+  cancels the native work.
 
 - `ghidra open --project P` opens in another hub project than the profile's; the context remembers it, so
   `merge`, `refresh`, `status` and the rest on that session and target use it. Every `work` command takes

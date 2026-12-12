@@ -227,7 +227,7 @@ function coreCommands(owner:Owner,options:Options):CommandDefinition[] {
       {flags:'--project <name>',description:'Hub project (default: the profile hub project); later commands on this session and target use it'},
       {flags:'--target <id>',description:'Open a registered target instead of supplying a file'},
       {flags:'--mode <mode>',description:'headless (default) or gui'},
-      {flags:'--analysis',description:'Run full automatic analysis when this machine imports the target first'},
+      {flags:'--analysis',description:'When this machine imports the target first: publish version 1 without analysis, then analyze the working copy and publish it with ghidra merge'},
       {flags:'--no-analysis',description:'Skip initial automatic analysis (the default); later: ghidra analysis run, for the whole program or selected blocks'},
       {flags:'--language <id>',description:'Loader language when this machine imports the target first (e.g. x86:LE:32:default)'},
       {flags:'--compiler-spec <id>',description:'Compiler spec for --language'},

@@ -12,6 +12,7 @@ import java.util.concurrent.*;
  *   op      {request}         -> InsightWcOps.handle; {"value":result} or {"error":code,"message"} for a refusal
  *   helper  {main,request}    -> <main>.run(request); {"value":result}
  *   wheels  {args}            -> InsightPythonWheels.prepare(args); {"value":result}
+ *   cancel  (id of a running request) -> its monitor reports cancelled (#220); no answer of its own
  * An unexpected failure answers {"error":"failed"|"invalid","message"}; "invalid" for IllegalArgumentException.
  * `"recycle":true` (after a conflict or an unexpected failure) asks the owner to retire this host: new requests go to
  * a new one, and this one exits once its running requests are done.
@@ -32,7 +33,7 @@ public final class InsightNativeHost {
             String kind=q.get("kind").getAsString();
             Object value=switch(kind){
                 case "op"->{JsonObject req=q.getAsJsonObject("request");yield InsightWcOps.traced(req,out,q.get("id").getAsLong(),()->InsightWcOps.handle(req));}
-                case "helper"->helper(q.get("main").getAsString(),q.getAsJsonObject("request"));
+                case "helper"->{JsonObject req=q.getAsJsonObject("request");yield InsightWcOps.traced(req,out,q.get("id").getAsLong(),()->helper(q.get("main").getAsString(),req));}
                 case "wheels"->InsightPythonWheels.prepare(GSON.fromJson(q.get("args"),String[].class));
                 default->throw new IllegalArgumentException("Unknown request kind "+kind);
             };
@@ -51,6 +52,8 @@ public final class InsightNativeHost {
         return reply;
     }
     static final java.util.concurrent.atomic.AtomicInteger running=new java.util.concurrent.atomic.AtomicInteger();
+    /** Cancel flags of running requests by id (#220). */
+    static final Map<Long,java.util.concurrent.atomic.AtomicBoolean> cancels=new ConcurrentHashMap<>();
     /** Set by requests that write working copies or projects (see releaseLeftovers). */
     static final java.util.concurrent.atomic.AtomicBoolean wrote=new java.util.concurrent.atomic.AtomicBoolean();
     static final Set<String> READS=Set.of("status","exists");
@@ -84,6 +87,9 @@ public final class InsightNativeHost {
             for(String line;(line=input.readLine())!=null;){
                 if(!line.trim().startsWith("{"))continue;
                 JsonObject q=JsonParser.parseString(line).getAsJsonObject();
+                long id=q.get("id").getAsLong();
+                if(q.get("kind").getAsString().equals("cancel")){var flag=cancels.get(id);if(flag!=null)flag.set(true);continue;}
+                var cancel=new java.util.concurrent.atomic.AtomicBoolean();cancels.put(id,cancel);
                 running.incrementAndGet();
                 pool.execute(()->{
                     // The request runs on a thread of its own that ends with it: what Ghidra keeps per thread goes too.
@@ -91,9 +97,9 @@ public final class InsightNativeHost {
                     String text;
                     try{
                         if(!q.get("kind").getAsString().equals("op")||!READS.contains(q.getAsJsonObject("request").get("operation").getAsString()))wrote.set(true);
-                        Thread request=new Thread(()->reply[0]=answer(q,out),"insight-request");
+                        Thread request=new Thread(()->{InsightWcOps.cancel.set(cancel);reply[0]=answer(q,out);},"insight-request");
                         request.start();
-                        try{request.join();}finally{if(running.decrementAndGet()==0)releaseLeftovers();}
+                        try{request.join();}finally{cancels.remove(id);if(running.decrementAndGet()==0)releaseLeftovers();}
                         text="INSIGHT_HOST "+GSON.toJson(reply[0]);
                     }catch(Throwable failure){
                         failure.printStackTrace(System.err);

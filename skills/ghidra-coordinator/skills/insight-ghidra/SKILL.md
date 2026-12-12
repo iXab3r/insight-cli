@@ -42,7 +42,16 @@ changed.
   `work list [--target] [--tags]`. `--project` always names a hub project, `--plan` a plan in it.
 - With the Work ledger: `work next --plan P` (its answer names the `target` to open), edit the leased functions,
   `ghidra merge`, then `work submit`, and `ghidra refresh` before the next `work next`.
-- Debugger, GUI, version tracking and archive commands report `not_available` in this build.
+- Debugger, GUI and archive commands report `not_available` in this build.
+- Between builds: `version-tracking apply --source-target SRC` runs Ghidra's Auto Version Tracking into this
+  working copy, then `ghidra merge` publishes it. `version-tracking create --source-target SRC --correlators ...`
+  correlates for review (`matches`, `markup`, `decide`) without changing the working copy.
+  Both take Ghidra's own names: `version-tracking options` lists the correlators with their options and defaults,
+  and Auto Version Tracking's options. `create --options '{"<correlator>":{"<option>":value}}'`,
+  `apply --options '{"<option>":value}'` with Auto Version Tracking, accept-match and apply-markup option names;
+  Ghidra's defaults apply to the rest, and `apply` reports every value it used. Ghidra's duplicate correlators pair every copy of a repeated function with every other copy: on a
+  large program with many identical small functions they run for hours. Progress is printed while Ghidra works, and
+  stopping the client cancels it. `matches` pages the matches and the unmatched lists (`--limit`, `--offset`).
 
 Recipes (`ghidra` subcommands: `insight-cli ghidra listing ...`; all take `--session S --target T`):
 - Addresses are hexadecimal everywhere, printed with or without `0x` (`140002444` = `0x140002444`); input takes both.
@@ -90,6 +99,8 @@ one-byte bodies. Instruction search, `xrefs`, defined strings and function bodie
   minus `--exclude` ones, without a time limit (`audit list --command "ghidra analysis run"` shows its stages). Its
   answer counts instructions and those Ghidra created outside the selection. Afterwards Ghidra counts the program as
   analyzed: blocks you left out stay undefined, and searches there are no evidence. Publish with `ghidra merge`.
+- `open --analysis` on a first import publishes version 1 without analysis, then analyzes the working copy and
+  publishes it as version 2 with `ghidra merge`; if that step fails, its error names the command that finishes it.
 - Anything else is a Ghidra script: `scripts run-inline --code '<class ... extends GhidraScript>'` or `scripts run`.
   A script is cancelled after `--timeout-minutes` (default 60): call `monitor.checkCancelled()` in long loops. A
   worker stuck in a script that does not stop: `ghidra close --kill` (edits since the last save are lost).

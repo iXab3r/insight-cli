@@ -6,6 +6,7 @@ import {mkdir,mkdtemp,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {javaClasspathArguments} from '../tool-runtime/java-arguments.js';
 import {jvmArguments,jvmEnvironment,nativeError,Tail,type NativeCode,type NativeRuntime} from './jvm.js';
+import type {NativeCall} from './contract.js';
 
 /** A host stops this long after its last answer; the next request starts it again. */
 export const NATIVE_HOST_IDLE_MS=10*60_000;
@@ -39,19 +40,23 @@ export class NativeHost {
    * Sends one request to the least busy host and returns its value. There is no time limit (#191): a Ghidra operation
    * takes as long as it takes, and the host's exit fails what it still holds.
    */
-  async call(request:HostRequest):Promise<unknown>{
+  async call(request:HostRequest,call:NativeCall={}):Promise<unknown>{
+    call.signal?.throwIfAborted();
     const host=this.pick()??await this.launched();
     if(host.idle){clearTimeout(host.idle);host.idle=undefined;}
     const id=this.next++;
-    let progress:MergeAudit|undefined;
-    if(request.kind==='op'&&request.request.operation==='checkin'){
-      progress=mergeAudit.getStore();
-      if(progress)request={...request,request:{...request.request,traceMerge:true}};
-    }
+    let progress:MergeAudit|undefined=call.progress;
+    if(!progress&&request.kind==='op'&&request.request.operation==='checkin')progress=mergeAudit.getStore();
+    if(progress&&request.kind!=='wheels')request={...request,request:{...request.request,traceMerge:true}};
     const answer=new Promise<unknown>((resolve,reject)=>{host.pending.set(id,{resolve,reject,progress});});
     this.reference(host);
     host.child.stdin!.write(JSON.stringify({id,...request})+'\n');
-    return answer;
+    // A cancelled caller (#220): the host cancels the request's monitor, and the request answers soon after.
+    const cancel=()=>{if(host.pending.has(id))host.child.stdin!.write(JSON.stringify({id,kind:'cancel'})+'\n');};
+    call.signal?.addEventListener('abort',cancel,{once:true});
+    // Aborted while a host started: the listener above never fires.
+    if(call.signal?.aborted)cancel();
+    return answer.finally(()=>call.signal?.removeEventListener('abort',cancel));
   }
 
   /** Ends every host: running operations finish, then they exit. */
@@ -159,7 +164,7 @@ export async function runOperation(host:NativeHost,r:NativeRuntime,request:Recor
   }finally{if(temp)await rm(temp,{recursive:true,force:true}).catch(()=>{});}
 }
 /** Runs one file-level helper (`<main>.run(request)`) in the host; returns its value. */
-export async function runHelper(host:NativeHost,main:string,request:Record<string,unknown>):Promise<unknown>{
-  try{return await host.call({kind:'helper',main,request});}
+export async function runHelper(host:NativeHost,main:string,request:Record<string,unknown>,call?:NativeCall):Promise<unknown>{
+  try{return await host.call({kind:'helper',main,request},call);}
   catch(error){(error as Error).message=main+' failed: '+(error as Error).message;throw error;}
 }

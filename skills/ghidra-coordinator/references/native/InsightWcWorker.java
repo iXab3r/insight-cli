@@ -24,6 +24,7 @@ import javax.swing.SwingUtilities;
  * `INSIGHT_WC_REPLY <json>` line each: native check-in and Update run on the open program, which Ghidra moves onto the
  * new version itself, so nothing is reopened. `{"state":"reopen"}` means this worker cannot (another repository address,
  * a lost check-in, an open transaction): the owner stops it and repeats the request through InsightWcOps.
+ * A request with a `cancelKey` is cancelled by a `{"cancel":key}` line (#220): its monitor reports cancelled.
  * Args: <request json> with root, programPath, bridgePort and mode.
  */
 public final class InsightWcWorker {
@@ -51,11 +52,8 @@ public final class InsightWcWorker {
         // Auto Version Tracking into the open program (#195), saved into the working copy; needs no server.
         if(InsightWcOps.text(q,"operation").equals("track")){
             Object consumer=new Object();Program program=(Program)InsightWcOps.file(project,path).getDomainObject(consumer,false,false,InsightWcOps.MONITOR);
-            try{
-                Map<String,Object> value=InsightVersionTracking.apply(program,InsightWcOps.text(q,"source"),InsightWcOps.text(q,"root"));
-                InsightWcOps.save(program,"Auto Version Tracking");
-                return value;
-            }finally{program.release(consumer);}
+            try{return InsightVersionTracking.apply(program,InsightWcOps.text(q,"source"),InsightWcOps.text(q,"root"),q);}
+            finally{program.release(consumer);}
         }
         // Auto-analysis of the program or selected ranges (#213), saved into the working copy; needs no server.
         if(InsightWcOps.text(q,"operation").equals("analyze")){
@@ -89,8 +87,22 @@ public final class InsightWcWorker {
             };
         }catch(FileInUseException busy){return InsightWcOps.reopen("file-in-use");}
     }
+    /** The running request's cancel key and flag; keys cancelled before their request started. */
+    static volatile Map.Entry<String,java.util.concurrent.atomic.AtomicBoolean> running;
+    static final Set<String> cancelled=java.util.concurrent.ConcurrentHashMap.newKeySet();
+    static void cancel(String key){
+        if(key.isEmpty())return;
+        var now=running;if(now!=null&&now.getKey().equals(key))now.getValue().set(true);else cancelled.add(key);
+    }
     static Map<String,Object> reply(Project project,String path,String line,PrintStream out){
-        try{JsonObject q=JsonParser.parseString(line).getAsJsonObject();return InsightWcOps.traced(q,out,null,()->operate(project,path,q));}
+        try{
+            JsonObject q=JsonParser.parseString(line).getAsJsonObject();
+            String key=q.has("cancelKey")?q.get("cancelKey").getAsString():"";var flag=new java.util.concurrent.atomic.AtomicBoolean();
+            // Published first: a cancel arriving now finds it, one that came earlier is taken from `cancelled`.
+            running=Map.entry(key,flag);if(!key.isEmpty()&&cancelled.remove(key))flag.set(true);InsightWcOps.cancel.set(flag);
+            try{return InsightWcOps.traced(q,out,null,()->operate(project,path,q));}
+            finally{running=null;InsightWcOps.cancel.remove();}
+        }
         catch(InsightWcOps.Refusal refusal){return Map.of("error",refusal.code,"message",refusal.getMessage());}
         catch(Throwable failure){failure.printStackTrace(System.err);
             return Map.of("error","failed","message",InsightWcOps.describe(failure));}
@@ -149,10 +161,20 @@ public final class InsightWcWorker {
             }
             ready.put("root",root);
             out.println("INSIGHT_WC_READY "+InsightWcOps.GSON.toJson(ready));out.flush();
-            try(var input=new BufferedReader(new InputStreamReader(System.in,StandardCharsets.UTF_8))){
-                for(String line;(line=input.readLine())!=null&&!line.trim().equals("stop");)
-                    if(line.trim().startsWith("{")){out.println("INSIGHT_WC_REPLY "+InsightWcOps.GSON.toJson(reply(active[0],path,line,out)));out.flush();}
-            }catch(IOException closed){/* The owner is gone: stop as if asked. */}
+            // Requests run in order on this thread; stdin is read on its own, so a cancel reaches a running request.
+            var requests=new java.util.concurrent.LinkedBlockingQueue<Optional<String>>();
+            Thread input=new Thread(()->{
+                try(var reader=new BufferedReader(new InputStreamReader(System.in,StandardCharsets.UTF_8))){
+                    for(String line;(line=reader.readLine())!=null&&!line.trim().equals("stop");){
+                        if(!line.trim().startsWith("{"))continue;
+                        JsonObject request;try{request=JsonParser.parseString(line).getAsJsonObject();}catch(RuntimeException malformed){requests.add(Optional.of(line));continue;}
+                        if(request.has("cancel"))cancel(InsightWcOps.text(request,"cancel"));else requests.add(Optional.of(line));
+                    }
+                }catch(IOException closed){/* The owner is gone: stop as if asked. */}
+                finally{requests.add(Optional.empty());}
+            },"insight-wc-input");
+            input.setDaemon(true);input.start();
+            for(Optional<String> line;(line=requests.take()).isPresent();){out.println("INSIGHT_WC_REPLY "+InsightWcOps.GSON.toJson(reply(active[0],path,line.get(),out)));out.flush();}
             stop.run();
             // Leave Ghidra Server now instead of when its RMI lease of this client expires.
             try{RepositoryAdapter bound=active[0]==null?null:active[0].getProjectData().getRepository();if(bound!=null)bound.disconnect();}catch(Throwable ignored){}

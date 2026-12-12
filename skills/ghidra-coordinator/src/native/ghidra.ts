@@ -2,7 +2,7 @@
 // the coordinator stops a context's worker before any step on its working copy.
 import {rm} from 'node:fs/promises';
 import {resolve} from 'node:path';
-import type {CheckoutStatus,LoaderInputs,NativeGhidra,NativeWorker,RepositoryRef,WorkingCopy} from './contract.js';
+import type {CheckoutStatus,LoaderInputs,NativeCall,NativeGhidra,NativeWorker,RepositoryRef,WorkingCopy} from './contract.js';
 import {NativeHost,runHelper,runOperation} from './host.js';
 import {repositoryRequest,versionResult,type NativeRuntime} from './jvm.js';
 import {startWorker} from './worker.js';
@@ -31,7 +31,7 @@ export class JvmNativeGhidra implements NativeGhidra {
   get ghidraHome(){return this.runtime.ghidraHome;}
   get java(){return this.runtime.java;}
   get extensionRoots(){return this.runtime.extensionRoots??[];}
-  helper(main:string,request:Record<string,unknown>){return runHelper(this.host,main,request);}
+  helper(main:string,request:Record<string,unknown>,call?:NativeCall){return runHelper(this.host,main,request,call);}
   private copy(operation:string,repository:RepositoryRef,copy:WorkingCopy,extra:Record<string,unknown>={}){
     return runOperation(this.host,this.runtime,{operation,...repositoryRequest(repository),root:resolve(copy.root),programPath:copy.programPath,...extra});
   }

@@ -50,6 +50,8 @@ export interface GhidraItem {
   checkouts:{id:string;user:string;version:number;time:number;project:string}[];
 }
 
+/** Lines of the server's output kept for the log when it exits. */
+const TAIL_LINES=40;
 export class GhidraChild {
   clients=0;
   lastActive=Date.now();
@@ -82,8 +84,10 @@ export class GhidraChild {
     const {jars,classes}=await (this.o.prepare??(async(r:HubRuntime)=>{const jars=await moduleJars(r.ghidraHome);return {jars,classes:await compileWrapper(this.o.dataRoot,r,jars)};}))(runtime);
     const home=join(hubRuntimeRoot(this.o.dataRoot),'jvm');await rm(home,{recursive:true,force:true});await mkdir(home,{recursive:true});
     const repositories=hubPaths(this.o.dataRoot).ghidra;await mkdir(repositories,{recursive:true});
+    // A JVM crash report outlives the restart, which clears `home` (#219).
+    const crashes=join(hubRuntimeRoot(this.o.dataRoot),'crash');await mkdir(crashes,{recursive:true});
     // Clients that vanish without disconnecting (killed workers) release their server handle after a 1-minute RMI lease.
-    const args=['-Djava.awt.headless=true','-Djava.rmi.dgc.leaseValue=60000','-Dsun.rmi.dgc.checkInterval=15000','-Dghidra.home='+runtime.ghidraHome,...nativeJvmDirectories(home),'-cp',classes+delimiter+jars.join(delimiter),
+    const args=['-Djava.awt.headless=true','-Djava.rmi.dgc.leaseValue=60000','-Dsun.rmi.dgc.checkInterval=15000','-XX:ErrorFile='+join(crashes,'hs_err_pid%p.log'),'-Dghidra.home='+runtime.ghidraHome,...nativeJvmDirectories(home),'-cp',classes+delimiter+jars.join(delimiter),
       'ghidra.server.InsightHubServer',repositories,String(this.o.port),this.o.host,...this.o.frozen?.()??[]];
     const argv=await javaClasspathArguments(home,'ghidra',runtime.java,args);
     if(generation!==this.generation)throw hubError('hub.unavailable','Ghidra Server start was cancelled: the hub stopped it.');
@@ -93,7 +97,8 @@ export class GhidraChild {
     child.stdin!.on('error',()=>{});
     const ready=new Promise<void>((resolve,reject)=>{
       const lines=(stream:NodeJS.ReadableStream)=>createInterface({input:stream}).on('line',line=>{
-        if(!this.ready)this.tail.push(line);
+        // The last lines say why a server stopped, at startup or hours later (#219).
+        this.tail.push(line);if(this.tail.length>TAIL_LINES)this.tail.shift();
         if(!line.startsWith('INSIGHT-HUB '))return;
         const [word,...rest]=line.slice(12).split(' ');
         if(word==='ready'){this.ready=true;this.touch();resolve();}
@@ -111,7 +116,7 @@ export class GhidraChild {
         for(const call of this.calls.values())call.reject(hubError('hub.unavailable','Ghidra Server exited.'));this.calls.clear();
         reject(hubError('hub.unavailable',`Ghidra Server exited (${signal??code}) before it was ready: `+this.tail.join(' | ')));
         if(expected)return;
-        this.o.log(`Ghidra Server exited unexpectedly (${signal??code}).`);
+        this.o.log(`Ghidra Server exited unexpectedly (${signal??code}); a JVM crash report would be in ${crashes}. Last output: `+(this.tail.join(' | ')||'none'));
         if(wasReady&&lived>30_000)this.ensure().catch(error=>this.o.log('Ghidra Server restart failed: '+(error as Error).message));
       });
     });

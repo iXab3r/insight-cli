@@ -48,6 +48,10 @@ test('CLI and Factory RPC share hub state, retain immutable source on the hub an
   const artifact=after.functions[0]!.source!;await writeFile(source,'changed after upload');
   const retained=await f.json(app,['work','evidence','--sha256',artifact.sha256,'--size',String(artifact.size)]) as {path:string};
   assert.match(await readFile(retained.path,'utf8'),/return 7/);
+  // A cached attachment answers with its own size; another expected size is refused (#212).
+  const wrong=await f.run(app,['work','evidence','--sha256',artifact.sha256,'--size',String(artifact.size+1),'--json']);
+  assert.notEqual(wrong.exitCode,0);assert.match(wrong.stderr,new RegExp(`work\\.invalid.*has ${artifact.size} bytes, not ${artifact.size+1}`));
+  assert.match(await readFile(retained.path,'utf8'),/return 7/,'the retained file is unchanged');
   const page=await f.json(app,['work','functions','--plan','demo','--limit','1']) as any;assert.equal(page.items.length,1);assert.equal(page.nextAfterRva,4096);
   assert.equal((await f.json(app,['work','functions','--plan','demo','--after-rva','0x1000']) as any).items.length,1);
   const view=await f.json(app,['work','dashboard','--plan','demo','--output','view.html']) as {path:string;revision:number};

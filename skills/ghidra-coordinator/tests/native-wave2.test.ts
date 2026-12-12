@@ -36,7 +36,7 @@ test('loader inputs, export, helpers and changes compare work on a native workin
 
   // Explicit loader inputs reach Ghidra's loader: language, compiler spec and image base.
   const opened=await core.open({file:pe,session:'new',analysis:true,loader:{language:'x86:LE:32:default',compilerSpec:'windows',imageBase:'10000000',loader:'PeLoader'}});
-  assert.equal(opened.published,true);
+  assert.equal(opened.published,true);assert.deepEqual([(opened as {analysis?:unknown}).analysis,(opened as {version?:unknown}).version],['published',2],'raw version 1, then the analysis as version 2 (#219)');
   const s={session:opened.session,target:opened.target};
   const view=await research.read(s,'/research_view',{}) as Record<string,unknown>;
   assert.equal(view.language,'x86:LE:32:default');assert.equal(view.compiler,'windows');
@@ -47,10 +47,42 @@ test('loader inputs, export, helpers and changes compare work on a native workin
   const other=await core.open({target:s.target,session:'new'});
   const t2={session:other.session,target:other.target};
   assert.notEqual((await research.function(t2,'10001010')).name,'alpha');
-  const applied=await new VersionTracking(core).apply(t2,s);
+  // Correlation for review (#220): Ghidra's correlators by Ghidra's names, with Ghidra's options, in the caller's order.
+  const tracking=new VersionTracking(core),stages:string[]=[];
+  type Option={type:string;default:unknown;choices?:string[]};
+  const catalog=(await tracking.options()).value as {correlators:{name:string;options:Record<string,Option>}[];auto_version_tracking_options:string[]};
+  const bytes=catalog.correlators.find(c=>c.name==='Exact Function Bytes Match');
+  assert.deepEqual(bytes?.options['Function Minimum Size'],{type:'int',default:10},JSON.stringify(catalog).slice(0,2000));
+  // An enum option is set by the name of one of its constants.
+  const enumerated=catalog.correlators.find(c=>Object.values(c.options).some(o=>o.choices))!;
+  const [enumName,enumOption]=Object.entries(enumerated.options).find(([,o])=>o.choices)!;
+  const withEnum=await tracking.create(t2,s,{correlators:[enumerated.name],options:{[enumerated.name]:{[enumName]:enumOption.choices!.at(-1)}}});
+  assert.ok((withEnum.value as {match_sets:{correlator:string}[]}).match_sets.some(m=>m.correlator===enumerated.name),JSON.stringify(withEnum.value).slice(0,1000));
+  const duplicates='Auto Version Tracking Options.Run Duplicate Function Correlator';
+  assert.ok(catalog.auto_version_tracking_options.includes(duplicates),JSON.stringify(catalog.auto_version_tracking_options));
+  const created=await tracking.create(t2,s,{correlators:['Exact Function Bytes Match','Exact Function Mnemonics Match'],options:{'Exact Function Bytes Match':{'Function Minimum Size':1}}},{progress:line=>stages.push(line)});
+  const sets=(created.value as {match_sets:{correlator:string}[]}).match_sets.map(m=>m.correlator).filter(n=>/Exact/.test(n));
+  assert.deepEqual(sets,['Exact Function Bytes Match','Exact Function Mnemonics Match'],JSON.stringify(created.value).slice(0,2000));
+  assert.ok(stages.some(l=>/^Correlator 1\/2 Exact Function Bytes Match: \d+ matches/.test(l)),stages.join('\n'));
+  await assert.rejects(tracking.create(t2,s,{correlators:['No Such Correlator']}),/Unknown correlator No Such Correlator/);
+  const functionName='Apply Markup Options.Function Name';
+  assert.ok(catalog.auto_version_tracking_options.includes(functionName));
+  const applied=await tracking.apply(t2,s,{[duplicates]:false,[functionName]:'ADD_AS_PRIMARY'});
   assert.equal(applied.state,'applied');assert.ok(Number(applied.value.accepted)>0,JSON.stringify(applied.value));
+  const used=applied.value.options as Record<string,unknown>;
+  assert.equal(used[duplicates],false);assert.equal(used[functionName],'ADD_AS_PRIMARY');assert.ok(Object.keys(used).length>5,JSON.stringify(used));
+  assert.ok(!(applied.value.matchSets as {correlator:string}[]).some(m=>/Duplicate/.test(m.correlator)),JSON.stringify(applied.value));
+  await assert.rejects(tracking.apply(t2,s,{'Run Everything':true}),/Unknown Auto Version Tracking option/);
   assert.equal((await research.function(t2,'10001010')).name,'alpha');
   await core.close(t2,{release:true,force:true});
+  // Both contexts in one session (the #220 report): another target of the session takes the names.
+  const pe2=join(directory,'tiny2.exe');await writeFile(pe2,Buffer.concat([tinyPe(),Buffer.from('overlay')]));
+  const second=await core.open({file:pe2,session:s.session,analysis:true,loader:{language:'x86:LE:32:default',compilerSpec:'windows',imageBase:'10000000',loader:'PeLoader'}});
+  const t4={session:s.session,target:second.target};
+  assert.notEqual((await research.function(t4,'10001010')).name,'alpha');
+  assert.equal((await new VersionTracking(core).apply(t4,s)).state,'applied');
+  assert.equal((await research.function(t4,'10001010')).name,'alpha');
+  await core.close(t4,{release:true,force:true});
 
   // Program export: a GZF of the working copy, including the unpublished rename.
   const gzf=join(directory,'out','program.gzf');
@@ -100,7 +132,7 @@ public class Broken extends GhidraScript { public void run() throws Exception {
   const ran=await core.request(s,'POST','/run_script_inline',{code:broken}) as {success?:unknown};
   assert.equal(ran.success,true,JSON.stringify(ran));
   await research.edit(s,'10001010','comment.eol','after an IO failure');
-  assert.deepEqual(await core.merge(s),{...s,state:'published',version:2});
+  assert.deepEqual(await core.merge(s),{...s,state:'published',version:3});
 
   // A merge that failed part-way leaves Ghidra's hidden index entry ".ghidra.<name>.merge"; the refresh still merges.
   const leftover=`import ghidra.app.script.GhidraScript;

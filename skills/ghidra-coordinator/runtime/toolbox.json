@@ -191,7 +191,7 @@
         "ghidra refresh"
       ],
       "limitations": [
-        "Debugger, GUI, version tracking and archive return in a later wave",
+        "Debugger, GUI and archive return in a later wave",
         "Publication is explicit; conflicts are reported for Ghidra resolution",
         "Merge, refresh and new targets need the hub"
       ],
