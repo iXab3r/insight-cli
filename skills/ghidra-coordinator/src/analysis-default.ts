@@ -105,7 +105,7 @@ export async function writeStorageDefault(c:Context,base:string,revision:string=
     if(implicitHub&&current?.base!==base){
       const dataRoot=defaultHubDataRoot(roaming,current?.base,c.appArguments.AppName);
       const db=await lstat(hubPaths(dataRoot).db).catch(error=>{if(!absent(error))throw error;});
-      if(db)await writeHubSettings(roaming,{...settings,dataRoot});
+      if(db)await writeHubSettings(roaming,{...settings,dataRoot,requireExistingDatabase:true});
     }
     await atomicWrite(policyPath(c),next);
     return {state:'configured',base,revision,binding:next};

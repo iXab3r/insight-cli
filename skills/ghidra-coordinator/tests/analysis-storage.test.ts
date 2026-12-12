@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {createCliFixture} from '@eyeauras/cli-factory/testing';
 import {command,type CommandContext} from '@eyeauras/cli-factory';
 import {HubStore} from '../src/hub/store.js';
-import {hubDataRoot} from '../src/hub/client.js';
+import {hubDataRoot,spawnDetachedHub} from '../src/hub/client.js';
+import {Hub} from '../src/hub/server.js';
 import {readHubSettings,writeHubSettings} from '../src/hub/settings.js';
 import {mkdir,utimes,readFile,writeFile,lstat,realpath,rm,symlink,rename} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -367,16 +368,28 @@ test('changing default requires the previous volume when it may contain an impli
   db.insertProject(HubStore.newProject('fixture'));db.close();
   const next=join(f.root,'second volume');await mkdir(next);
   await rename(base,base+'-away');
+  await assert.rejects(root(),/missing or changed/);
   await assert.rejects(storage.setDefault(c,next),/missing or changed/);
   await mkdir(base);
+  await assert.rejects(root(),/missing or changed/);
   await assert.rejects(storage.setDefault(c,next),/missing or changed/);
   await assert.rejects(storage.setDefault(c,base),/missing or changed/);
   await rm(base,{recursive:true});await rename(base+'-away',base);
   assert.equal(await root(),before);
   await storage.setDefault(c,next);
-  assert.equal((await readHubSettings(roaming)).dataRoot,before);
-  const after=new HubStore(await root());
-  try{assert.equal(after.hubId,id);assert.equal(after.projects()[0]?.name,'fixture');}finally{after.close();}
+  const saved=await readHubSettings(roaming);
+  assert.equal(saved.dataRoot,before);
+  assert.equal(saved.requireExistingDatabase,true);
+  const start=()=>Hub.start({...saved,dataRoot:hubDataRoot(c,saved),port:0,log:()=>{},autostartRegistered:async()=>false});
+  await rename(base,base+'-away');
+  assert.throws(()=>spawnDetachedHub(['--data-root',before],before,saved.requireExistingDatabase),/original volume/);
+  await assert.rejects(start(),/original volume/);
+  await assert.rejects(lstat(base),{code:'ENOENT'});
+  await mkdir(before,{recursive:true});
+  await assert.rejects(start(),/original volume/);
+  await rm(base,{recursive:true});await rename(base+'-away',base);
+  const after=await start();
+  try{assert.equal(after.store.hubId,id);assert.equal(after.store.projects()[0]?.name,'fixture');}finally{await after.shutdown();}
 });
 
 test('a default leaves a new installation, explicit hub and remote settings alone',async t=>{

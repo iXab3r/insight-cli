@@ -7,6 +7,18 @@ import {createCliFixture} from '@eyeauras/cli-factory/testing';
 import {hubCommands} from '../src/hub/index.js';
 import {hubSettingsPath} from '../src/core/layout.js';
 import {Hub} from '../src/hub/server.js';
+import {readHubSettings,writeHubSettings} from '../src/hub/settings.js';
+
+test('only selecting another hub directory clears the existing database requirement',async t=>{
+  const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']}]});
+  const app=f.createApplication(runtime=>createCli({name:'insight-cli',applicationId:'insight-cli',description:'hub test',runtime,permissions:{categories:[]},commands:[hubCommands()]}));
+  const roaming=f.appArguments.RoamingAppDataDirectory,dataRoot=join(f.root,'original');
+  await writeHubSettings(roaming,{...await readHubSettings(roaming),port:23227,dataRoot,requireExistingDatabase:true});
+  await f.json(app,['hub','config','set','--ghidra-idle-minutes','30']);
+  assert.equal((await readHubSettings(roaming)).requireExistingDatabase,true);
+  await f.json(app,['hub','config','set','--data-root',join(f.root,'new')]);
+  assert.equal((await readHubSettings(roaming)).requireExistingDatabase,undefined);
+});
 
 test('hub config set/show, status of a running hub and stop through the command tree',async t=>{
   const f=await createCliFixture(t,{applicationId:'insight-cli',profiles:[{name:'default',permissions:['ReadOnly','Update']}]});

@@ -2,7 +2,6 @@
 import {currentIdentity} from '../runtime-identity.js';
 import {createServer,type IncomingMessage,type Server,type ServerResponse} from 'node:http';
 import {existsSync} from 'node:fs';
-import {mkdir} from 'node:fs/promises';
 import {CliError} from '@eyeauras/cli-factory';
 import {GHIDRA_IDLE_STOP_MS,HUB_API_VERSION,HUB_IDLE_EXIT_MS,ghidraBasePort,hubPaths} from '../core/layout.js';
 import {packageVersion} from '../package-version.js';
@@ -16,6 +15,7 @@ import {adminRoute,gate} from './admin.js';
 
 export interface HubOptions {
   dataRoot:string;
+  requireExistingDatabase?:boolean;
   listen:string;
   port:number;
   /**
@@ -107,7 +107,8 @@ export class Hub {
   /** Takes hub.lock and starts serving; fails when another hub owns the data root. */
   static async start(o:HubOptions):Promise<Hub>{
     o={...o,listen:listenAddress(o.listen)};
-    await mkdir(o.dataRoot,{recursive:true});
+    if(o.requireExistingDatabase&&!existsSync(hubPaths(o.dataRoot).db))
+      throw hubError('hub.unavailable',`The existing hub database at ${o.dataRoot} is unavailable. Mount its original volume before starting the hub.`);
     const lock=await acquireHubLock(hubPaths(o.dataRoot).lock);
     if(!lock)throw hubError('hub.unavailable','Another hub already runs on data root '+o.dataRoot+'.');
     let hub:Hub;

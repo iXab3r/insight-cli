@@ -65,6 +65,7 @@ export function validateHubSettings(value:unknown):HubSettings{
   if(v.hub==='remote')settings.remote=remoteAddress(v.remote);
   else if(v.remote!==undefined)settings.remote=remoteAddress(v.remote);
   if(v.dataRoot!==undefined){if(typeof v.dataRoot!=='string'||!isAbsolute(v.dataRoot))invalid('Hub data root must be an absolute path.');settings.dataRoot=resolve(v.dataRoot as string);}
+  if(settings.dataRoot&&v.requireExistingDatabase===true)settings.requireExistingDatabase=true;
   if(v.ghidraIdleMinutes!==undefined)settings.ghidraIdleMinutes=minutes(v.ghidraIdleMinutes);
   return settings;
 }

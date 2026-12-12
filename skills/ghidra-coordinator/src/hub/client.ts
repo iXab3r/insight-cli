@@ -10,7 +10,7 @@ import {pipeline} from 'node:stream/promises';
 import type {CommandContext} from '@eyeauras/cli-factory';
 import {HUB_API_VERSION,clientUserName,defaultHubDataRoot,type HubSettings} from '../core/layout.js';
 import {packageVersion} from '../package-version.js';
-import {storageDefault} from '../analysis-default.js';
+import {storageDefault,validateStorageDefault} from '../analysis-default.js';
 import {analysisDirectory} from '../analysis-storage.js';
 import {runtimeSelection} from '../runtime-selection.js';
 import type {GhidraEndpoint,HubClient,HubErrorCode,HubObject,HubObjectPage,HubProject,HubStatus,HubProjectChange,HubTarget,HubTargetChange} from './contract.js';
@@ -152,7 +152,9 @@ export function profileRuntime(c:CommandContext):HubRuntime|undefined{
 /** The configured hub data root, else the default below the installation storage base. A broken storage default is an error, never a different, empty hub. */
 export function hubDataRoot(c:Pick<CommandContext,'appArguments'>,settings:HubSettings):string{
   if(settings.dataRoot)return settings.dataRoot;
-  return defaultHubDataRoot(c.appArguments.RoamingAppDataDirectory,storageDefault(c as CommandContext)?.base,c.appArguments.AppName);
+  const binding=storageDefault(c as CommandContext);
+  if(binding)validateStorageDefault(c as CommandContext,binding);
+  return defaultHubDataRoot(c.appArguments.RoamingAppDataDirectory,binding?.base,c.appArguments.AppName);
 }
 /** Log of a hub started detached or by the OS (stdout/stderr and the hub's own log lines). */
 export const hubLogPath=(dataRoot:string)=>join(dataRoot,'hub.log');
@@ -201,9 +203,16 @@ export interface ConnectOptions {
   startTimeoutMs?:number;
 }
 /** Starts `hub run` detached in its data root; its stdout and stderr go to hub.log there. */
-export function spawnDetachedHub(args:string[],dataRoot:string){
+export function spawnDetachedHub(args:string[],dataRoot:string,requireExistingDatabase=false){
   const {executable,arguments:base}=hubCommandLine();
-  mkdirSync(dataRoot,{recursive:true});const log=openSync(hubLogPath(dataRoot),'a');
+  if(!requireExistingDatabase)mkdirSync(dataRoot,{recursive:true});
+  let log:number;
+  try{log=openSync(hubLogPath(dataRoot),'a');}
+  catch(error){
+    if(requireExistingDatabase&&(error as NodeJS.ErrnoException).code==='ENOENT')
+      throw hubError('hub.unavailable',`Hub data root ${dataRoot} is unavailable. Mount its original volume before starting the hub.`);
+    throw error;
+  }
   try{const child=spawn(executable,[...base,...args],{detached:true,cwd:dataRoot,stdio:['ignore',log,log],windowsHide:true});child.on('error',()=>{});child.unref();}
   finally{closeSync(log);}
 }
@@ -234,7 +243,7 @@ export async function connect(o:ConnectOptions):Promise<HttpHubClient>{
     // Only starting a hub needs its data root and the runtime it gets.
     const dataRoot=resolveLazy(o.dataRoot),autostart=o.autostart??platformAutostart(autostartName());
     if((await autostart.probe().catch(()=>({installed:false}))).installed)await autostart.start();
-    else (o.spawnHub??spawnDetachedHub)(hubRunArguments(o.settings,dataRoot,client.runtime),dataRoot);
+    else (o.spawnHub??spawnDetachedHub)(hubRunArguments(o.settings,dataRoot,client.runtime),dataRoot,o.settings.requireExistingDatabase&&dataRoot===o.settings.dataRoot);
     status=(await waitFor(client,s=>!!s,o.startTimeoutMs??60_000))?.status;
     if(!status)throw hubError('hub.unavailable',`The local hub did not answer on ${client.url} after it was started; see ${hubLogPath(dataRoot)}.`);
   }

@@ -147,7 +147,8 @@ Hub data root:
 while its lock is free again: a hub that started there meanwhile keeps it.
 `--keep-source` keeps it. Changing the installation storage default pins an existing local hub
 to its current directory. Keep the previous volume mounted while changing the default if the local
-hub has no explicit directory. Use `hub storage move` to relocate it explicitly.
+hub has no explicit directory. After the change, starting a pinned hub requires its existing
+`hub.db`. If the volume is offline, remount it and retry. Use `hub storage move` to relocate it.
 
 `storage migrate --directory DIR` moves the profile's analysis data, including `contexts`, `copies`
 and `version-tracking`. The hub and shared binary cache are separate. Use `storage show --usage` for size.
