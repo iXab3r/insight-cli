@@ -1,6 +1,6 @@
 Native headless merge integration
 
-native-merge-patches.ts extracts six SHA-256-pinned upstream source files from
+native-merge-patches.ts extracts nine SHA-256-pinned upstream source files from
 the selected Ghidra installation into owned compilation storage. The upstream
 sources are developed by the National Security Agency and distributed under the
 Apache License, Version 2.0 (APACHE-2.0.txt). The generated sources retain their

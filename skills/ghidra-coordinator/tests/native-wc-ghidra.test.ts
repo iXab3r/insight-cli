@@ -7,7 +7,7 @@ import {nativeInputs} from '../src/native-inputs.js';
 import {mergeAudit,type MergeAudit} from '../src/merge-audit.js';
 import {JvmNativeGhidra,nativeRuntime} from '../src/native/index.js';
 import type {NativeWorker,RepositoryRef,WorkingCopy} from '../src/native/contract.js';
-import {compileTestServer,startTestServer,tinyPe,type TestServer} from './native-wc-fixture.js';
+import {compileTestServer,startTestServer,dumpPe,tinyPe,type TestServer} from './native-wc-fixture.js';
 
 // Real Ghidra on disposable data: a no-auth Ghidra Server started here, two clients with their own user names.
 const home=process.env.INSIGHT_TEST_GHIDRA_HOME,java=process.env.INSIGHT_TEST_JAVA;
@@ -232,4 +232,63 @@ public class Deaf extends GhidraScript { public void run() throws Exception {
     assert.equal(await plate(latest,'0x401020'),'plate from bob');
     assert.equal(Object.keys(await names(latest)).length,3);
   }finally{await latest.stop();}
+});
+
+/** Two copies of one version edit the program; the second check-in must publish both edits or refuse and keep its own (#225). */
+test('a check-in never drops an edit that Ghidra would ask a person about',{skip,timeout:1_800_000},async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'insight-wc-'));
+  let server:TestServer|undefined;
+  const layers:JvmNativeGhidra[]=[];
+  t.after(async()=>{await Promise.all(layers.map(l=>l.close()));await server?.stop();await rm(directory,{recursive:true,force:true,maxRetries:5,retryDelay:500});});
+  const inputs=await nativeInputs({java,ghidraHome:home});
+  server=await startTestServer(inputs,await compileTestServer(inputs,join(directory,'server')),join(directory,'data'),PORT,REPOSITORY,join(directory,'server-home'));
+  const repo:RepositoryRef={host:'127.0.0.1',port:PORT,runtimeFingerprint:inputs.fingerprint,repository:REPOSITORY};
+  const client=async(user:string)=>{
+    const layer=new JvmNativeGhidra({...await nativeRuntime(inputs,join(directory,'helpers'),join(directory,'temp-'+user),undefined,user),heap:'512m',hostHeap:'512m'});layers.push(layer);return layer;
+  };
+  const alice=await client('alice.HOSTA'),bob=await client('bob.HOSTB');
+  const pe=join(directory,'dump.exe');await writeFile(pe,dumpPe());
+
+  // A raw import gives every .pdata function a one-byte body, which an analysis then extends.
+  const body='f.setBody(new AddressSet(toAddr(0x140001040L),toAddr(0x14000104aL)));';
+  const name=(n:string)=>`f.setName("${n}",SourceType.USER_DEFINED);`;
+  const label=(n:string)=>`currentProgram.getSymbolTable().getPrimarySymbol(toAddr(0x140002100L)).setName("${n}",SourceType.USER_DEFINED);`;
+  const start='createLabel(toAddr(0x140002100L),"start",true);f.addTag("start");';
+  const tag='currentProgram.getFunctionManager().getFunctionTagManager().getFunctionTag("start")';
+  const state=`var out=new StringBuilder("STATE");for(var g:currentProgram.getFunctionManager().getFunctions(true))out.append(" "+g.getName()+":"+g.getBody().getNumAddresses()+g.getTags());
+    for(var s:currentProgram.getSymbolTable().getSymbols(toAddr(0x140002100L)))out.append(" "+s.getName());println(out.toString());`;
+  const cases:{title:string;alice:string;bob:string;conflict:boolean}[]=[
+    {title:'body and name',alice:body,bob:name('from_bob'),conflict:true},
+    {title:'body with name and name',alice:body+name('from_alice'),bob:name('from_bob'),conflict:true},
+    {title:'overlapping bodies',alice:'f.setBody(new AddressSet(toAddr(0x140001040L),toAddr(0x140001070L)));',bob:'createFunction(toAddr(0x140001060L),"from_bob");',conflict:true},
+    {title:'label renamed twice',alice:label('from_alice'),bob:label('from_bob'),conflict:true},
+    {title:'label renamed and removed',alice:label('from_alice'),bob:'currentProgram.getSymbolTable().getPrimarySymbol(toAddr(0x140002100L)).delete();',conflict:true},
+    {title:'tag deleted and assigned',alice:tag+'.delete();',bob:'getFunctionAt(toAddr(0x140001080L)).addTag("start");',conflict:true},
+    {title:'body and another function',alice:body,bob:'getFunctionAt(toAddr(0x140001080L)).setName("from_bob",SourceType.USER_DEFINED);',conflict:false},
+  ];
+  for(const [index,c] of cases.entries()){
+    const program=`/t_case${index}.bin`,a:WorkingCopy={root:join(directory,'copies','a'+index),programPath:program},b:WorkingCopy={root:join(directory,'copies','b'+index),programPath:program};
+    const run=async(n:JvmNativeGhidra,copy:WorkingCopy,code:string)=>{
+      const w=await n.startWorker(copy,'headless');
+      try{
+        const r=await w.request('POST','/run_script_inline',{program,code:`import ghidra.app.script.GhidraScript;import ghidra.program.model.address.*;import ghidra.program.model.symbol.*;
+public class Edit extends GhidraScript { public void run() throws Exception { var f=getFunctionAt(toAddr(0x140001040L)); ${code}${state} } }`}) as {success?:boolean;console_output?:string};
+        assert.equal(r.success,true,c.title+': '+JSON.stringify(r));if(await w.changed?.())await w.save();
+        return r.console_output!.match(/STATE.*/)![0];
+      }finally{await w.stop();}
+    };
+    await alice.importPublish({repository:repo,file:pe,programPath:program,name:'dump.exe',analysis:false});
+    await alice.checkout(repo,a);await run(alice,a,start);await alice.checkin(repo,a,'start');await bob.checkout(repo,b);
+    await run(alice,a,c.alice);const mine=await run(bob,b,c.bob);
+    assert.deepEqual(await alice.checkin(repo,a,'alice'),{state:'published',version:3},c.title);
+    const second=await bob.checkin(repo,b,'bob');
+    if(c.conflict){
+      assert.equal(second.state,'conflict',c.title);
+      assert.deepEqual(brief(await bob.status(repo,b)),{version:2,latestVersion:3,modified:true},c.title);
+      assert.equal(await run(bob,b,''),mine,c.title);
+    }else{
+      assert.deepEqual(second,{state:'published',version:4},c.title);
+      const merged=await run(bob,b,'');assert.match(merged,/ FUN_140001040:11\[/,c.title);assert.match(merged,/ from_bob:/,c.title);
+    }
+  }
 });

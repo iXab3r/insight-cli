@@ -13,6 +13,9 @@ const pins=[
  ['Features/Base','ghidra/app/merge/listing/ProgramContextMergeManager.java'],
  ['Features/Base','ghidra/app/merge/listing/ExternalFunctionMerger.java'],
  ['Features/Base','ghidra/app/merge/listing/AbstractFunctionMerger.java'],
+ ['Features/Base','ghidra/app/merge/listing/FunctionMerger.java'],
+ ['Features/Base','ghidra/app/merge/listing/SymbolMerger.java'],
+ ['Features/Base','ghidra/app/merge/listing/FunctionTagListingMerger.java'],
  ['Features/Base','ghidra/app/merge/memory/MemoryMergeManager.java'],
 ] as const;
 async function entry(archive:string,name:string):Promise<string>{
@@ -76,6 +79,20 @@ export async function nativeMergeSources(home:string){
 				}`);
   }
   else if(name.endsWith('/ProgramContextMergeManager.java'))source=replace(source,'mergePanel.setTopComponent(conflictInfoPanel);','if (mergePanel != null) mergePanel.setTopComponent(conflictInfoPanel);');
+  // These mergers log a conflict they cannot display and go on, which keeps the latest version and drops the copy's edit
+  // (#225). Without a listing panel they reach showListingMergePanel, which refuses the merge.
+  else if(name.endsWith('/FunctionMerger.java')){
+   source=replace(source,'SwingUtilities.invokeAndWait(() -> listingPanel.setBottomComponent(conflictPanel));','if (listingPanel != null) SwingUtilities.invokeAndWait(() -> listingPanel.setBottomComponent(conflictPanel));');
+   source=replace(source,'SwingUtilities.invokeLater(() -> {\n\t\t\t\t// Set background color','if (listingPanel != null) SwingUtilities.invokeLater(() -> {\n\t\t\t\t// Set background color');
+  }
+  else if(name.endsWith('/SymbolMerger.java')){
+   for(const panel of ['conflictPanel','emptyConflictPanel'])source=replace(source,'\t\t\t\t\t\tlistingPanel.setBottomComponent('+panel+');','\t\t\t\t\t\tif (listingPanel != null) listingPanel.setBottomComponent('+panel+');');
+   source=replace(source,'\t\t\t\t\tlistingPanel.clearAllBackgrounds();','\t\t\t\t\tif (listingPanel == null) return;\n\t\t\t\t\tlistingPanel.clearAllBackgrounds();');
+  }
+  else if(name.endsWith('/FunctionTagListingMerger.java')){
+   source=replace(source,'\t\t\t\t\tlistingPanel.setBottomComponent(conflictPanel);','\t\t\t\t\tif (listingPanel != null) listingPanel.setBottomComponent(conflictPanel);');
+   source=replace(source,'\t\t\t\t\tlistingPanel.clearAllBackgrounds();','\t\t\t\t\tif (listingPanel == null) return;\n\t\t\t\t\tlistingPanel.clearAllBackgrounds();');
+  }
   else if(name.endsWith('/ExternalFunctionMerger.java'))for(const panel of ['conflictInfoPanel','listingConflictInfoPanel'])source=replace(source,'listingMergePanel.setTopComponent('+panel+');','if (listingMergePanel != null) listingMergePanel.setTopComponent('+panel+');');
   else if(name.endsWith('/AbstractFunctionMerger.java'))source=replace(source,'final Address entryPt, final TaskMonitor monitor) {\n\n\t\tif (conflictPanel == null) {',
    'final Address entryPt, final TaskMonitor monitor) {\n\n\t\tif (java.awt.GraphicsEnvironment.isHeadless()) {\n\t\t\tmergeManager.showListingMergePanel(entryPt);\n\t\t\tthrow new IllegalStateException("Headless function conflict was not rejected");\n\t\t}\n\n\t\tif (conflictPanel == null) {');
