@@ -317,7 +317,8 @@ public final class InsightWcOps {
         if(item==null)throw new Refusal("not_found","Program "+path+" does not exist in repository "+repository.getName());
         boolean out=file!=null&&file.isCheckedOut();ItemCheckoutStatus checkout=out?file.getCheckoutStatus():null;
         Map<String,Object> result=new LinkedHashMap<>();
-        result.put("checkedOut",out);result.put("version",out?checkout.getCheckoutVersion():0);result.put("latestVersion",item.getVersion());
+        // The version this copy holds: the server's record of it differs after an interrupted check-in or Update.
+        result.put("checkedOut",out);result.put("version",out?file.getVersion():0);result.put("latestVersion",item.getVersion());
         result.put("modified",out&&(file.modifiedSinceCheckout()||file.canRecover()));result.put("checkoutId",out?String.valueOf(checkout.getCheckoutId()):null);
         return result;
     }
