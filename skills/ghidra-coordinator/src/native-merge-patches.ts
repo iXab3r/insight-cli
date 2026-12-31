@@ -23,6 +23,8 @@ const pins=[
  ['Features/Base','ghidra/app/merge/listing/FunctionMerger.java'],
  ['Features/Base','ghidra/app/merge/listing/FunctionVariableStorageConflicts.java'],
  ['Features/Base','ghidra/app/merge/listing/SymbolMerger.java'],
+ ['Features/Base','ghidra/app/merge/listing/CodeUnitMerger.java'],
+ ['Framework/SoftwareModeling','ghidra/program/database/ProgramDBChangeSet.java'],
  ['Features/Base','ghidra/app/merge/listing/FunctionTagListingMerger.java'],
  ['Features/Base','ghidra/app/merge/listing/BookmarkMerger.java'],
  ['Features/Base','ghidra/app/merge/listing/ReferenceMerger.java'],
@@ -72,7 +74,9 @@ export async function nativeMergeSources(home:string){
    source=replace(source,'mergePanel.setTopComponent(conflictInfoPanel);','if (mergePanel != null) mergePanel.setTopComponent(conflictInfoPanel);');
    // Differences are found for whole code units, but the two change sets were compared by address: a change inside an
    // instruction by the copy did not meet the latest version's change at its start, and replaced it.
-   source=replace(source,'latestSet.intersect(mySet);','latestSet.intersect(wholeCodeUnits(mySet));');
+   // The latest version is compared for real there, not only where its change set says so: that does not list the functions
+   // and data whose type was replaced or deleted, and a rename by the copy brought the old type back.
+   source=replace(source,'latestSet.intersect(mySet);','resultSet.intersect(wholeCodeUnits(mySet));');
    // The types are merged by now. Applying a signature or data of the copy would replace the merged type of the same id by the
    // copy's, undoing what the latest version changed in it.
    source=replace(source,'\tpublic void initMergeInfo() {\n','\tpublic void initMergeInfo() {\n\t\t((ghidra.program.database.data.DataTypeManagerDB) programs[RESULT].getDataTypeManager()).keepOwnTypes = true;\n');
@@ -83,7 +87,7 @@ export async function nativeMergeSources(home:string){
 				commit = true;`);
    // Ghidra carries only the path of a renamed library, and finds external functions by the name of theirs.
    source=replace(source,'\t\t\t\tinitializeMergers();\n','\t\t\t\trenameLibraries();\n\t\t\t\tinitializeMergers();\n');
-   source=replace(source,'\t/* (non-Javadoc)\n\t * @see ghidra.app.merge.MergeResolver#getName()\n',`\tprivate AddressSet wholeCodeUnits(AddressSetView changes) {
+   source=replace(source,'\t/* (non-Javadoc)\n\t * @see ghidra.app.merge.MergeResolver#getName()\n',`\tAddressSetView wholeCodeUnits(AddressSetView changes) {
 		AddressSet whole = new AddressSet(changes);
 		for (AddressRange range : changes)
 			for (int side : new int[] { MY, LATEST })
@@ -91,7 +95,7 @@ export async function nativeMergeSources(home:string){
 					ghidra.program.model.listing.CodeUnit unit = programs[side].getListing().getCodeUnitContaining(end);
 					if (unit != null) whole.add(unit.getMinAddress(), unit.getMaxAddress());
 				}
-		return whole;
+		return SimpleDiffUtility.expandAddressSetToIncludeFullDelaySlots(programs[MY], whole);
 	}
 
 	/** Takes over the names of libraries that only the copy renamed. */
@@ -241,6 +245,8 @@ export async function nativeMergeSources(home:string){
   }
   else if(name.endsWith('/DataTypeManagerDB.java')){
    source=replace(source,'abstract public class DataTypeManagerDB implements DataTypeManager {','abstract public class DataTypeManagerDB implements DataTypeManager {\n\n\t/** Set while the listing merges: a type already here, also one from an archive, keeps its content when it is applied again. */\n\tpublic boolean keepOwnTypes;');
+   // A type the latest version replaced by another of the same name is that one now, wherever the copy still uses the old one.
+   source=replace(source,'\t\tif (sourceArchive.getSourceArchiveID().equals(getUniversalID())) {\n\t\t\t// Avoid conflict handling','\t\tDataType replaced = keepOwnTypes ? getDataType(dataType.getDataTypePath()) : null;\n\t\tif (replaced != null) return replaced;\n\n\t\tif (sourceArchive.getSourceArchiveID().equals(getUniversalID())) {\n\t\t\t// Avoid conflict handling');
    source=replace(source,'\t\t\tif (!DataTypeDB.isEquivalent(existingDataType, dataType, currentHandler) &&','\t\t\tif (!keepOwnTypes &&\n\t\t\t\t!DataTypeDB.isEquivalent(existingDataType, dataType, currentHandler) &&');
   }
   else if(name.endsWith('/FunctionVariableStorageConflicts.java')){
@@ -311,6 +317,8 @@ export async function nativeMergeSources(home:string){
 			setValue(resultList, propertyName, myList.getType(propertyName), myValue);
 		}`);
    source=replace(source,'\tprivate void setValue(Options options, String propertyName, OptionType type, Object value) {\n','\tprivate void setValue(Options options, String propertyName, OptionType type, Object value) {\n\t\tif (options.contains(propertyName) && options.getType(propertyName) != type) options.removeOption(propertyName);\n');
+   // Any two copies that ran an analysis differ in the times it took; nobody can or needs to decide that.
+   source=replace(source,'\t\t\t// my change conflicts with latest change\n','\t\t\tif (origValue == null ? myList.getObject(propertyName, null) instanceof ghidra.app.plugin.core.analysis.StoredAnalyzerTimes : origList.getObject(propertyName, null) instanceof ghidra.app.plugin.core.analysis.StoredAnalyzerTimes) return;\n\t\t\t// my change conflicts with latest change\n');
    // Options of the other types (float, enum, custom...) had no value here, so a change of one was not seen.
    source=replace(source,'\t\t\tdefault:\n\t\t\t\treturn null;','\t\t\tdefault:\n\t\t\t\treturn type.convertObjectToString(options.getObject(propertyName, null));');
    source=replace(source,'\t\t\tcase NO_TYPE:\n\t\t\tdefault:\n','\t\t\tcase NO_TYPE:\n\t\t\t\tbreak;\n\t\t\tdefault:\n\t\t\t\toptions.putObject(propertyName, type.convertStringToObject((String) value));\n');
@@ -332,6 +340,7 @@ export async function nativeMergeSources(home:string){
    source=replace(source,'\t\t\t\t\tdtms[RESULT].addDataType(myDt, DataTypeConflictHandler.DEFAULT_HANDLER);','\t\t\t\t\taddOrReplace(myDtKey, myDt, myResolvedDts);');
    source=replace(source,'\t\t\tif (equivalentDataTypeFound(myDtKey, myDt)) {\n','\t\t\tif (equivalentDataTypeFound(myDtKey, myDt)) {\n\t\t\t\tif (myResolvedDts.get(myDtKey) != null) completeNewType(myDt, myResolvedDts.get(myDtKey));\n');
    source=replace(source,'\t\t\tif (!myParentPath.equals(resultDt.getCategoryPath())) {','\t\t\tif (resultDt == null) {\n\t\t\t\tMsg.error(this, "The copy moved the type " + myDt.getPathName() + ", which the latest version replaced or deleted");\n\t\t\t}\n\t\t\telse if (!myParentPath.equals(resultDt.getCategoryPath())) {');
+   source=replace(source,'\t\tcatch (DuplicateNameException e) {\n\t\t\t// ignore - no change made\n\t\t}','\t\tcatch (DuplicateNameException e) {\n\t\t\tMsg.error(this, "Could not move the type " + dt.getPathName() + " to " + newPath + ", where the other version has one of that name");\n\t\t}');
    // A typedef whose base type is gone in the result was left out without a word.
    source=replace(source,'\t\t\t\tif (resolve(info.compID, dtm, info.ht) != null) {\n\t\t\t\t\tresolve(info.id, dtm, info.ht);\n\t\t\t\t}',`\t\t\t\tif (resolve(info.compID, dtm, info.ht) != null) {
 					resolve(info.id, dtm, info.ht);
@@ -498,6 +507,33 @@ export async function nativeMergeSources(home:string){
 				if (!same) Msg.error(this, "One version switched custom storage of the function at " + entry + " and the other changed its variables");
 			}
 `);
+  }
+  // An open program kept the tags it had published as its new ones, and brought them back when another side deleted them.
+  else if(name.endsWith('/ProgramDBChangeSet.java'))source=replace(source,'\tvoid clearAll() {\n','\tvoid clearAll() {\n\t\tchangedTagIds.clear();\n\t\taddedTagIds.clear();\n');
+  // It cleared data whose type had grown and then left out, without a word, what no longer fitted.
+  else if(name.endsWith('/CodeUnitMerger.java')){
+   source=replace(source,'\t\tupdateProgress(25);\n','\t\tupdateProgress(25);\n\t\tmyCUSet = withoutSameData(myCUSet, myPgm);\n\t\tlatestCUSet = withoutSameData(latestCUSet, latestPgm);\n');
+   // Only code units whose bytes both sides changed; the two versions are compared wherever the copy changed something.
+   source=replace(source,'conflictBytes = new AddressSet(diffLatestMy.getDifferences(byteFilter, monitor));','conflictBytes = new AddressSet(diffLatestMy.getDifferences(byteFilter, monitor).intersect(listingMergeMgr.wholeCodeUnits(latestByteSet)).intersect(listingMergeMgr.wholeCodeUnits(myByteSet)));');
+   source=replace(source,'\t\t\tcatch (CodeUnitInsertionException exc) {\n\t\t\t}','\t\t\tcatch (CodeUnitInsertionException exc) {\n\t\t\t\tMsg.error(this, "The code unit at " + cu.getMinAddress() + " (" + cu + ") does not fit into the merged program: " + exc.getMessage());\n\t\t\t}');
+   source=replace(source,'\tprivate void getByteSets(TaskMonitor monitor)',`\t/** A data unit whose type was only edited is the same unit: the types are merged by now. */
+	private AddressSetView withoutSameData(AddressSetView changed, Program side) {
+		AddressSet left = new AddressSet(changed);
+		for (Data now : side.getListing().getDefinedData(changed, true)) {
+			Data was = originalPgm.getListing().getDefinedDataAt(now.getMinAddress());
+			if (was == null || now.getDataType() instanceof BuiltInDataType) continue;
+			long id = side.getDataTypeManager().getID(now.getDataType());
+			if (id != originalPgm.getDataTypeManager().getID(was.getDataType()) || !java.util.Arrays.equals(now.getNames(), was.getNames())) continue;
+			boolean same = true;
+			for (String name : now.getNames()) same &= java.util.Objects.equals(now.getValue(name), was.getValue(name));
+			Data merged = resultPgm.getListing().getDefinedDataAt(now.getMinAddress());
+			boolean there = now.getLength() <= was.getLength() || merged != null && merged.getLength() == now.getLength();
+			if (same) left.delete(now.getMinAddress(), there ? now.getMaxAddress() : was.getMaxAddress());
+		}
+		return left;
+	}
+
+	private void getByteSets(TaskMonitor monitor)`);
   }
   else if(name.endsWith('/SymbolMerger.java')){
    source=replace(source,'\t\t\t\taddSymbol(mySym);\n','\t\t\t\taddSymbol(mySym);\n\t\t\t\tSymbol added = getResultSymbolFromMySymbol(mySym);\n\t\t\t\tif (added != null && mySym.isPinned()) added.setPinned(true);\n');

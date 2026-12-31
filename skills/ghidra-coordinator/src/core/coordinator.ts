@@ -491,12 +491,12 @@ export class Coordinator {
         let result:T|undefined;
         // A refused native merge can leave Ghidra objects open in the worker, and one that failed half-way an open program
         // that no longer matches its file: the worker stops (its copy keeps the work, saved above) and the next call starts
-        // another. A conflict in the GUI was shown to the person there, whose window stays.
+        // another. A failed step is repeated on the closed copy. A conflict in the GUI was shown to the person there, whose window stays.
         try{result=await inWorker(current.worker,ref);}
         catch(error){
           const code=(error as {code?:string}).code;
           if(code==='native.failed'||code==='coordinator.conflict'&&current.mode!=='gui')await this.stopWorker(s,code==='native.failed').catch(()=>{});
-          throw error;
+          if(code!=='native.failed')throw error;
         }
         if(result!==undefined)return result;
         progress?.('reopen');
@@ -534,14 +534,21 @@ export class Coordinator {
       }
       return outcome as {state:'published'|'unchanged';version:number;notes?:string[]};
     };
+    let failed=false;
     return this.nativeInContext(s,async(native,ref,copy)=>{
       progress?.('host');
-      return published(await native.checkin(ref,copy,comment));
+      try{return published(await native.checkin(ref,copy,comment));}
+      catch(error){
+        // The server may have made the version before the answer was lost: repeated at once, before the next edit, the
+        // check-in finds it. A worker's failed one is repeated here already.
+        if(failed||(error as {code?:unknown}).code!=='native.failed')throw error;
+        return published(await native.checkin(ref,copy,comment));
+      }
     },false,async(worker,ref)=>{
       // Merging keeps the context: the worker publishes from its open program and goes on serving it.
       progress?.('worker');
-      const outcome=await worker.checkin?.(ref,comment);
-      return outcome&&published(outcome);
+      try{const outcome=await worker.checkin?.(ref,comment);return outcome&&published(outcome);}
+      catch(error){failed=true;throw error;}
     },false,saved);
   }
   /** Merges newer server versions into the working copy. */

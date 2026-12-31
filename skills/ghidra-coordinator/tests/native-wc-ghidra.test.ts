@@ -259,6 +259,26 @@ public class Tables extends GhidraScript { public void run() throws Exception { 
     assert.equal(await plate(latest,'0x401020'),'plate from bob');
     assert.equal(Object.keys(await names(latest)).length,3);
   }finally{await latest.stop();}
+
+  // A lost answer again, and Alice edits on before the next merge. Alone, that merge publishes the later edits on top.
+  const lose=async(comment:string,version:number)=>{
+    const kept=join(directory,'before-'+version);await edit(alice,e,w=>setPlate(w,'0x401000',comment));await cp(e.root,kept,{recursive:true});
+    assert.deepEqual(await alice.checkin(repo,e,comment),{state:'published',version});
+    await rm(e.root,{recursive:true,force:true});await cp(kept,e.root,{recursive:true});
+  };
+  await lose('published',16);await edit(alice,e,w=>setPlate(w,'0x401000','later'));
+  await assert.rejects(alice.update(repo,e),(error:{code?:string;message?:string})=>error.code==='native.modified'&&/Run merge/.test(error.message!));
+  assert.deepEqual(await alice.checkin(repo,e,'later'),{state:'published',version:17});
+  assert.deepEqual(await alice.checkin(repo,e,'later'),{state:'unchanged',version:17});
+  // Untouched since, an Update takes it over.
+  await lose('taken over',18);const taken=await alice.update(repo,e);assert.ok(taken.state!=='conflict');assert.deepEqual([taken.state,taken.version],['updated',18]);
+  // With a version of Bob after it a merge would bring back what Bob changed in Alice's published edits.
+  await lose('published again',19);await edit(alice,e,w=>setPlate(w,'0x401010','later'));
+  await bob.update(repo,f);await edit(bob,f,w=>setPlate(w,'0x401000','changed by bob'));
+  assert.deepEqual(await bob.checkin(repo,f,'on top'),{state:'published',version:20});
+  for(const step of [()=>alice.checkin(repo,e,'later'),()=>alice.update(repo,e)])
+    await assert.rejects(step,(error:{code?:string;message?:string})=>error.code==='native.modified'&&/published version 19, .* in a new session/.test(error.message!));
+  assert.deepEqual(brief(await alice.status(repo,e)),{version:18,latestVersion:20,modified:true});
 });
 
 /** Two copies of one version edit the program; the second check-in must publish both edits or refuse and keep its own (#225). */
@@ -293,6 +313,7 @@ test('a check-in never drops an edit that Ghidra would ask a person about',{skip
   const bookmark=(category:string)=>`currentProgram.getBookmarkManager().setBookmark(toAddr(0x140002100L),"Note","${category}","${category}");`;
   const type=(name:string)=>`currentProgram.getDataTypeManager().getDataType("/${name}")`;
   const structure=(name:string,field:string)=>`{var made=new ghidra.program.model.data.StructureDataType("${name}",0);made.add(new ghidra.program.model.data.IntegerDataType(),"${field}",null);currentProgram.getDataTypeManager().addDataType(made,null);}`;
+  const analyzed=(time:number)=>`{var times=new ghidra.app.plugin.core.analysis.StoredAnalyzerTimes();times.addTime("analyzer",${time});ghidra.app.plugin.core.analysis.StoredAnalyzerTimes.setStoredAnalyzerTimes(currentProgram,times);}`;
   const cases:{title:string;alice:string;bob:string;conflict?:RegExp;back?:string;start?:string;notes?:RegExp;unchanged?:boolean;check?:string[]}[]=[
     {title:'body and name',alice:body,bob:name('from_bob'),conflict:/ conflict/},
     {title:'body with name and name',alice:body+name('from_alice'),bob:name('from_bob'),conflict:/Function conflict at 140001040 /},
@@ -333,6 +354,14 @@ test('a check-in never drops an edit that Ghidra would ask a person about',{skip
       check:['"from bob".equals('+tag+'.getComment())','getFunctionAt(toAddr(0x140001080L)).getTags().size()==1']},
     {title:'moved by both',start:'currentProgram.getSymbolTable().createClass(null,"C",SourceType.USER_DEFINED);currentProgram.getSymbolTable().createClass(null,"D",SourceType.USER_DEFINED);',
       alice:'f.setParentNamespace(currentProgram.getSymbolTable().getNamespace("C",null));',bob:'f.setParentNamespace(currentProgram.getSymbolTable().getNamespace("D",null));f.setNoReturn(true);',conflict:/Symbol conflict at 140001040 /},
+    // The change set does not list the function whose type Alice replaced. Both copies ran an analysis.
+    {title:'renamed function of a replaced type',start:body+structure('S','a')+structure('T','t')+`f.setReturnType(currentProgram.getDataTypeManager().getPointer(${type('S')}),SourceType.USER_DEFINED);`,
+      alice:`currentProgram.getDataTypeManager().replaceDataType(${type('S')},${type('T')},false);`+analyzed(1),bob:name('from_bob')+analyzed(2),
+      check:['f.getReturnType().getName().equals("T *")',type('S')+'==null']},
+    {title:'type replaced by an existing one',start:body+structure('S','a')+structure('T','t'),alice:'setEOLComment(toAddr(0x140002100L),"alice note");',
+      bob:`currentProgram.getDataTypeManager().replaceDataType(${type('S')},${type('T')},false);`+other,notes:/These types are back, with their uses: \/S\. /},
+    {title:'data behind a type that grew',start:structure('S','a'),alice:'((ghidra.program.model.data.Structure)'+type('S')+').add(new ghidra.program.model.data.IntegerDataType(),"from_alice",null);',
+      bob:`createData(toAddr(0x140002130L),${type('S')});createDWord(toAddr(0x140002134L));`,conflict:/The code unit at 14000213[04] .* does not fit into the merged program/},
     {title:'equate renamed',start:'currentProgram.getEquateTable().createEquate("OLD",4).addReference(toAddr(0x140001040L),0);',alice:'setEOLComment(toAddr(0x140002100L),"alice note");',
       bob:'currentProgram.getEquateTable().getEquate("OLD").renameEquate("NEW");',conflict:/does not carry these equate changes of the copy: added NEW = 4 at 140001040 operand 0 removed OLD = 4 /},
   ];

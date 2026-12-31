@@ -50,8 +50,11 @@ public class InsightWcMerge extends ProgramMultiUserMergeManager {
         }
         @Override public boolean merge(TaskMonitor monitor)throws CancelledException {
             if(!super.merge(monitor))return false;
-            leftOut(versions[0],versions[1],versions[2],versions[3]);return true;
+            merged(versions[0],leftOut(versions[0],versions[1],versions[2],versions[3]));return true;
         }
+    }
+    private static void merged(Program result,List<String> notes){
+        InsightWcOps.merged.set(new InsightWcOps.Merged(((ghidra.framework.data.DomainObjectAdapterDB)result).isChanged(),notes));
     }
     private static String describe(JComponent component){
         StringBuilder text=new StringBuilder();ArrayDeque<java.awt.Component> pending=new ArrayDeque<>();pending.add(component);
@@ -76,10 +79,11 @@ public class InsightWcMerge extends ProgramMultiUserMergeManager {
     }
     @Override public boolean merge(TaskMonitor monitor) throws CancelledException {
         if (!java.awt.GraphicsEnvironment.isHeadless()) throw new IllegalStateException("Headless native merge only");
+        if(InsightWcOps.noMerge.get())throw new InsightWcOps.LostEdits();
         Msg.setErrorLogger(LOGGER);var messages=new Reported();reported.set(messages);
         try{resolve(monitor,messages);}finally{reported.remove();}
         messages.notes.addAll(leftOut(versions[3],versions[0],versions[2],versions[1]));
-        InsightWcOps.merged.set(new InsightWcOps.Merged(((ghidra.framework.data.DomainObjectAdapterDB)versions[3]).isChanged(),messages.notes));
+        merged(versions[3],messages.notes);
         mergeCompleted=true;
         return true;
     }
@@ -149,6 +153,15 @@ public class InsightWcMerge extends ProgramMultiUserMergeManager {
             int transaction=result.startTransaction("Deleted property maps");
             try{for(String name:deleted)result.getUsrPropertyManager().removePropertyMap(name);}finally{result.endTransaction(transaction,true);}
         }
+        // Ghidra records the replacement of a type by another existing one as a consequence, not as a change of the copy.
+        var replaced=new TreeSet<String>();var types=original.getDataTypeManager();
+        for(var all=types.getAllDataTypes();all.hasNext();){
+            var type=all.next();if(type instanceof ghidra.program.model.data.Pointer||type instanceof ghidra.program.model.data.Array||type instanceof ghidra.program.model.data.BuiltInDataType)continue;
+            long id=types.getID(type);
+            if(mine.getDataTypeManager().getDataType(id)==null&&latest.getDataTypeManager().getDataType(id)!=null&&result.getDataTypeManager().getDataType(id)!=null)replaced.add(type.getPathName());
+        }
+        if(!replaced.isEmpty())notes.add("Ghidra's merge does not carry the replacement of a type by another one that already existed. These types are back, with their uses: "+
+            some(replaced)+". Replace them again and merge at once");
         var remade=new TreeSet<String>();var were=original.getFunctionManager().getFunctionTagManager();
         for(var tag:mine.getFunctionManager().getFunctionTagManager().getAllFunctionTags())
             if(were.getFunctionTag(tag.getId())==null&&result.getFunctionManager().getFunctionTagManager().getFunctionTag(tag.getName())==null)remade.add(tag.getName());

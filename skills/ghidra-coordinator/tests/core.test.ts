@@ -502,12 +502,16 @@ test('failed close restores idle timeout for the retained worker',async t=>{
   assert.equal((await a.status(s)).worker,'stopped');
 });
 
-test('a merge that failed inside the worker stops it, and the next one runs on the closed copy',async t=>{
+test('a merge that failed is repeated at once on the closed copy',async t=>{
   const w=await world(t),a=w.machine('a'),s=await a.open({file:w.file.path,session:'new'});
   const worker=[...w.native.workers.values()][0]!;
   worker.checkin=async()=>{throw Object.assign(Error('half-way'),{code:'native.failed'});};
-  await assert.rejects(a.merge(s),/half-way/);assert.equal(worker.running,false);
-  assert.equal((await a.merge(s)).state,'unchanged');
+  // A lost answer: the server may hold the version, so the copy asks again before the next edit.
+  let calls=0;const checkin=w.native.checkin.bind(w.native);
+  w.native.checkin=async(...args)=>{calls++;return checkin(...args);};
+  assert.equal((await a.merge(s)).state,'unchanged');assert.deepEqual([worker.running,calls],[false,1]);
+  w.native.checkin=async()=>{calls++;throw Object.assign(Error('no answer'),{code:'native.failed'});};
+  await assert.rejects(a.merge(s),/no answer/);assert.equal(calls,3);
 });
 
 for(const stage of ['checkout','start','merge','conflict'])test('first import recovery after '+stage,async t=>{

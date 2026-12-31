@@ -22,7 +22,7 @@ import javax.swing.SwingUtilities;
  * and exits, so a worker never outlives its owner. stdout carries one `INSIGHT_WC_READY <json>` line.
  * Other stdin lines are requests `{"operation":"checkin"|"update",host,port,repository[,comment]}`, answered in order by one
  * `INSIGHT_WC_REPLY <json>` line each: native check-in and Update run on the open program, which Ghidra moves onto the
- * new version itself, so nothing is reopened. `{"state":"reopen"}` means this worker cannot (another repository address,
+ * new version itself; a headless worker then opens it again if that version holds edits of others. `{"state":"reopen"}` means this worker cannot (another repository address,
  * a lost check-in, an open transaction): the owner stops it and repeats the request through InsightWcOps.
  * A request with a `cancelKey` is cancelled by a `{"cancel":key}` line (#220): its monitor reports cancelled.
  * Args: <request json> with root, programPath, bridgePort and mode.
@@ -94,8 +94,9 @@ public final class InsightWcWorker {
             // (the next table number, bookmark types, register values), and later edits would overwrite published tables.
             int now=InsightWcOps.localItem(project,path).getCheckoutVersion();
             boolean own="published".equals(result.get("state"))&&now==before+1;
-            if(reopen!=null&&now>before&&!own)reopen.run(InsightWcOps.file(project,path));
-            return result;
+            if(reopen==null||now==before||own)return result;
+            reopen.run(InsightWcOps.file(project,path));
+            result=new LinkedHashMap<>(result);result.put("reopened",true);return result;
         }catch(FileInUseException busy){return InsightWcOps.reopen("file-in-use");}
     }
     /** The running request's cancel key and flag; keys cancelled before their request started. */

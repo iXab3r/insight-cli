@@ -439,7 +439,8 @@ ledger operations `list`, `show` and `set`.
 **Publish and refresh.** Unchanged: one context and checkout per agent, `merge` checks in,
 refresh updates, Ghidra's multi-user merge resolves conflicts. Machines differ only by user name.
 A running worker saves its program and runs the check-in or Update on it, as Ghidra's GUI does: Ghidra moves
-the open program onto the new version, so the context keeps serving without a reopen. When the worker
+the open program onto the new version, so the context keeps serving; a headless worker opens the program
+again (well under a second) when that version holds edits of others. When the worker
 cannot (another repository address, a check-in whose reply was lost, an open transaction), it is
 stopped and the step runs on the closed working copy.
 
