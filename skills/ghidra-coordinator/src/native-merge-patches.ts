@@ -11,6 +11,9 @@ const pins=[
  ['Features/Base','ghidra/app/merge/listing/ListingMergeManager.java'],
  ['Framework/Project','ghidra/framework/data/GhidraFileData.java'],
  ['Framework/FileSystem','ghidra/framework/store/local/LocalDatabaseItem.java'],
+ ['Framework/DB','db/MasterTable.java'],
+ ['Framework/SoftwareModeling','ghidra/program/database/bookmark/BookmarkDBManager.java'],
+ ['Framework/SoftwareModeling','ghidra/program/database/bookmark/BookmarkDBAdapterV3.java'],
  ['Features/Base','ghidra/app/merge/listing/ProgramContextMergeManager.java'],
  ['Features/Base','ghidra/app/merge/listing/RegisterMergeManager.java'],
  ['Features/Base','ghidra/app/merge/listing/AbstractListingMerger.java'],
@@ -171,6 +174,33 @@ export async function nativeMergeSources(home:string){
 
 	@Override
 	public void updateCheckout(FolderItem item, int checkoutVersion) throws IOException {`);
+  // An open program that Ghidra moved onto a newer version went on counting tables and bookmark types from its old one: a
+  // table or type made next took the number of one the other version had added, and the published database lost that.
+  // Headless workers open the program again; this is for a GUI.
+  else if(name.endsWith('/MasterTable.java'))source=replace(source,'\t\ttableRecords = trList.toArray(new TableRecord[trList.size()]);\n\t\treturn tableRecords;','\t\ttableRecords = trList.toArray(new TableRecord[trList.size()]);\n\t\tif (tableRecords.length > 0) nextTableNum = Math.max(nextTableNum, tableRecords[tableRecords.length - 1].getTableNum() + 1);\n\t\treturn tableRecords;');
+  else if(name.endsWith('/BookmarkDBManager.java'))source=replace(source,'\tprivate void refreshBookmarkTypes() {\n',`\tprivate void refreshBookmarkTypes() {
+		try {
+			for (DBRecord record : bookmarkTypeAdapter.getRecords()) {
+				int typeId = (int) record.getKey();
+				String name = record.getString(BookmarkTypeDBAdapter.TYPE_NAME_COL);
+				BookmarkTypeDB known = (BookmarkTypeDB) typesArray.get(typeId);
+				if (known != null && known.getTypeString().equals(name)) continue;
+				BookmarkTypeDB type = new BookmarkTypeDB(typeId, name);
+				typesByName.put(name, type);
+				typesArray.put(typeId, type);
+			}
+		}
+		catch (IOException e) {
+			dbError(e);
+		}
+`);
+  else if(name.endsWith('/BookmarkDBAdapterV3.java'))source=replace(source,'\tvoid reloadTables() {\n',`\tvoid reloadTables() {
+		int count = tables.length;
+		for (Table table : dbHandle.getTables())
+			if (table.getName().matches(BOOKMARK_TABLE_NAME + "\\\\d+"))
+				count = Math.max(count, Integer.parseInt(table.getName().substring(BOOKMARK_TABLE_NAME.length())) + 1);
+		tables = java.util.Arrays.copyOf(tables, count);
+`);
   else if(name.endsWith('/ProgramContextMergeManager.java'))source=replace(source,'mergePanel.setTopComponent(conflictInfoPanel);','if (mergePanel != null) mergePanel.setTopComponent(conflictInfoPanel);');
   else if(name.endsWith('/RegisterMergeManager.java')){
    source=replace(source,'\t\tlistingMergePanel.setTopComponent(conflictInfoPanel);','\t\tif (listingMergePanel != null) listingMergePanel.setTopComponent(conflictInfoPanel);');

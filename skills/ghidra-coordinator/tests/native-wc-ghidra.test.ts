@@ -236,6 +236,22 @@ public class Deaf extends GhidraScript { public void run() throws Exception {
     assert.deepEqual(await alice.checkin(repo,e,'another'),{state:'published',version:13});
     assert.deepEqual(await wf.update!(repo),{state:'updated',version:13});
     assert.equal(await plate(wf,'0x401000'),'another plate');
+    // Alice's bookmark is a new database table and bookmark type. Bob's open program takes that version in and then makes
+    // tables of its own: neither may take the other's number, which would destroy Alice's.
+    const script=(body:string)=>({code:`import ghidra.app.script.GhidraScript;
+public class Tables extends GhidraScript { public void run() throws Exception { ${body} } }`});
+    const run=async(w:NativeWorker,body:string)=>{const r=await w.request('POST','/run_script_inline',{program:PROGRAM,...script(body)}) as {success?:boolean};assert.equal(r.success,true,JSON.stringify(r));};
+    const bookmark=(type:string,address:string)=>`currentProgram.getBookmarkManager().setBookmark(toAddr(0x${address}L),"${type}","c","by ${type}");`;
+    await alice.update(repo,e);await edit(alice,e,w=>run(w,bookmark('Analysis','401000')));
+    assert.deepEqual(await alice.checkin(repo,e,'new table'),{state:'published',version:14});
+    assert.deepEqual(await wf.update!(repo),{state:'updated',version:14});
+    await run(wf,bookmark('Note','401010')+'currentProgram.getUsrPropertyManager().createStringPropertyMap("bob").add(toAddr(0x401010L),"v");');await wf.save();
+    assert.deepEqual(await wf.checkin!(repo,'more tables'),{state:'published',version:15});
+    assert.deepEqual(await alice.update(repo,e),{state:'updated',version:15});
+    const reader=await alice.startWorker(e,'headless');
+    try{await run(reader,`var all=new java.util.TreeSet<String>();currentProgram.getBookmarkManager().getBookmarksIterator().forEachRemaining(b->all.add(b.getTypeString()+b.getAddress()+b.getComment()));
+      if(!all.toString().equals("[Analysis00401000by Analysis, Note00401010by Note]"))throw new Exception(all.toString());
+      if(!"v".equals(currentProgram.getUsrPropertyManager().getStringPropertyMap("bob").getString(toAddr(0x401010L))))throw new Exception("map");`);}finally{await reader.stop();}
   }finally{await wf.stop();}
   const latest=await alice.startWorker(e,'headless');
   try{

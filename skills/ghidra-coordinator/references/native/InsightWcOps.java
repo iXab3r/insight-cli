@@ -124,7 +124,9 @@ public final class InsightWcOps {
         if(!program.isChanged())return;
         restartFailedPreSave((ProgramDB)program);
         // As GhidraMCP's save did: analysis first, and a transaction in progress (GUI, a script) is waited out.
-        AutoAnalysisManager.getAnalysisManager(program).waitForAnalysis(null,MONITOR);
+        // Finished analysis writes its times into the program, which needs a transaction.
+        int analysis=program.startTransaction("Analysis");
+        try{AutoAnalysisManager.getAnalysisManager(program).waitForAnalysis(null,MONITOR);}finally{program.endTransaction(analysis,true);}
         for(int attempt=1;;attempt++){
             try{program.save(comment,MONITOR);return;}
             catch(IOException failure){
@@ -357,6 +359,24 @@ public final class InsightWcOps {
             if(version.getVersion()>base&&user.equals(version.getUser())&&version.getComment()!=null&&version.getComment().endsWith(marker))return version.getVersion();
         return 0;
     }
+    /**
+     * The same, for a copy edited again since: the version then holds an earlier state of this copy, and an edit taken back
+     * after it would count as no change. Without a merge in it the version is exactly the state the copy had, so the copy is
+     * recorded as based on it. A merged one cannot be: the note says so.
+     */
+    static String takeLostCheckin(Project project,RepositoryAdapter repository,DomainFile file,ghidra.framework.store.FolderItem local,ItemCheckoutStatus server)throws Exception {
+        int base=local.getCheckoutVersion();if(base>=server.getCheckoutVersion())return null;
+        String user=repository.getUser().getName();
+        var marked=java.util.regex.Pattern.compile(java.util.regex.Pattern.quote("[insight checkout "+server.getCheckoutId()+" local ")+"(\\d+)\\]$");
+        for(var version:file.getVersionHistory()){
+            var mark=version.getComment()==null?null:marked.matcher(version.getComment());
+            if(version.getVersion()<=base||!user.equals(version.getUser())||mark==null||!mark.find())continue;
+            int state=Integer.parseInt(mark.group(1));if(state==local.getCurrentVersion())return null;
+            if(version.getVersion()==base+1){local.setCheckout(server.getCheckoutId(),local.isCheckedOutExclusive(),version.getVersion(),state);project.getProjectData().refresh(true);return null;}
+            return "An earlier merge published version "+version.getVersion()+" of this copy and its answer was lost. If you took back an edit since then, it is still published: check it.";
+        }
+        return null;
+    }
     /** A stage left this long is an interrupted import; a younger one may belong to a concurrent import of the same user. */
     static final long STALE_STAGE_MS=3_600_000L;
 
@@ -471,14 +491,16 @@ public final class InsightWcOps {
     static Map<String,Object> checkin(Project project,RepositoryAdapter repository,DomainFile file,String path,String comment,boolean inUse)throws Exception {
         merged.remove();
         var server=file.getCheckoutStatus();long id=server.getCheckoutId();int latest=file.getLatestVersion();
-        if(!file.modifiedSinceCheckout())return Map.of("state","unchanged","version",server.getCheckoutVersion());
-        var local=localItem(project,path);int localBase=local.getCheckoutVersion();
+        var local=localItem(project,path);
+        if(!file.modifiedSinceCheckout())return Map.of("state","unchanged","version",local.getCheckoutVersion());
+        // An open program keeps counting its changes from the old base.
+        if(inUse&&local.getCheckoutVersion()<server.getCheckoutVersion())return reopen("previous-publication");
+        String earlier=takeLostCheckin(project,repository,file,local,server);int localBase=local.getCheckoutVersion();
         String marker=checkinMarker(id,local.getCurrentVersion());
         // The server advances this checkout's record when it creates the version, before replying.
         int lost=localBase<server.getCheckoutVersion()?lostCheckin(file,localBase,repository.getUser().getName(),marker):0;
         if(lost>0){
             phase("previousPublication",Map.of("version",lost,"baseVersion",localBase));
-            if(inUse)return reopen("previous-publication");
             // The server holds this exact content as version `lost`: take a fresh checkout of the latest version instead of publishing it again.
             undoCheckout(project,file,path);checkout(project,repository,file(project,path),path);
             return versionResult("published",lost,lost==localBase+1?null:
@@ -507,14 +529,21 @@ public final class InsightWcOps {
         // Ghidra's merge does not carry them. The version number does not tell: another client's check-in raises it too.
         int published=file.getCheckoutStatus().getCheckoutVersion();var merge=merged.get();
         boolean created=merge==null?published>latest:merge.changed();
-        return versionResult(created?"published":"unchanged",published,created?null:nothingLeft(published));
+        return versionResult(created?"published":"unchanged",published,created?earlier:nothingLeft(published));
     }
     /** Native Update of the copy's checkout to the latest version; an open, saved program is moved onto it by Ghidra. */
-    static Map<String,Object> update(Project project,RepositoryAdapter repository,DomainFile file,String path)throws Exception {
+    static Map<String,Object> update(Project project,RepositoryAdapter repository,DomainFile file,String path,boolean inUse)throws Exception {
         // The version is asked from the server: the open project learns of a new one a moment later than its publisher.
         int base=localItem(project,path).getCheckoutVersion();var latest=repository.getItem(parent(path),leaf(path));
         if(latest==null)throw new Refusal("not_found","Program "+path+" does not exist in repository "+repository.getName());
         if(base>=latest.getVersion())return Map.of("state","current","version",base);
+        String earlier=null;
+        if(file.modifiedSinceCheckout()){
+            var local=localItem(project,path);var server=file.getCheckoutStatus();
+            if(inUse&&base<server.getCheckoutVersion())return reopen("previous-publication");
+            earlier=takeLostCheckin(project,repository,file,local,server);base=local.getCheckoutVersion();
+            if(base>=latest.getVersion())return versionResult("current",base,earlier);
+        }
         if(file.getLatestVersion()<latest.getVersion()){project.getProjectData().refresh(true);file=file(project,path);}
         dropFailedMerge(project,file);merged.remove();boolean edited=file.modifiedSinceCheckout();
         try{file.merge(false,MONITOR);}
@@ -524,7 +553,7 @@ public final class InsightWcOps {
         }
         int now=localItem(project,path).getCheckoutVersion();
         if(now==base)return conflictResult(CANCELLED);
-        return versionResult("updated",now,edited&&!file.modifiedSinceCheckout()?nothingLeft(now):null);
+        return versionResult("updated",now,edited&&!file.modifiedSinceCheckout()?nothingLeft(now):earlier);
     }
     private static final InsightWcMerge.Unresolved CANCELLED=new InsightWcMerge.Unresolved("the merge was cancelled in Ghidra's window");
     private static String nothingLeft(int version){
@@ -613,7 +642,7 @@ public final class InsightWcOps {
                 if(!file.isCheckedOut())throw new Refusal("invalid","The working copy has no checkout");
                 var local=localFiles(project,Path.of(text(q,"root")),path,true);if(!local.isEmpty())throw holdsLocalFiles(local);
                 if(file.modifiedSinceCheckout()||file.canRecover())throw new Refusal("modified","The working copy has unpublished changes");
-                var updated=update(project,repository,file,path);
+                var updated=update(project,repository,file,path,false);
                 if(updated.get("state").equals("conflict"))throw new Refusal("invalid","Ghidra could not update the working copy");
                 return status(repository,file,path);
             }
@@ -624,7 +653,7 @@ public final class InsightWcOps {
             }
             recover(file);
             if(operation.equals("checkin"))return checkin(project,repository,file,path,text(q,"comment"),false);
-            if(operation.equals("update"))return update(project,repository,file,path);
+            if(operation.equals("update"))return update(project,repository,file,path,false);
             require(operation.equals("checkout")||operation.equals("discard"),"Unknown operation "+operation);
             return status(repository,file,path);
         }finally{

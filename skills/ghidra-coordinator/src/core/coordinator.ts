@@ -111,8 +111,9 @@ export class Coordinator {
       if(this.queues.get(key)===task){
         this.queues.delete(key);
         // Only a drained queue is idle. A failed save also leaves its worker eligible for a later stop.
+        // In a GUI worker a person may be at work, whose steps are not commands: it stays until closed.
         const entry=this.running.get(key);
-        if(entry){
+        if(entry&&entry.mode!=='gui'){
           const timer=setTimeout(()=>{
             if(entry.timer===timer)void this.ordered(s,()=>this.stopWorker(s)).catch(()=>{});
           },(this.o.idleMinutes??15)*60_000);
@@ -512,7 +513,7 @@ export class Coordinator {
   private conflict(s:Scope,result:{conflicts:number;summary:string},action:string):never {
     return failure('coordinator.conflict',action+' found a conflict: '+result.summary+(/[.!?]$/.test(result.summary)?'':'.')+' `Checked Out` is this copy, `Latest` the published version, `Original` the version both started from. '+
       'The working copy keeps all its changes and nothing was published. Set this one item back to its `Original` value and run ghidra merge again: the rest is published. Then make your edit of this item again if it should replace the published one. '+
-      'Setting back does not help for an item this copy deleted and for the program tree: made again, it is a new item. Then a person resolves the conflict in Ghidra (session mode gui), or you note every edit of the copy, run ghidra changes discard and make them again; '+
+      'Setting back does not help for an item this copy deleted and for the program tree: made again, it is a new item. Then a person resolves the conflict in a Ghidra window (ghidra open --mode gui), or you note every edit of the copy, run ghidra changes discard and make them again; '+
       'discard drops all of them, also those ghidra changes compare does not list.',{...s,state:'conflict',conflicts:result.conflicts,summary:result.summary});
   }
 

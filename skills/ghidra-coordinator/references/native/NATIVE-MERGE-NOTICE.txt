@@ -19,6 +19,8 @@ What the changes do:
   through Ghidra's DB save API so its cumulative change files exist, and is then recorded as clean at the exact merged
   version without replacing the checkout or inventing native edits. A check-in without a merge records exactly the
   version it created.
+- MasterTable, BookmarkDBManager, BookmarkDBAdapterV3: an open program moved onto a newer version counts on from the
+  tables and bookmark types of that version, so that later edits do not overwrite published tables.
 
 What Ghidra's merge cannot carry refuses the merge: a renamed equate or one placed by the decompiler, a deleted property
 map, a tag deleted and made again, tags and comments of external functions. A GUI worker keeps Ghidra's own merge window.
