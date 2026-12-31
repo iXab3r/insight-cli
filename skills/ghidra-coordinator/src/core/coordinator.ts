@@ -488,10 +488,15 @@ export class Coordinator {
       if(inWorker&&current){
         if(!saved){progress?.('saving');await current.worker.save();}
         let result:T|undefined;
-        // A refused native merge can leave Ghidra objects open in the worker: it stops (its copy keeps the work), and
-        // resolving goes through discard or the GUI, which start their own.
+        // A refused native merge can leave Ghidra objects open in the worker, and one that failed half-way an open program
+        // that no longer matches its file: the worker stops (its copy keeps the work, saved above) and the next call starts
+        // another. A conflict in the GUI was shown to the person there, whose window stays.
         try{result=await inWorker(current.worker,ref);}
-        catch(error){if((error as {code?:string}).code==='coordinator.conflict')await this.stopWorker(s).catch(()=>{});throw error;}
+        catch(error){
+          const code=(error as {code?:string}).code;
+          if(code==='native.failed'||code==='coordinator.conflict'&&current.mode!=='gui')await this.stopWorker(s,code==='native.failed').catch(()=>{});
+          throw error;
+        }
         if(result!==undefined)return result;
         progress?.('reopen');
       }

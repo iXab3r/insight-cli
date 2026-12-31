@@ -188,7 +188,10 @@ public final class InsightWcOps {
     static final class Manager extends DefaultProjectManager {Manager(){super();}}
     static final class Factory extends ghidra.program.database.GhidraProgramMultiUserMergeManagerFactory {
         @Override protected DomainObjectMergeManager doGetMergeManager(DomainObject result,DomainObject mine,DomainObject original,DomainObject latest){
-            return new InsightWcMerge((Program)result,(Program)mine,(Program)original,(Program)latest,((ProgramDB)latest).getChanges(),((ProgramDB)mine).getChanges());
+            // A GUI worker keeps Ghidra's own merge window: it resolves conflicts, for a check-in here and for the person in it.
+            return ghidra.util.SystemUtilities.isInHeadlessMode()
+                ?new InsightWcMerge((Program)result,(Program)mine,(Program)original,(Program)latest,((ProgramDB)latest).getChanges(),((ProgramDB)mine).getChanges())
+                :new InsightWcMerge.Window((Program)result,(Program)mine,(Program)original,(Program)latest,((ProgramDB)latest).getChanges(),((ProgramDB)mine).getChanges());
         }
     }
     static String text(JsonObject q,String name){if(!q.has(name)||q.get(name).isJsonNull())throw new Refusal("invalid","Missing "+name);return q.get(name).getAsString();}
@@ -200,12 +203,8 @@ public final class InsightWcOps {
     static synchronized void initialize()throws Exception {
         if(!Application.isInitialized())Application.initializeApplication(new GhidraApplicationLayout(),new HeadlessGhidraApplicationConfiguration());
         if(!registered){
-            // A GUI worker keeps Ghidra's own merge: its window resolves conflicts, for a check-in here and for the person in it.
-            if(ghidra.util.SystemUtilities.isInHeadlessMode()){
-                Class.forName("ghidra.program.database.ProgramMultiUserMergeManagerFactory");
-                PluggableServiceRegistry.registerPluggableService(ghidra.program.database.ProgramMultiUserMergeManagerFactory.class,new Factory());
-            }
-            registered=true;
+            Class.forName("ghidra.program.database.ProgramMultiUserMergeManagerFactory");
+            PluggableServiceRegistry.registerPluggableService(ghidra.program.database.ProgramMultiUserMergeManagerFactory.class,new Factory());registered=true;
         }
     }
     static RepositoryAdapter repository(JsonObject q)throws Exception {
@@ -323,6 +322,8 @@ public final class InsightWcOps {
         return result;
     }
     static InsightWcMerge.Unresolved conflict(Throwable failure){
+        // The person closed Ghidra's merge window: nothing was decided and the copy is as it was.
+        if(failure instanceof ghidra.util.exception.CancelledException)return CANCELLED;
         for(Throwable at=failure;at!=null;at=at.getCause()==at?null:at.getCause())if(at instanceof InsightWcMerge.Unresolved unresolved)return unresolved;
         return null;
     }
@@ -479,7 +480,8 @@ public final class InsightWcOps {
             if(inUse)return reopen("previous-publication");
             // The server holds this exact content as version `lost`: take a fresh checkout of the latest version instead of publishing it again.
             undoCheckout(project,file,path);checkout(project,repository,file(project,path),path);
-            return Map.of("state","published","version",lost);
+            return versionResult("published",lost,lost==localBase+1?null:
+                "An earlier merge published this version and its answer was lost, with any notes it had. Versions published in between are merged into it: check your edits.");
         }
         // Ghidra Server runs one check-in of an item at a time; another agent's check-in in progress is waited out.
         phase("checkin",Map.of("baseVersion",localBase,"latestVersion",latest));

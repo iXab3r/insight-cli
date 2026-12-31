@@ -42,6 +42,17 @@ public class InsightWcMerge extends ProgramMultiUserMergeManager {
         @Override public void error(Object origin,Object message,Throwable cause){super.error(origin,message,cause);missing(message);}
     };
     private static String plain(String text){return text.replaceAll("<[^>]*>"," ").replaceAll("&nbsp;"," ").replaceAll("\\s+"," ").trim();}
+    /** Ghidra's merge with its window, refused like the headless one when it leaves out an edit no conflict was shown for. */
+    static final class Window extends ProgramMultiUserMergeManager {
+        private final Program[] versions;
+        Window(Program result,Program mine,Program original,Program latest,ProgramChangeSet latestChanges,ProgramChangeSet myChanges){
+            super(result,mine,original,latest,latestChanges,myChanges);versions=new Program[]{result,mine,original,latest};
+        }
+        @Override public boolean merge(TaskMonitor monitor)throws CancelledException {
+            if(!super.merge(monitor))return false;
+            leftOut(versions[0],versions[1],versions[2],versions[3]);return true;
+        }
+    }
     private static String describe(JComponent component){
         StringBuilder text=new StringBuilder();ArrayDeque<java.awt.Component> pending=new ArrayDeque<>();pending.add(component);
         while(!pending.isEmpty()){
