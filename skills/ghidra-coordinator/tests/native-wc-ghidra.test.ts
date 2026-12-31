@@ -224,8 +224,19 @@ public class Deaf extends GhidraScript { public void run() throws Exception {
     await edit(alice,e,w=>setPlate(w,'0x401010','plate from alice'));
     assert.deepEqual(await alice.checkin(repo,e,'alice plate'),{state:'published',version:10});
     assert.deepEqual(await wf.checkin!(repo,'bob plate'),{state:'published',version:11});
+    // The same edit by both: Bob's check-in creates no version and must not call Alice's version its own. Update asks the
+    // server, so it takes a version the open project has not heard of.
+    await setPlate(wf,'0x401000','the same plate');await wf.save();
+    assert.deepEqual(await alice.update(repo,e),{state:'updated',version:11});
+    await edit(alice,e,w=>setPlate(w,'0x401000','the same plate'));
+    assert.deepEqual(await alice.checkin(repo,e,'the same'),{state:'published',version:12});
+    const same=await wf.checkin!(repo,'the same');assert.ok(same&&same.state!=='conflict');
+    assert.deepEqual([same.state,same.version,same.notes?.length],['unchanged',12,1]);
+    await edit(alice,e,w=>setPlate(w,'0x401000','another plate'));
+    assert.deepEqual(await alice.checkin(repo,e,'another'),{state:'published',version:13});
+    assert.deepEqual(await wf.update!(repo),{state:'updated',version:13});
+    assert.equal(await plate(wf,'0x401000'),'another plate');
   }finally{await wf.stop();}
-  assert.deepEqual(await alice.update(repo,e),{state:'updated',version:11});
   const latest=await alice.startWorker(e,'headless');
   try{
     assert.equal(await plate(latest,'0x401010'),'plate from alice');

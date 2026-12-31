@@ -44,11 +44,11 @@ public final class InsightWcOps {
     }
     /** The cancel flag of the request on this thread (#220), set when the owner sends `cancel` for it. */
     static final ThreadLocal<java.util.concurrent.atomic.AtomicBoolean> cancel=new ThreadLocal<>();
-    /** What Ghidra told about the last merge on this thread, e.g. an item it merged under another name. */
-    private static final ThreadLocal<List<String>> mergeNotes=new ThreadLocal<>();
-    static void mergeNotes(List<String> notes){mergeNotes.set(notes);}
-    static Map<String,Object> versionResult(String state,int version,List<String> more){
-        var notes=new ArrayList<String>(Objects.requireNonNullElse(mergeNotes.get(),List.of()));mergeNotes.remove();notes.addAll(more);
+    /** The last headless merge on this thread: whether its result differs from the latest version, and what Ghidra told, e.g. an item merged under another name. */
+    record Merged(boolean changed,List<String> notes){}
+    static final ThreadLocal<Merged> merged=new ThreadLocal<>();
+    static Map<String,Object> versionResult(String state,int version,String more){
+        var notes=new ArrayList<String>(merged.get()==null?List.of():merged.get().notes());merged.remove();if(more!=null)notes.add(more);
         var result=new LinkedHashMap<String,Object>(Map.of("state",state,"version",version));
         if(!notes.isEmpty())result.put("notes",notes);
         return result;
@@ -200,8 +200,12 @@ public final class InsightWcOps {
     static synchronized void initialize()throws Exception {
         if(!Application.isInitialized())Application.initializeApplication(new GhidraApplicationLayout(),new HeadlessGhidraApplicationConfiguration());
         if(!registered){
-            Class.forName("ghidra.program.database.ProgramMultiUserMergeManagerFactory");
-            PluggableServiceRegistry.registerPluggableService(ghidra.program.database.ProgramMultiUserMergeManagerFactory.class,new Factory());registered=true;
+            // A GUI worker keeps Ghidra's own merge: its window resolves conflicts, for a check-in here and for the person in it.
+            if(ghidra.util.SystemUtilities.isInHeadlessMode()){
+                Class.forName("ghidra.program.database.ProgramMultiUserMergeManagerFactory");
+                PluggableServiceRegistry.registerPluggableService(ghidra.program.database.ProgramMultiUserMergeManagerFactory.class,new Factory());
+            }
+            registered=true;
         }
     }
     static RepositoryAdapter repository(JsonObject q)throws Exception {
@@ -463,7 +467,7 @@ public final class InsightWcOps {
      * lost check-in found there answers `reopen` and the caller repeats the check-in with the program closed.
      */
     static Map<String,Object> checkin(Project project,RepositoryAdapter repository,DomainFile file,String path,String comment,boolean inUse)throws Exception {
-        mergeNotes.remove();
+        merged.remove();
         var server=file.getCheckoutStatus();long id=server.getCheckoutId();int latest=file.getLatestVersion();
         if(!file.modifiedSinceCheckout())return Map.of("state","unchanged","version",server.getCheckoutVersion());
         var local=localItem(project,path);int localBase=local.getCheckoutVersion();
@@ -495,24 +499,34 @@ public final class InsightWcOps {
                 }
             }
         }finally{if(waits>0)phase("retrySummary",Map.of("busyRetries",waits,"durationMs",waited/1_000_000));}
+        if(localItem(project,path).getCheckoutVersion()==localBase)return conflictResult(CANCELLED);
         // Ghidra creates no version when the merged copy equals the latest one: its changes were already published, or
-        // Ghidra's merge does not carry them.
-        int published=file.getCheckoutStatus().getCheckoutVersion();
-        return published>latest?versionResult("published",published,List.of()):versionResult("unchanged",published,List.of(
-            "This copy had local changes, but nothing of them is left to publish after the merge with version "+published+
-            ". Either the same changes were already published, or Ghidra's merge does not carry them: check your edits and make missing ones again."));
+        // Ghidra's merge does not carry them. The version number does not tell: another client's check-in raises it too.
+        int published=file.getCheckoutStatus().getCheckoutVersion();var merge=merged.get();
+        boolean created=merge==null?published>latest:merge.changed();
+        return versionResult(created?"published":"unchanged",published,created?null:nothingLeft(published));
     }
     /** Native Update of the copy's checkout to the latest version; an open, saved program is moved onto it by Ghidra. */
     static Map<String,Object> update(Project project,RepositoryAdapter repository,DomainFile file,String path)throws Exception {
-        int base=file.getCheckoutStatus().getCheckoutVersion(),latest=file.getLatestVersion();
-        if(base>=latest)return Map.of("state","current","version",base);
-        dropFailedMerge(project,file);mergeNotes.remove();
+        // The version is asked from the server: the open project learns of a new one a moment later than its publisher.
+        int base=localItem(project,path).getCheckoutVersion();var latest=repository.getItem(parent(path),leaf(path));
+        if(latest==null)throw new Refusal("not_found","Program "+path+" does not exist in repository "+repository.getName());
+        if(base>=latest.getVersion())return Map.of("state","current","version",base);
+        if(file.getLatestVersion()<latest.getVersion()){project.getProjectData().refresh(true);file=file(project,path);}
+        dropFailedMerge(project,file);merged.remove();boolean edited=file.modifiedSinceCheckout();
         try{file.merge(false,MONITOR);}
         catch(Throwable failure){
             var unresolved=conflict(failure);if(unresolved==null)throw failure;
             return conflictResult(unresolved);
         }
-        return versionResult("updated",file.getCheckoutStatus().getCheckoutVersion(),List.of());
+        int now=localItem(project,path).getCheckoutVersion();
+        if(now==base)return conflictResult(CANCELLED);
+        return versionResult("updated",now,edited&&!file.modifiedSinceCheckout()?nothingLeft(now):null);
+    }
+    private static final InsightWcMerge.Unresolved CANCELLED=new InsightWcMerge.Unresolved("the merge was cancelled in Ghidra's window");
+    private static String nothingLeft(int version){
+        return "This copy had local changes, but nothing of them is left to publish after the merge with version "+version+
+            ". Either the same changes were already published, or Ghidra's merge does not carry them: check your edits and make missing ones again.";
     }
     /**
      * What only this copy holds besides its checkout, which release would delete: context scripts, and the project's

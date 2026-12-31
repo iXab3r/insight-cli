@@ -10,6 +10,7 @@ import {fail} from './model.js';
 const pins=[
  ['Features/Base','ghidra/app/merge/listing/ListingMergeManager.java'],
  ['Framework/Project','ghidra/framework/data/GhidraFileData.java'],
+ ['Framework/FileSystem','ghidra/framework/store/local/LocalDatabaseItem.java'],
  ['Features/Base','ghidra/app/merge/listing/ProgramContextMergeManager.java'],
  ['Features/Base','ghidra/app/merge/listing/RegisterMergeManager.java'],
  ['Features/Base','ghidra/app/merge/listing/AbstractListingMerger.java'],
@@ -84,9 +85,9 @@ export async function nativeMergeSources(home:string){
     'FolderItem lockedLatest = versionedFileSystem.getItem(parent.getPathname(), name);\n\t\t\t\tquickCheckinVersion = lockedLatest == null ? -1 : lockedLatest.getCurrentVersion() + 1;\n\t\t\t\tif (lockedLatest == null || lockedLatest.getCurrentVersion() != folderItem.getCheckoutVersion()) {');
    // After the quick check-in releases the lock, Ghidra names the copy after the server's latest version without
    // downloading it; another client's version published in between would label this copy's content as that one, and its
-   // next check-in would pass the base check. The copy holds exactly the version it created.
+   // next check-in would pass the base check. The copy holds exactly the version it created, and is named so at once.
    source=replace(source,'folderItem.updateCheckout(versionedFolderItem, !quickCheckin, monitor);',
-    'folderItem.updateCheckout(versionedFolderItem, !quickCheckin, monitor);\n\t\t\t\t\t\tif (quickCheckin) folderItem.setCheckout(folderItem.getCheckoutId(), folderItem.isCheckedOutExclusive(), quickCheckinVersion, folderItem.getCurrentVersion());');
+    'if (quickCheckin) ((ghidra.framework.store.local.LocalDatabaseItem) folderItem).updateCheckout(quickCheckinVersion);\n\t\t\t\t\t\telse folderItem.updateCheckout(versionedFolderItem, true, monitor);');
    source=replace(source,'DomainObject latestObj = null; // TODO: Is there some way to leverage the buffer file we already copied into tmpItem? Missing required change set',
     'boolean mergeChanged = true;\n\t\t\t\tDomainObject latestObj = null; // TODO: Is there some way to leverage the buffer file we already copied into tmpItem? Missing required change set');
    source=replace(source,'mergeObj.save("Merge with version " + mergeVer, monitor);',
@@ -108,6 +109,18 @@ export async function nativeMergeSources(home:string){
 						folderItem.getCurrentVersion());
 				}`);
   }
+  else if(name.endsWith('/LocalDatabaseItem.java'))source=replace(source,'\t@Override\n\tpublic void updateCheckout(FolderItem item, int checkoutVersion) throws IOException {',`\t/** Records that this checked-out copy holds the content of version \`checkoutVersion\`. */
+	public void updateCheckout(int checkoutVersion) throws IOException {
+		synchronized (fileSystem) {
+			long checkoutId = getCheckoutId();
+			boolean exclusive = isCheckedOutExclusive();
+			privateDb.updateCheckoutCopy();
+			setCheckout(checkoutId, exclusive, checkoutVersion, getCurrentVersion());
+		}
+	}
+
+	@Override
+	public void updateCheckout(FolderItem item, int checkoutVersion) throws IOException {`);
   else if(name.endsWith('/ProgramContextMergeManager.java'))source=replace(source,'mergePanel.setTopComponent(conflictInfoPanel);','if (mergePanel != null) mergePanel.setTopComponent(conflictInfoPanel);');
   else if(name.endsWith('/RegisterMergeManager.java')){
    source=replace(source,'\t\tlistingMergePanel.setTopComponent(conflictInfoPanel);','\t\tif (listingMergePanel != null) listingMergePanel.setTopComponent(conflictInfoPanel);');

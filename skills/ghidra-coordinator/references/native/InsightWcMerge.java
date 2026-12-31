@@ -67,7 +67,7 @@ public class InsightWcMerge extends ProgramMultiUserMergeManager {
         Msg.setErrorLogger(LOGGER);var messages=new Reported();reported.set(messages);
         try{resolve(monitor,messages);}finally{reported.remove();}
         leftOut(monitor);
-        InsightWcOps.mergeNotes(messages.notes);
+        InsightWcOps.merged.set(new InsightWcOps.Merged(((ghidra.framework.data.DomainObjectAdapterDB)versions[3]).isChanged(),messages.notes));
         mergeCompleted=true;
         return true;
     }

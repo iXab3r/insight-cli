@@ -203,6 +203,15 @@ public class Leftover extends GhidraScript { public void run() throws Exception 
     const info=await core.request(s,'GET','/mcp/instance_info',{}) as Record<string,unknown>;
     assert.ok(info&&typeof info==='object',JSON.stringify(info));
     assert.equal((await research.function(s,'10001010')).name,'alpha');
+    // A check-in from the GUI worker with a newer version on the server goes through Ghidra's own merge window, which
+    // closes by itself when nothing conflicts.
+    const beside=await core.open({target:s.target,session:'new'}),u={session:beside.session,target:beside.target};
+    await research.edit(u,'10001000','comment.eol','published beside the window');
+    const published=await core.merge(u) as {state:string;version:number};assert.equal(published.state,'published');
+    await research.edit(s,'10001010','comment.plate','from the window');
+    assert.deepEqual(await core.merge(s),{...s,state:'published',version:published.version+1});
+    assert.match(JSON.stringify((await research.function(s,'10001000')).comments),/published beside the window/);
+    assert.match(JSON.stringify((await research.function(s,'10001010')).comments),/from the window/);
     // Ghidra's Debugger tool starts in the same GUI worker with its Python agents prepared.
     const debug=new Debugger(core);
     const status=await debug.read(s,'status',{}) as {value:Record<string,unknown>};
