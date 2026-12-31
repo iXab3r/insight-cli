@@ -262,7 +262,9 @@ test('a check-in never drops an edit that Ghidra would ask a person about',{skip
   const parameter=(index:number)=>`f.updateFunction("__fastcall",null,ghidra.program.model.listing.Function.FunctionUpdateType.DYNAMIC_STORAGE_ALL_PARAMS,true,SourceType.USER_DEFINED,
     new ghidra.program.model.listing.ParameterImpl("${index===0?'same':'pa'}",new ghidra.program.model.data.IntegerDataType(),currentProgram),
     new ghidra.program.model.listing.ParameterImpl("${index===1?'same':'pb'}",new ghidra.program.model.data.IntegerDataType(),currentProgram));`;
-  const cases:{title:string;alice:string;bob:string;conflict?:RegExp;back?:string;start?:string;notes?:RegExp;unchanged?:boolean}[]=[
+  const other='getFunctionAt(toAddr(0x140001080L)).setName("from_bob",SourceType.USER_DEFINED);';
+  const bookmark=(category:string)=>`currentProgram.getBookmarkManager().setBookmark(toAddr(0x140002100L),"Note","${category}","${category}");`;
+  const cases:{title:string;alice:string;bob:string;conflict?:RegExp;back?:string;start?:string;notes?:RegExp;unchanged?:boolean;check?:string[]}[]=[
     {title:'body and name',alice:body,bob:name('from_bob'),conflict:/ conflict/},
     {title:'body with name and name',alice:body+name('from_alice'),bob:name('from_bob'),conflict:/Function conflict at 140001040 /},
     // The refusal names the item and its three values; setting it back to the original one publishes the rest.
@@ -275,10 +277,23 @@ test('a check-in never drops an edit that Ghidra would ask a person about',{skip
     {title:'external function added twice',alice:external+'0x140005000L),SourceType.USER_DEFINED);',bob:external+'0x140006000L),SourceType.USER_DEFINED);',conflict:/LIB::both was added by both/},
     {title:'label renamed and removed',alice:label('from_alice'),bob:'currentProgram.getSymbolTable().getPrimarySymbol(toAddr(0x140002100L)).delete();',conflict:/ conflict/},
     {title:'tag deleted and assigned',alice:tag+'.delete();',bob:'getFunctionAt(toAddr(0x140001080L)).addTag("start");',conflict:/ conflict/},
-    {title:'body and another function',alice:body,bob:'getFunctionAt(toAddr(0x140001080L)).setName("from_bob",SourceType.USER_DEFINED);'},
+    {title:'body and another function',alice:body,bob:other},
     // Ghidra keeps both parameters and renames one, which it tells in a window.
-    {title:'one name for two parameters',start:body+parameter(2),alice:parameter(0),bob:parameter(1)+'getFunctionAt(toAddr(0x140001080L)).setName("from_bob",SourceType.USER_DEFINED);',notes:/'same' was merged as 'same_conflict1'/},
+    {title:'one name for two parameters',start:body+parameter(2),alice:parameter(0),bob:parameter(1)+other,notes:/'same' was merged as 'same_conflict1'/},
     {title:'the same comment twice',alice:'setEOLComment(toAddr(0x140002100L),"same note");',bob:'setEOLComment(toAddr(0x140002100L),"same note");',unchanged:true,notes:/nothing of them is left to publish/},
+    // Edits Ghidra's own merge drops or undoes: native-merge-patches.ts corrects it, or the check-in is refused.
+    {title:'edits Ghidra leaves out',start:body+name('start_f')+bookmark('one')+'currentProgram.getSymbolTable().createClass(null,"C",SourceType.USER_DEFINED);currentProgram.getOptions("Solo").setString("only","x");'+
+        'var made=new ghidra.program.model.data.StructureDataType("S",0);made.add(new ghidra.program.model.data.IntegerDataType(),"a",null);currentProgram.getDataTypeManager().addDataType(made,null);',
+      alice:'f.setParentNamespace(currentProgram.getSymbolTable().getNamespace("C",null));currentProgram.getExternalManager().setExternalPath("A.DLL","/a.dll",true);',
+      bob:'f.setNoReturn(true);f.removeTag("start");currentProgram.getOptions("Solo").removeOption("only");currentProgram.getOptions("Program Information").setFloat("ratio",0.5f);'+
+        'currentProgram.getExternalManager().setExternalPath("B.DLL","/b.dll",true);((ghidra.program.model.data.Structure)currentProgram.getDataTypeManager().getDataType("/S")).setDescription("from bob");'+bookmark('two')+other,
+      check:['f.getName(true).equals("C::start_f")','f.hasNoReturn()','f.getTags().isEmpty()','currentProgram.getBookmarkManager().getBookmarks(toAddr(0x140002100L)).length==2',
+        '!currentProgram.getOptions("Solo").contains("only")','currentProgram.getOptions("Program Information").getFloat("ratio",0f)==0.5f',
+        '"/a.dll".equals(currentProgram.getExternalManager().getExternalLibraryPath("A.DLL"))','"/b.dll".equals(currentProgram.getExternalManager().getExternalLibraryPath("B.DLL"))',
+        '"from bob".equals(currentProgram.getDataTypeManager().getDataType("/S").getDescription())']},
+    {title:'tag assigned and deleted',alice:'getFunctionAt(toAddr(0x140001080L)).addTag("start");',bob:tag+'.delete();',conflict:/Function Tags conflict at 140001080 /},
+    {title:'equate renamed',start:'currentProgram.getEquateTable().createEquate("OLD",4).addReference(toAddr(0x140001040L),0);',alice:'setEOLComment(toAddr(0x140002100L),"alice note");',
+      bob:'currentProgram.getEquateTable().getEquate("OLD").renameEquate("NEW");',conflict:/does not carry these equate changes of the copy: added NEW = 4 at 140001040 operand 0 removed OLD = 4 /},
   ];
   for(const [index,c] of cases.entries()){
     const program=`/t_case${index}.bin`,a:WorkingCopy={root:join(directory,'copies','a'+index),programPath:program},b:WorkingCopy={root:join(directory,'copies','b'+index),programPath:program};
@@ -308,7 +323,8 @@ public class Edit extends GhidraScript { public void run() throws Exception { va
       const {notes,...result}=second as {state:string;version:number;notes?:string[]};
       assert.deepEqual(result,c.unchanged?{state:'unchanged',version:3}:{state:'published',version:4},c.title);
       assert.match((notes??[]).join(' '),c.notes??/^$/,c.title);
-      const merged=await run(bob,b,'');if(!c.unchanged){assert.match(merged,/ FUN_140001040:11\[/,c.title);assert.match(merged,/ from_bob:/,c.title);}
+      const merged=await run(bob,b,'');if(!c.unchanged){assert.match(merged,/:11\[/,c.title);assert.match(merged,/ from_bob:/,c.title);}
+      if(c.check)await run(bob,b,c.check.map(kept=>`if(!(${kept}))throw new Exception(${JSON.stringify(kept)});`).join(''));
     }
   }
 });

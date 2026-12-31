@@ -60,12 +60,13 @@ public class InsightWcMerge extends ProgramMultiUserMergeManager {
     public InsightWcMerge(Program result, Program mine, Program original, Program latest,
             ProgramChangeSet latestChanges, ProgramChangeSet myChanges) {
         super(result, mine, original, latest, latestChanges, myChanges);
-        versions=new Program[]{mine,latest,original};
+        versions=new Program[]{mine,latest,original,result};
     }
     @Override public boolean merge(TaskMonitor monitor) throws CancelledException {
         if (!java.awt.GraphicsEnvironment.isHeadless()) throw new IllegalStateException("Headless native merge only");
         Msg.setErrorLogger(LOGGER);var messages=new Reported();reported.set(messages);
         try{resolve(monitor,messages);}finally{reported.remove();}
+        leftOut(monitor);
         InsightWcOps.mergeNotes(messages.notes);
         mergeCompleted=true;
         return true;
@@ -87,6 +88,39 @@ public class InsightWcMerge extends ProgramMultiUserMergeManager {
             }
             InsightWcOps.phase("resolverDone",Map.of("resolver",name,"durationMs",(System.nanoTime()-started)/1_000_000));
         }
+    }
+    private static Set<String> equates(Program program){
+        var found=new TreeSet<String>();
+        for(var all=program.getEquateTable().getEquates();all.hasNext();){
+            var equate=all.next();String value=equate.getName()+" = "+equate.getValue();
+            var references=equate.getReferences();if(references.length==0)found.add(value);
+            for(var at:references)found.add(value+" at "+at.getAddress()+(at.getOpIndex()<0?" hash "+at.getDynamicHashValue():" operand "+at.getOpIndex()));
+        }
+        return found;
+    }
+    private static Set<String> propertyMaps(Program program){
+        var found=new TreeSet<String>();program.getUsrPropertyManager().propertyManagers().forEachRemaining(found::add);return found;
+    }
+    /**
+     * What Ghidra's mergers do not carry: equates they reach only through a changed operand (not a renamed or unused one,
+     * nor one the decompiler placed), and a deleted property map. Leaving the copy's edit out silently would lose it.
+     */
+    private void leftOut(TaskMonitor monitor) throws CancelledException {
+        Program mine=versions[0],original=versions[2];
+        Set<String> before=equates(original),now=equates(mine);
+        if(!before.equals(now)){
+            Set<String> merged=equates(versions[3]);
+            var added=new TreeSet<>(now);added.removeAll(before);added.removeAll(merged);
+            var removed=new TreeSet<>(before);removed.removeAll(now);removed.retainAll(merged);
+            if(!added.isEmpty()||!removed.isEmpty())throw new Unresolved("Ghidra's merge does not carry these equate changes of the copy:"+
+                (added.isEmpty()?"":" added "+some(added))+(removed.isEmpty()?"":" removed "+some(removed))+AGAIN);
+        }
+        var dropped=propertyMaps(original);dropped.removeAll(propertyMaps(mine));dropped.retainAll(propertyMaps(versions[3]));
+        if(!dropped.isEmpty())throw new Unresolved("Ghidra's merge does not carry the deletion of property maps: "+some(dropped)+AGAIN);
+    }
+    private static final String AGAIN=". Undo them, merge, make them again and merge at once: they are published when no other version came in between.";
+    private static String some(Set<String> items){
+        return items.stream().limit(5).collect(java.util.stream.Collectors.joining(", "))+(items.size()>5?" and "+(items.size()-5)+" more":"");
     }
     /** The conflict as an agent needs it: its kind, its place by address and name, and the choices Ghidra would offer. */
     private Unresolved listing(Address... places){

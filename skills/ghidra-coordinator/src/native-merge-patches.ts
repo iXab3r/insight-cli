@@ -19,6 +19,10 @@ const pins=[
  ['Features/Base','ghidra/app/merge/listing/FunctionMerger.java'],
  ['Features/Base','ghidra/app/merge/listing/SymbolMerger.java'],
  ['Features/Base','ghidra/app/merge/listing/FunctionTagListingMerger.java'],
+ ['Features/Base','ghidra/app/merge/listing/BookmarkMerger.java'],
+ ['Features/Base','ghidra/program/util/ProgramMerge.java'],
+ ['Features/Base','ghidra/app/merge/propertylist/PropertyListMergeManager.java'],
+ ['Features/Base','ghidra/app/merge/datatypes/DataTypeMergeManager.java'],
  ['Features/Base','ghidra/app/merge/memory/MemoryMergeManager.java'],
 ] as const;
 async function entry(archive:string,name:string):Promise<string>{
@@ -115,19 +119,131 @@ export async function nativeMergeSources(home:string){
    source=report(source,'showResolveErrors() ','errorBuf',true);
    source=report(source,'showResolveInfo() ','infoBuf',false);
   }
-  // Its only messages are library paths Ghidra could not set.
-  else if(name.endsWith('/ExternalProgramMerger.java'))source=report(source,'showResolveInfo() ','infoBuf',true);
+  else if(name.endsWith('/ExternalProgramMerger.java')){
+   // Its only messages are library paths Ghidra could not set.
+   source=report(source,'showResolveInfo() ','infoBuf',true);
+   // A library without functions has no symbol mapping. Ghidra then takes its symbol id in the copy for the result's, where
+   // that id can belong to a symbol the latest version added: the library got lost or took that symbol's name.
+   source=replace(source,'\t\t\t\tresultID = myID;','\t\t\t\tresultID = getResultIDForMyLibrary(myName, myID);',2);
+   source=replace(source,'if ((resultID != -1) && (resultID != myID)) {','if (resultID != -1) {');
+   source=replace(source,'\tprivate long getOriginalIDForResultID(long resultID) {',`\t/** The result's library of this name, or else an id no result symbol has: the library is then created. */
+	private long getResultIDForMyLibrary(String name, long myID) {
+		SymbolTable symbols = resultPgm.getSymbolTable();
+		Symbol library = symbols.getLibrarySymbol(name);
+		return library != null ? library.getID() : symbols.getSymbol(myID) == null ? myID : Long.MAX_VALUE - myID;
+	}
+
+	private long getOriginalIDForResultID(long resultID) {`);
+  }
+  // Ghidra allows one Note per address, but its program and our set-bookmark hold one per category: a second one was lost
+  // or stopped the merge. Notes merge by category like every other bookmark type.
+  else if(name.endsWith('/BookmarkMerger.java')){
+   source=replace(source,'if (currentBookmark.getTypeString() == BookmarkType.NOTE) {','if (false) {');
+   source=replace(source,'if (currentBookmark.getTypeString().equals(BookmarkType.NOTE)) {','if (false) {');
+   source=replace(source,'\t\tif (bookmarkType.equals(BookmarkType.NOTE)) {','\t\tif (false) {');
+  }
+  else if(name.endsWith('/ProgramMerge.java'))source=replace(source,'\t\t\tif (type.equals(BookmarkType.NOTE)) {','\t\t\tif (type.equals(BookmarkType.NOTE) && category == null) {');
+  else if(name.endsWith('/PropertyListMergeManager.java')){
+   // A group whose last option the copy removed is no longer in the copy, and Ghidra looked only at the copy's groups.
+   source=replace(source,'\t\tint myNamesCount = myNames.size();',`\t\tmyNames = new ArrayList<>(myNames);
+		for (String name : origNames)
+			if (latestNames.contains(name) && !myNames.contains(name)) myNames.add(name);
+		int myNamesCount = myNames.size();`);
+   // Likewise a group whose last option the latest version removed and the copy changed.
+   source=replace(source,'\t\t\t\telse if (isInLatest) {','\t\t\t\telse {');
+   // Options of the other types (float, enum, custom...) had no value here, so a change of one was not seen.
+   source=replace(source,'\t\t\tdefault:\n\t\t\t\treturn null;','\t\t\tdefault:\n\t\t\t\treturn type.convertObjectToString(options.getObject(propertyName, null));');
+   source=replace(source,'\t\t\tcase NO_TYPE:\n\t\t\tdefault:\n','\t\t\tcase NO_TYPE:\n\t\t\t\tbreak;\n\t\t\tdefault:\n\t\t\t\toptions.putObject(propertyName, type.convertStringToObject((String) value));\n');
+  }
+  else if(name.endsWith('/DataTypeMergeManager.java')){
+   // Ghidra compared neither descriptions nor settings, and left them, calling conventions and comments out of an update.
+   source=replace(source,'\t\t\tif (dt1.getClass() == dt2.getClass()) {\n\t\t\t\tif (dt1 instanceof Composite) {',`\t\t\tif (dt1.getClass() == dt2.getClass()) {
+				if ((dt1 instanceof Composite || dt1 instanceof Enum) &&
+					!StringUtils.defaultString(dt1.getDescription()).equals(StringUtils.defaultString(dt2.getDescription()))) return true;
+				if (dt1 instanceof TypeDef && !sameSettings(dt1.getDefaultSettings(), dt2.getDefaultSettings())) return true;
+				if (dt1 instanceof FunctionDefinition f1 && dt2 instanceof FunctionDefinition f2 &&
+					!StringUtils.defaultString(f1.getComment()).equals(StringUtils.defaultString(f2.getComment()))) return true;
+				if (dt1 instanceof Composite) {`);
+   source=replace(source,'\t\t\t!Objects.equals(dtc1.getComment(), dtc2.getComment())) {','\t\t\t!Objects.equals(dtc1.getComment(), dtc2.getComment()) ||\n\t\t\t!sameSettings(dtc1.getDefaultSettings(), dtc2.getDefaultSettings())) {');
+   source=replace(source,'\tprivate int getNumDefinedComponents(Composite c) {',`\tprivate static boolean sameSettings(ghidra.docking.settings.Settings one, ghidra.docking.settings.Settings two) {
+		Set<String> names = new HashSet<>(Arrays.asList(one.getNames()));
+		names.addAll(Arrays.asList(two.getNames()));
+		for (String name : names)
+			if (!Objects.equals(one.getValue(name), two.getValue(name))) return false;
+		return true;
+	}
+
+	private static void copySettings(ghidra.docking.settings.Settings from, ghidra.docking.settings.Settings to) {
+		to.clearAllSettings();
+		for (String name : from.getNames()) to.setValue(name, from.getValue(name));
+	}
+
+	private static void copyComponentSettings(Composite source, Composite dest) {
+		DataTypeComponent[] from = source.getDefinedComponents(), to = dest.getDefinedComponents();
+		if (from.length == to.length) for (int i = 0; i < from.length; i++) copySettings(from[i].getDefaultSettings(), to[i].getDefaultSettings());
+	}
+
+	private int getNumDefinedComponents(Composite c) {`);
+   source=replace(source,'\t\t\tupdateUnion(sourceDtID, (Union) sourceDt, (Union) destDt, resolvedDataTypes);\n\t\t}\n',`\t\t\tupdateUnion(sourceDtID, (Union) sourceDt, (Union) destDt, resolvedDataTypes);
+		}
+		destDt.setDescription(sourceDt.getDescription());
+		copyComponentSettings(sourceDt, destDt);
+`);
+   source=replace(source,'\t\tnewDt.setLastChangeTime(oldLastChangeTime);\n','\t\tcopyComponentSettings(myDt, (Composite) newDt);\n\t\tnewDt.setLastChangeTime(oldLastChangeTime);\n');
+   source=replace(source,'\t\t\t\t((Enum) resultDt).replaceWith(myDt);','\t\t\t\t((Enum) resultDt).replaceWith(myDt);\n\t\t\t\tresultDt.setDescription(myDt.getDescription());');
+   source=replace(source,'\t\t\t\t\tresultDt = dtms[RESULT].replaceDataType(resultDt, myDt, true);','\t\t\t\t\tresultDt = dtms[RESULT].replaceDataType(resultDt, myDt, true);\n\t\t\t\t\tif (myDt instanceof TypeDef) copySettings(myDt.getDefaultSettings(), resultDt.getDefaultSettings());');
+   source=replace(source,'\t\tdestDt.setVarArgs(sourceHasVarArgs);',`\t\tdestDt.setVarArgs(sourceHasVarArgs);
+		destDt.setComment(sourceFunctionDefDt.getComment());
+		try {
+			destDt.setCallingConvention(sourceFunctionDefDt.getCallingConventionName());
+		}
+		catch (InvalidInputException e) {
+			Msg.error(this, "Couldn't set the calling convention of " + destDt.getPathName() + ": " + e.getMessage());
+		}`);
+  }
   // These mergers log a conflict they cannot display and go on, which keeps the latest version and drops the copy's edit
   // (#225). Without a listing panel they reach showListingMergePanel, which refuses the merge.
   else if(name.endsWith('/FunctionMerger.java')){
    source=replace(source,'SwingUtilities.invokeAndWait(() -> listingPanel.setBottomComponent(conflictPanel));','if (listingPanel != null) SwingUtilities.invokeAndWait(() -> listingPanel.setBottomComponent(conflictPanel));');
    source=replace(source,'SwingUtilities.invokeLater(() -> {\n\t\t\t\t// Set background color','if (listingPanel != null) SwingUtilities.invokeLater(() -> {\n\t\t\t\t// Set background color');
+   // Taking a function from the copy also took its namespace, undoing a move only the latest version made.
+   source=replace(source,'\t\t\t\t\tNamespace ns =\n\t\t\t\t\t\tlistingMergeManager.resolveNamespace(origP, origF.getParentNamespace());\n\t\t\t\t\tresultF.setParentNamespace(ns);',`\t\t\t\t\tFunction base = functionManagers[ORIGINAL].getFunctionAt(entryPoint);
+					Function latest = functionManagers[LATEST].getFunctionAt(entryPoint);
+					boolean unmoved = origP == programs[MY] && base != null && latest != null &&
+						base.getParentNamespace().getID() == origF.getParentNamespace().getID();
+					Namespace ns = unmoved
+							? listingMergeManager.resolveNamespace(programs[LATEST], latest.getParentNamespace())
+							: listingMergeManager.resolveNamespace(origP, origF.getParentNamespace());
+					resultF.setParentNamespace(ns);`);
   }
   else if(name.endsWith('/SymbolMerger.java')){
+   source=replace(source,'\t\t\t\telse {\n\t\t\t\t\tresultSym.setNamespace(desiredNs); // Moved to new namespace only in My.','\t\t\t\telse if (renamedInMy) {\n\t\t\t\t\tresultSym.setNamespace(desiredNs); // Moved to new namespace only in My.');
    for(const panel of ['conflictPanel','emptyConflictPanel'])source=replace(source,'\t\t\t\t\t\tlistingPanel.setBottomComponent('+panel+');','\t\t\t\t\t\tif (listingPanel != null) listingPanel.setBottomComponent('+panel+');');
    source=replace(source,'\t\t\t\t\tlistingPanel.clearAllBackgrounds();','\t\t\t\t\tif (listingPanel == null) return;\n\t\t\t\t\tlistingPanel.clearAllBackgrounds();');
   }
   else if(name.endsWith('/FunctionTagListingMerger.java')){
+   // Ghidra carried only tags added to a function, not those taken off it.
+   source=replace(source,'\t\t\t// Get all the tags added to the function and compare against\n',`\t\t\tFunction mine = myPgm.getFunctionManager().getFunctionAt(addr);
+			Function original = originalPgm.getFunctionManager().getFunctionAt(addr);
+			if (programAddedTo == myPgm && mine != null && original != null) {
+				Set<Long> takenOff = new HashSet<>();
+				for (FunctionTag tag : original.getTags()) takenOff.add(tag.getId());
+				for (FunctionTag tag : mine.getTags()) takenOff.remove(tag.getId());
+				for (FunctionTag tag : new ArrayList<>(function.getTags()))
+					if (takenOff.contains(tag.getId())) function.removeTag(tag.getName());
+			}
+
+			// Get all the tags added to the function and compare against
+`);
+   // The shared difference covers only what the copy changed too: a tag the copy deleted and the latest version gave to
+   // another function was dropped without the conflict this merger has for it.
+   source=replace(source,'\t\tAddressSetView latestChangedAddresses = listingMergeMgr.diffOriginalLatest\n\t\t\t\t.getDifferences(new ProgramDiffFilter(diffType), monitor);\n','');
+   source=replace(source,'\t\t// Loop over all changed addresses in My and see if any added tags are in the \n',`\t\tAddressSetView latestChangedAddresses = (myDeletedTags.isEmpty() ? listingMergeMgr.diffOriginalLatest
+				: new ProgramDiff(originalPgm, latestPgm, listingMergeMgr.latestSet))
+				.getDifferences(new ProgramDiffFilter(diffType), monitor);
+
+		// Loop over all changed addresses in My and see if any added tags are in the 
+`);
    source=replace(source,'\t\t\t\t\tlistingPanel.setBottomComponent(conflictPanel);','\t\t\t\t\tif (listingPanel != null) listingPanel.setBottomComponent(conflictPanel);');
    source=replace(source,'\t\t\t\t\tlistingPanel.clearAllBackgrounds();','\t\t\t\t\tif (listingPanel == null) return;\n\t\t\t\t\tlistingPanel.clearAllBackgrounds();');
   }
