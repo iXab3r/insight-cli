@@ -257,14 +257,28 @@ test('a check-in never drops an edit that Ghidra would ask a person about',{skip
   const tag='currentProgram.getFunctionManager().getFunctionTagManager().getFunctionTag("start")';
   const state=`var out=new StringBuilder("STATE");for(var g:currentProgram.getFunctionManager().getFunctions(true))out.append(" "+g.getName()+":"+g.getBody().getNumAddresses()+g.getTags());
     for(var s:currentProgram.getSymbolTable().getSymbols(toAddr(0x140002100L)))out.append(" "+s.getName());println(out.toString());`;
-  const cases:{title:string;alice:string;bob:string;conflict:boolean}[]=[
-    {title:'body and name',alice:body,bob:name('from_bob'),conflict:true},
-    {title:'body with name and name',alice:body+name('from_alice'),bob:name('from_bob'),conflict:true},
-    {title:'overlapping bodies',alice:'f.setBody(new AddressSet(toAddr(0x140001040L),toAddr(0x140001070L)));',bob:'createFunction(toAddr(0x140001060L),"from_bob");',conflict:true},
-    {title:'label renamed twice',alice:label('from_alice'),bob:label('from_bob'),conflict:true},
-    {title:'label renamed and removed',alice:label('from_alice'),bob:'currentProgram.getSymbolTable().getPrimarySymbol(toAddr(0x140002100L)).delete();',conflict:true},
-    {title:'tag deleted and assigned',alice:tag+'.delete();',bob:'getFunctionAt(toAddr(0x140001080L)).addTag("start");',conflict:true},
-    {title:'body and another function',alice:body,bob:'getFunctionAt(toAddr(0x140001080L)).setName("from_bob",SourceType.USER_DEFINED);',conflict:false},
+  const register='var c=currentProgram.getProgramContext();c.setValue(c.getRegister("RSI"),toAddr(0x140001000L),toAddr(0x140001000L),java.math.BigInteger.valueOf(';
+  const external='currentProgram.getExternalManager().addExtFunction("LIB","both",toAddr(';
+  const parameter=(index:number)=>`f.updateFunction("__fastcall",null,ghidra.program.model.listing.Function.FunctionUpdateType.DYNAMIC_STORAGE_ALL_PARAMS,true,SourceType.USER_DEFINED,
+    new ghidra.program.model.listing.ParameterImpl("${index===0?'same':'pa'}",new ghidra.program.model.data.IntegerDataType(),currentProgram),
+    new ghidra.program.model.listing.ParameterImpl("${index===1?'same':'pb'}",new ghidra.program.model.data.IntegerDataType(),currentProgram));`;
+  const cases:{title:string;alice:string;bob:string;conflict?:RegExp;back?:string;start?:string;notes?:RegExp;unchanged?:boolean}[]=[
+    {title:'body and name',alice:body,bob:name('from_bob'),conflict:/ conflict/},
+    {title:'body with name and name',alice:body+name('from_alice'),bob:name('from_bob'),conflict:/Function conflict at 140001040 /},
+    // The refusal names the item and its three values; setting it back to the original one publishes the rest.
+    {title:'comment changed twice',start:'setEOLComment(toAddr(0x140002100L),"base note");',alice:'setEOLComment(toAddr(0x140002100L),"alice note");',
+      bob:'setEOLComment(toAddr(0x140002100L),"bob note");getFunctionAt(toAddr(0x140001080L)).setName("from_bob",SourceType.USER_DEFINED);',
+      conflict:/Comment conflict at 140002100.*'Latest'.* alice note .*'Checked Out'.* bob note .*'Original' version base note/,back:'setEOLComment(toAddr(0x140002100L),"base note");'},
+    {title:'overlapping bodies',alice:'f.setBody(new AddressSet(toAddr(0x140001040L),toAddr(0x140001070L)));',bob:'createFunction(toAddr(0x140001060L),"from_bob");',conflict:/ conflict/},
+    {title:'label renamed twice',alice:label('from_alice'),bob:label('from_bob'),conflict:/Symbol conflict at 140002100 .* from_alice .* from_bob .*'Original' version start /},
+    {title:'register value set twice',alice:register+'6));',bob:register+'7));',conflict:/Register.*0x6.*0x7.*RSI/},
+    {title:'external function added twice',alice:external+'0x140005000L),SourceType.USER_DEFINED);',bob:external+'0x140006000L),SourceType.USER_DEFINED);',conflict:/LIB::both was added by both/},
+    {title:'label renamed and removed',alice:label('from_alice'),bob:'currentProgram.getSymbolTable().getPrimarySymbol(toAddr(0x140002100L)).delete();',conflict:/ conflict/},
+    {title:'tag deleted and assigned',alice:tag+'.delete();',bob:'getFunctionAt(toAddr(0x140001080L)).addTag("start");',conflict:/ conflict/},
+    {title:'body and another function',alice:body,bob:'getFunctionAt(toAddr(0x140001080L)).setName("from_bob",SourceType.USER_DEFINED);'},
+    // Ghidra keeps both parameters and renames one, which it tells in a window.
+    {title:'one name for two parameters',start:body+parameter(2),alice:parameter(0),bob:parameter(1)+'getFunctionAt(toAddr(0x140001080L)).setName("from_bob",SourceType.USER_DEFINED);',notes:/'same' was merged as 'same_conflict1'/},
+    {title:'the same comment twice',alice:'setEOLComment(toAddr(0x140002100L),"same note");',bob:'setEOLComment(toAddr(0x140002100L),"same note");',unchanged:true,notes:/nothing of them is left to publish/},
   ];
   for(const [index,c] of cases.entries()){
     const program=`/t_case${index}.bin`,a:WorkingCopy={root:join(directory,'copies','a'+index),programPath:program},b:WorkingCopy={root:join(directory,'copies','b'+index),programPath:program};
@@ -278,17 +292,23 @@ public class Edit extends GhidraScript { public void run() throws Exception { va
       }finally{await w.stop();}
     };
     await alice.importPublish({repository:repo,file:pe,programPath:program,name:'dump.exe',analysis:false});
-    await alice.checkout(repo,a);await run(alice,a,start);await alice.checkin(repo,a,'start');await bob.checkout(repo,b);
+    await alice.checkout(repo,a);await run(alice,a,start+(c.start??''));await alice.checkin(repo,a,'start');await bob.checkout(repo,b);
     await run(alice,a,c.alice);const mine=await run(bob,b,c.bob);
     assert.deepEqual(await alice.checkin(repo,a,'alice'),{state:'published',version:3},c.title);
     const second=await bob.checkin(repo,b,'bob');
     if(c.conflict){
-      assert.equal(second.state,'conflict',c.title);
+      assert.ok(second.state==='conflict',c.title);assert.match(second.summary,c.conflict,c.title);
       assert.deepEqual(brief(await bob.status(repo,b)),{version:2,latestVersion:3,modified:true},c.title);
       assert.equal(await run(bob,b,''),mine,c.title);
+      if(!c.back)continue;
+      await run(bob,b,c.back);
+      assert.deepEqual(await bob.checkin(repo,b,'bob'),{state:'published',version:4},c.title);
+      assert.match(await run(bob,b,'println(getEOLComment(toAddr(0x140002100L)));if(!"alice note".equals(getEOLComment(toAddr(0x140002100L))))throw new Exception("lost");'),/ from_bob:/,c.title);
     }else{
-      assert.deepEqual(second,{state:'published',version:4},c.title);
-      const merged=await run(bob,b,'');assert.match(merged,/ FUN_140001040:11\[/,c.title);assert.match(merged,/ from_bob:/,c.title);
+      const {notes,...result}=second as {state:string;version:number;notes?:string[]};
+      assert.deepEqual(result,c.unchanged?{state:'unchanged',version:3}:{state:'published',version:4},c.title);
+      assert.match((notes??[]).join(' '),c.notes??/^$/,c.title);
+      const merged=await run(bob,b,'');if(!c.unchanged){assert.match(merged,/ FUN_140001040:11\[/,c.title);assert.match(merged,/ from_bob:/,c.title);}
     }
   }
 });

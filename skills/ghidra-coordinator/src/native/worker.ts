@@ -83,7 +83,7 @@ export class JvmWorker implements NativeWorker {
     call.signal!.addEventListener('abort',cancel,{once:true});
     return answer.finally(()=>call.signal!.removeEventListener('abort',cancel));
   }
-  private async versioned<S extends string>(request:Record<string,unknown>,states:readonly S[]):Promise<{state:S;version:number}|NativeConflict|undefined>{
+  private async versioned<S extends string>(request:Record<string,unknown>,states:readonly S[]):Promise<{state:S;version:number;notes?:string[]}|NativeConflict|undefined>{
     const value=await this.operate(request);return value.state==='reopen'?undefined:versionResult(value,states);
   }
   checkin(repository:RepositoryRef,comment:string){return this.versioned({operation:'checkin',...repositoryRequest(repository),comment},['published','unchanged'] as const);}

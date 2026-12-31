@@ -1,15 +1,17 @@
 Native headless merge integration
 
-native-merge-patches.ts extracts nine SHA-256-pinned upstream source files from
-the selected Ghidra installation into owned compilation storage. The upstream
-sources are developed by the National Security Agency and distributed under the
-Apache License, Version 2.0 (APACHE-2.0.txt). The generated sources retain their
-original license headers. Headless entry/display assumptions
-are adapted. A separate native MemoryMergeManager compatibility correction covers
-unchanged-null comments and symmetric deletion/update conflicts. The native Update
-adapter also saves an unchanged merge result through Ghidra's DB save API so its
-cumulative change files exist, then records that result as clean at the exact
-merged version without replacing the checkout or inventing native edits.
-The generated
-native-merge-provenance.json records upstream and compiled source hashes.
-Installed Ghidra JARs are not modified. No alternative object merger is provided.
+native-merge-patches.ts extracts the upstream source files it lists from the selected Ghidra installation into owned
+compilation storage, changes them and compiles the result ahead of the installed classes. Every change names the exact
+upstream text it replaces, and the build stops when that text is absent or occurs more often than expected. The upstream
+sources are developed by the National Security Agency and distributed under the Apache License, Version 2.0
+(APACHE-2.0.txt). The generated sources retain their original license headers. Installed Ghidra JARs are not modified.
+
+What the changes do:
+- Headless entry and display: the merge runs without Ghidra's merge windows. A conflict that Ghidra would ask a person
+  about, and an edit it reports as not applied, refuse the merge. Its information windows become notes in the answer.
+- MemoryMergeManager: unchanged null comments and symmetric deletion/update conflicts.
+- GhidraFileData: the check-in and Update of a working copy. An unchanged merge result is saved through Ghidra's DB save
+  API so its cumulative change files exist, and is then recorded as clean at the exact merged version without replacing
+  the checkout or inventing native edits.
+
+No alternative object merger is provided.
