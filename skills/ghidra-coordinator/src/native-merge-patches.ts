@@ -18,9 +18,11 @@ const pins=[
  ['Features/Base','ghidra/app/merge/listing/ExternalProgramMerger.java'],
  ['Features/Base','ghidra/app/merge/listing/AbstractFunctionMerger.java'],
  ['Features/Base','ghidra/app/merge/listing/FunctionMerger.java'],
+ ['Features/Base','ghidra/app/merge/listing/FunctionVariableStorageConflicts.java'],
  ['Features/Base','ghidra/app/merge/listing/SymbolMerger.java'],
  ['Features/Base','ghidra/app/merge/listing/FunctionTagListingMerger.java'],
  ['Features/Base','ghidra/app/merge/listing/BookmarkMerger.java'],
+ ['Features/Base','ghidra/app/merge/listing/ReferenceMerger.java'],
  ['Features/Base','ghidra/program/util/ProgramMerge.java'],
  ['Features/Base','ghidra/app/merge/propertylist/PropertyListMergeManager.java'],
  ['Features/Base','ghidra/app/merge/datatypes/DataTypeMergeManager.java'],
@@ -65,6 +67,9 @@ export async function nativeMergeSources(home:string){
   let source=await entry(archive,name);
   if(name.endsWith('/ListingMergeManager.java')){
    source=replace(source,'mergePanel.setTopComponent(conflictInfoPanel);','if (mergePanel != null) mergePanel.setTopComponent(conflictInfoPanel);');
+   // Differences are found for whole code units, but the two change sets were compared by address: a change inside an
+   // instruction by the copy did not meet the latest version's change at its start, and replaced it.
+   source=replace(source,'latestSet.intersect(mySet);','latestSet.intersect(wholeCodeUnits(mySet));');
    // The types are merged by now. Applying a signature or data of the copy would replace the merged type of the same id by the
    // copy's, undoing what the latest version changed in it.
    source=replace(source,'\tpublic void initMergeInfo() {\n','\tpublic void initMergeInfo() {\n\t\t((ghidra.program.database.data.DataTypeManagerDB) programs[RESULT].getDataTypeManager()).keepOwnTypes = true;\n');
@@ -73,6 +78,37 @@ export async function nativeMergeSources(home:string){
 				if (mergeMy.hasInfoMessage()) mergeManager.setStatusText(mergeMy.getInfoMessage());
 				currentMerger = null;
 				commit = true;`);
+   // Ghidra carries only the path of a renamed library, and finds external functions by the name of theirs.
+   source=replace(source,'\t\t\t\tinitializeMergers();\n','\t\t\t\trenameLibraries();\n\t\t\t\tinitializeMergers();\n');
+   source=replace(source,'\t/* (non-Javadoc)\n\t * @see ghidra.app.merge.MergeResolver#getName()\n',`\tprivate AddressSet wholeCodeUnits(AddressSetView changes) {
+		AddressSet whole = new AddressSet(changes);
+		for (AddressRange range : changes)
+			for (int side : new int[] { MY, LATEST })
+				for (Address end : new Address[] { range.getMinAddress(), range.getMaxAddress() }) {
+					ghidra.program.model.listing.CodeUnit unit = programs[side].getListing().getCodeUnitContaining(end);
+					if (unit != null) whole.add(unit.getMinAddress(), unit.getMaxAddress());
+				}
+		return whole;
+	}
+
+	/** Takes over the names of libraries that only the copy renamed. */
+	private void renameLibraries() {
+		for (String name : programs[ORIGINAL].getExternalManager().getExternalLibraryNames()) {
+			long id = programs[ORIGINAL].getSymbolTable().getLibrarySymbol(name).getID();
+			ghidra.program.model.symbol.Symbol mine = programs[MY].getSymbolTable().getSymbol(id), merged = programs[RESULT].getSymbolTable().getSymbol(id);
+			if (mine == null || merged == null || mine.getName().equals(name) || !merged.getName().equals(name)) continue;
+			try {
+				programs[RESULT].getExternalManager().updateExternalLibraryName(name, mine.getName(), mine.getSource());
+			}
+			catch (UsrException e) {
+				Msg.error(this, "Couldn't rename library " + name + " to " + mine.getName() + ": " + e.getMessage());
+			}
+		}
+	}
+
+	/* (non-Javadoc)
+	 * @see ghidra.app.merge.MergeResolver#getName()
+`);
    source=replace(source,'\tpublic FunctionTagListingMerger getFunctionTagListingMerger() {',`\t/** What the current merger would ask a person about. */
 	public String getConflictType() {
 		return currentMerger == null ? "Listing" : currentMerger.getConflictType();
@@ -153,18 +189,6 @@ export async function nativeMergeSources(home:string){
    // that id can belong to a symbol the latest version added: the library got lost or took that symbol's name.
    source=replace(source,'\t\t\t\tresultID = myID;','\t\t\t\tresultID = getResultIDForMyLibrary(myName, myID);',2);
    source=replace(source,'if ((resultID != -1) && (resultID != myID)) {','if (resultID != -1) {');
-   // Only the path of a renamed library was carried.
-   source=replace(source,'\t\t\t\tresultExtMgr.setExternalPath(resultName, myPath,',`\t\t\t\tSymbol library = resultPgm.getSymbolTable().getLibrarySymbol(resultName);
-				if (library != null && !resultName.equals(myName)) {
-					try {
-						resultExtMgr.updateExternalLibraryName(resultName, myName, library.getSource());
-						resultName = myName;
-					}
-					catch (DuplicateNameException e) {
-						infoBuf.append("Couldn't rename library " + resultName + " to " + myName + ": " + e.getMessage() + "\\n");
-					}
-				}
-				resultExtMgr.setExternalPath(resultName, myPath,`);
    source=replace(source,'\tprivate long getOriginalIDForResultID(long resultID) {',`\t/** The result's library of this name, or else an id no result symbol has: the library is then created. */
 	private long getResultIDForMyLibrary(String name, long myID) {
 		SymbolTable symbols = resultPgm.getSymbolTable();
@@ -176,13 +200,59 @@ export async function nativeMergeSources(home:string){
   }
   // A merged tree is made again and gets a new id, so to later copies the one they changed looks deleted. Creating it
   // under its old name failed.
-  else if(name.endsWith('/ProgramTreeMergeManager.java'))source=replace(source,'\t\t\t\t\tcreateTree(resultListing, myTreeName, myRoot);',`\t\t\t\t\tString treeName = getUniqueTreeName(myTreeName);
+  else if(name.endsWith('/ProgramTreeMergeManager.java')){
+   source=replace(source,'\t\t\t\t\tcreateTree(resultListing, myTreeName, myRoot);',`\t\t\t\t\tString treeName = getUniqueTreeName(myTreeName);
 					createTree(resultListing, treeName, myRoot);
 					if (!treeName.equals(myTreeName)) mergeManager.setStatusText("Both versions changed the program tree " + myTreeName +
 						": the copy's tree is added as " + treeName);`);
+   // Adding first a tree made again under the name of one still to be removed gave it another name.
+   const added='\t\t\tapplyAdditions(myAddedList);',changed='\t\t\tapplyChanges(changeList);';
+   source=replace(replace(replace(source,added,'@@'),changed,added),'@@',changed);
+  }
   else if(name.endsWith('/DataTypeManagerDB.java')){
-   source=replace(source,'abstract public class DataTypeManagerDB implements DataTypeManager {','abstract public class DataTypeManagerDB implements DataTypeManager {\n\n\t/** Set while the listing merges: a type of this very program keeps its content when it is applied again. */\n\tpublic boolean keepOwnTypes;');
-   source=replace(source,'\t\t\tif (!DataTypeDB.isEquivalent(existingDataType, dataType, currentHandler) &&','\t\t\tif (!(keepOwnTypes && sourceArchive.getSourceArchiveID().equals(getUniversalID())) &&\n\t\t\t\t!DataTypeDB.isEquivalent(existingDataType, dataType, currentHandler) &&');
+   source=replace(source,'abstract public class DataTypeManagerDB implements DataTypeManager {','abstract public class DataTypeManagerDB implements DataTypeManager {\n\n\t/** Set while the listing merges: a type already here, also one from an archive, keeps its content when it is applied again. */\n\tpublic boolean keepOwnTypes;');
+   source=replace(source,'\t\t\tif (!DataTypeDB.isEquivalent(existingDataType, dataType, currentHandler) &&','\t\t\tif (!keepOwnTypes &&\n\t\t\t\t!DataTypeDB.isEquivalent(existingDataType, dataType, currentHandler) &&');
+  }
+  else if(name.endsWith('/FunctionVariableStorageConflicts.java')){
+   source=replace(source,'\tFunctionVariableStorageConflicts(Function function1, Function function2,\n',`\tprivate static java.util.List<Variable> changed(Function function, Function original) {
+		java.util.List<Variable> all = new java.util.ArrayList<>(Arrays.asList(function.getAllVariables()));
+		if (original != null) for (Variable was : original.getLocalVariables())
+			all.removeIf(now -> !(now instanceof ghidra.program.model.listing.Parameter) && now.getFirstUseOffset() == was.getFirstUseOffset() &&
+				now.getVariableStorage().getSerializationString().equals(was.getVariableStorage().getSerializationString()) &&
+				now.getName().equals(was.getName()) && java.util.Objects.equals(now.getComment(), was.getComment()) &&
+				now.getDataType().getPathName().equals(was.getDataType().getPathName()));
+		return all;
+	}
+
+	FunctionVariableStorageConflicts(Function function1, Function function2, Function original,
+`);
+   source=replace(source,'super(Arrays.asList(function1.getAllVariables()),\n\t\t\tArrays.asList(function2.getAllVariables()),','super(changed(function1, original), changed(function2, original),');
+  }
+  // It looks only at the start of a code unit both sides changed, not at references from inside one.
+  else if(name.endsWith('/ReferenceMerger.java')){
+   source=replace(source,'\t\tdetermineChanges(possibleConflicts, monitor);\n','\t\tdetermineChanges(possibleConflicts, monitor);\n\t\tmergeInside(possibleConflicts, monitor);\n');
+   source=replace(source,'\t@Override\n\tpublic void autoMerge(int progressMin, int progressMax, TaskMonitor monitor)',`\tprivate static String references(ghidra.program.model.listing.Program program, Address from) {
+		java.util.TreeSet<String> all = new java.util.TreeSet<>();
+		for (Reference at : program.getReferenceManager().getReferencesFrom(from))
+			all.add(at.getOperandIndex() + " " + at + " " + at.getReferenceType() + " " + at.isPrimary());
+		return all.toString();
+	}
+
+	private void mergeInside(AddressSetView units, TaskMonitor monitor) throws CancelledException {
+		AddressSet inside = new AddressSet();
+		for (ghidra.program.model.listing.Program program : new ghidra.program.model.listing.Program[] { originalPgm, myPgm })
+			for (Address from : program.getReferenceManager().getReferenceSourceIterator(units, true))
+				if (resultPgm.getListing().getCodeUnitAt(from) == null) inside.add(from);
+		for (Address from : inside.getAddresses(true)) {
+			String was = references(originalPgm, from), mine = references(myPgm, from), latest = references(latestPgm, from);
+			if (mine.equals(was) || mine.equals(latest)) continue;
+			if (latest.equals(was)) replaceReferences(new AddressSet(from), KEEP_MY, monitor);
+			else Msg.error(this, "Both versions changed the references from " + from + ": " + latest + " and " + mine);
+		}
+	}
+
+	@Override
+	public void autoMerge(int progressMin, int progressMax, TaskMonitor monitor)`);
   }
   // Ghidra allows one Note per address, but its program and our set-bookmark hold one per category: a second one was lost
   // or stopped the merge. Notes merge by category like every other bookmark type.
@@ -448,6 +518,21 @@ export async function nativeMergeSources(home:string){
   else if(name.endsWith('/AbstractFunctionMerger.java')){
    source=replace(source,'SwingUtilities.invokeAndWait(() -> listingPanel.setBottomComponent(conflictPanel));\n\t\t\tSwingUtilities.invokeLater(() -> {','if (listingPanel != null) SwingUtilities.invokeAndWait(() -> listingPanel.setBottomComponent(conflictPanel));\n\t\t\tif (listingPanel != null) SwingUtilities.invokeLater(() -> {');
    source=replace(source,'final Pair<List<Variable>, List<Variable>> pair, final TaskMonitor monitor) {\n\n\t\tgetEmptyScrollingListChoicesPanel();','final Pair<List<Variable>, List<Variable>> pair, final TaskMonitor monitor) {\n\n'+storageConflict('entryPt')+'\t\tgetEmptyScrollingListChoicesPanel();');
+   // One side's new name against the other side's return to the default one was settled for the name without a word.
+   source=replace(source,'\t\t// Otherwise both changed the name. If LATEST or MY is a default then keep the other name.\n','\t\tif (functions[ORIGINAL] != null && !originalIsDefault && (latestIsDefault || myIsDefault)) return true;\n\t\t// Otherwise both changed the name. If LATEST or MY is a default then keep the other name.\n');
+   // A variable only one side changed is no conflict with its unchanged self on the other side.
+   source=replace(source,'new FunctionVariableStorageConflicts(functions[LATEST], functions[MY],','new FunctionVariableStorageConflicts(functions[LATEST], functions[MY], functions[ORIGINAL],');
+   // Deleted by one side and given another type by the other, so that it lies elsewhere: both looked deleted.
+   source=replace(source,'\t\t\tint latestMyChanges = getVariableDiffs(latestVar, myVar);\n\t\t\tif (latestMyChanges == 0) {',`\t\t\tif (origVar != null && latestVar == null && myVar == null && isReplaced(origVar, latestLocals) != isReplaced(origVar, myLocals))
+				Msg.error(this, "Variable " + origVar.getName() + " of the function at " + entry + " was deleted in one version and changed in the other");
+			int latestMyChanges = getVariableDiffs(latestVar, myVar);
+			if (latestMyChanges == 0) {`);
+   source=replace(source,'\tList<LocalVariableConflict> determineLocalVariableInfoConflicts(Function[] functions,',`\tprivate static boolean isReplaced(Variable was, Variable[] locals) {
+		for (Variable now : locals) if (now.getVariableStorage().intersects(was.getVariableStorage())) return true;
+		return false;
+	}
+
+	List<LocalVariableConflict> determineLocalVariableInfoConflicts(Function[] functions,`);
    source=report(source,'showResolveErrors(final String title) ','errorBuf',true);
    source=report(source,'showResolveInfo(final String title) ','infoBuf',false);
   }
