@@ -46,6 +46,7 @@ public class InsightWcMerge extends ProgramMultiUserMergeManager {
         StringBuilder text=new StringBuilder();ArrayDeque<java.awt.Component> pending=new ArrayDeque<>();pending.add(component);
         while(!pending.isEmpty()){
             var c=pending.removeFirst();String value=null;
+            if(c instanceof JComponent part&&part.getBorder() instanceof javax.swing.border.TitledBorder border&&border.getTitle()!=null)text.append(' ').append(plain(border.getTitle())).append(':');
             if(c instanceof javax.swing.JLabel label)value=label.getText();
             else if(c instanceof javax.swing.text.JTextComponent field)value=field.getText();
             else if(c instanceof javax.swing.JRadioButton||c instanceof javax.swing.JCheckBox)value=((javax.swing.AbstractButton)c).getText();
@@ -66,7 +67,7 @@ public class InsightWcMerge extends ProgramMultiUserMergeManager {
         if (!java.awt.GraphicsEnvironment.isHeadless()) throw new IllegalStateException("Headless native merge only");
         Msg.setErrorLogger(LOGGER);var messages=new Reported();reported.set(messages);
         try{resolve(monitor,messages);}finally{reported.remove();}
-        leftOut(monitor);
+        leftOut(versions[3],versions[0],versions[2],versions[1]);
         InsightWcOps.merged.set(new InsightWcOps.Merged(((ghidra.framework.data.DomainObjectAdapterDB)versions[3]).isChanged(),messages.notes));
         mergeCompleted=true;
         return true;
@@ -103,20 +104,25 @@ public class InsightWcMerge extends ProgramMultiUserMergeManager {
     }
     /**
      * What Ghidra's mergers do not carry: equates they reach only through a changed operand (not a renamed or unused one,
-     * nor one the decompiler placed), and a deleted property map. Leaving the copy's edit out silently would lose it.
+     * nor one the decompiler placed), and a deleted property map. Leaving an edit of the copy out silently would lose it,
+     * and taking the copy's equates at an operand can drop one the latest version renamed.
      */
-    private void leftOut(TaskMonitor monitor) throws CancelledException {
-        Program mine=versions[0],original=versions[2];
-        Set<String> before=equates(original),now=equates(mine);
+    static void leftOut(Program result,Program mine,Program original,Program latest){
+        Set<String> before=equates(original),now=equates(mine),theirs=equates(latest);
         if(!before.equals(now)){
-            Set<String> merged=equates(versions[3]);
-            var added=new TreeSet<>(now);added.removeAll(before);added.removeAll(merged);
-            var removed=new TreeSet<>(before);removed.removeAll(now);removed.retainAll(merged);
-            if(!added.isEmpty()||!removed.isEmpty())throw new Unresolved("Ghidra's merge does not carry these equate changes of the copy:"+
-                (added.isEmpty()?"":" added "+some(added))+(removed.isEmpty()?"":" removed "+some(removed))+AGAIN);
+            Set<String> merged=equates(result);
+            String copy=notCarried(before,now,merged),published=notCarried(before,theirs,merged);
+            if(!copy.isEmpty())throw new Unresolved("Ghidra's merge does not carry these equate changes of the copy:"+copy+AGAIN);
+            if(!published.isEmpty())throw new Unresolved("The equate changes of the copy would undo these published ones:"+published+
+                ". Undo the copy's equate changes at these places and merge again");
         }
-        var dropped=propertyMaps(original);dropped.removeAll(propertyMaps(mine));dropped.retainAll(propertyMaps(versions[3]));
+        var dropped=propertyMaps(original);dropped.removeAll(propertyMaps(mine));dropped.retainAll(propertyMaps(result));
         if(!dropped.isEmpty())throw new Unresolved("Ghidra's merge does not carry the deletion of property maps: "+some(dropped)+AGAIN);
+    }
+    private static String notCarried(Set<String> before,Set<String> after,Set<String> merged){
+        var added=new TreeSet<>(after);added.removeAll(before);added.removeAll(merged);
+        var removed=new TreeSet<>(before);removed.removeAll(after);removed.retainAll(merged);
+        return (added.isEmpty()?"":" added "+some(added))+(removed.isEmpty()?"":" removed "+some(removed));
     }
     private static final String AGAIN=". Undo them, merge, make them again and merge at once: they are published when no other version came in between.";
     private static String some(Set<String> items){
@@ -133,7 +139,9 @@ public class InsightWcMerge extends ProgramMultiUserMergeManager {
             var tables=places.length==1?List.of(versions):List.of(versions[i==2?0:i==3?2:1]);
             for(Program program:tables){
                 Symbol symbol=at.isMemoryAddress()||at.isExternalAddress()?program.getSymbolTable().getPrimarySymbol(at):null;
-                if(symbol!=null){text.append(" (").append(symbol.getName(true)).append(')');break;}
+                if(symbol==null)continue;
+                Symbol was=places.length==1&&at.isMemoryAddress()?versions[2].getSymbolTable().getPrimarySymbol(at):null;
+                text.append(" (").append(symbol.getName(true)).append(was==null||was.getName(true).equals(symbol.getName(true))?"":", originally "+was.getName(true)).append(')');break;
             }
             break;
         }

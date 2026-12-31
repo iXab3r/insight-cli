@@ -24,6 +24,7 @@ const pins=[
  ['Features/Base','ghidra/program/util/ProgramMerge.java'],
  ['Features/Base','ghidra/app/merge/propertylist/PropertyListMergeManager.java'],
  ['Features/Base','ghidra/app/merge/datatypes/DataTypeMergeManager.java'],
+ ['Framework/SoftwareModeling','ghidra/program/database/data/DataTypeManagerDB.java'],
  ['Features/Base','ghidra/app/merge/memory/MemoryMergeManager.java'],
 ] as const;
 async function entry(archive:string,name:string):Promise<string>{
@@ -54,6 +55,9 @@ export async function nativeMergeSources(home:string){
   let source=await entry(archive,name);
   if(name.endsWith('/ListingMergeManager.java')){
    source=replace(source,'mergePanel.setTopComponent(conflictInfoPanel);','if (mergePanel != null) mergePanel.setTopComponent(conflictInfoPanel);');
+   // The types are merged by now. Applying a signature or data of the copy would replace the merged type of the same id by the
+   // copy's, undoing what the latest version changed in it.
+   source=replace(source,'\tpublic void initMergeInfo() {\n','\tpublic void initMergeInfo() {\n\t\t((ghidra.program.database.data.DataTypeManagerDB) programs[RESULT].getDataTypeManager()).keepOwnTypes = true;\n');
    // Only the function merger shows the messages of the shared merge; the other mergers leave theirs unread.
    source=replace(source,'\t\t\t\tcurrentMerger = null;\n\t\t\t\tcommit = true;',`\t\t\t\tif (mergeMy.hasErrorMessage()) Msg.error(this, mergeMy.getErrorMessage());
 				if (mergeMy.hasInfoMessage()) mergeManager.setStatusText(mergeMy.getInfoMessage());
@@ -148,6 +152,10 @@ export async function nativeMergeSources(home:string){
 
 	private long getOriginalIDForResultID(long resultID) {`);
   }
+  else if(name.endsWith('/DataTypeManagerDB.java')){
+   source=replace(source,'abstract public class DataTypeManagerDB implements DataTypeManager {','abstract public class DataTypeManagerDB implements DataTypeManager {\n\n\t/** Set while the listing merges: a type of this very program keeps its content when it is applied again. */\n\tpublic boolean keepOwnTypes;');
+   source=replace(source,'\t\t\tif (!DataTypeDB.isEquivalent(existingDataType, dataType, currentHandler) &&','\t\t\tif (!(keepOwnTypes && sourceArchive.getSourceArchiveID().equals(getUniversalID())) &&\n\t\t\t\t!DataTypeDB.isEquivalent(existingDataType, dataType, currentHandler) &&');
+  }
   // Ghidra allows one Note per address, but its program and our set-bookmark hold one per category: a second one was lost
   // or stopped the merge. Notes merge by category like every other bookmark type.
   else if(name.endsWith('/BookmarkMerger.java')){
@@ -164,6 +172,16 @@ export async function nativeMergeSources(home:string){
 		int myNamesCount = myNames.size();`);
    // Likewise a group whose last option the latest version removed and the copy changed.
    source=replace(source,'\t\t\t\telse if (isInLatest) {','\t\t\t\telse {');
+   source=replace(source,'\t\tif (!Objects.equals(myValue, origValue)) {\n\t\t\tsetValue(resultList, propertyName, myList.getType(propertyName), myValue);\n\t\t}',`\t\tif (origValue != null && !Objects.equals(myValue, origValue)) {
+			// removed by the latest version, changed by mine
+			String listName = resultList.getName();
+			getConflictList(listName).add(new ConflictInfo(listName, propertyName, OptionType.NO_TYPE,
+				myList.getType(propertyName), origList.getType(propertyName), null, myValue, origValue));
+			++totalConflictCount;
+		}
+		else if (!Objects.equals(myValue, origValue)) {
+			setValue(resultList, propertyName, myList.getType(propertyName), myValue);
+		}`);
    // Options of the other types (float, enum, custom...) had no value here, so a change of one was not seen.
    source=replace(source,'\t\t\tdefault:\n\t\t\t\treturn null;','\t\t\tdefault:\n\t\t\t\treturn type.convertObjectToString(options.getObject(propertyName, null));');
    source=replace(source,'\t\t\tcase NO_TYPE:\n\t\t\tdefault:\n','\t\t\tcase NO_TYPE:\n\t\t\t\tbreak;\n\t\t\tdefault:\n\t\t\t\toptions.putObject(propertyName, type.convertStringToObject((String) value));\n');
@@ -175,7 +193,8 @@ export async function nativeMergeSources(home:string){
 					!StringUtils.defaultString(dt1.getDescription()).equals(StringUtils.defaultString(dt2.getDescription()))) return true;
 				if (dt1 instanceof TypeDef && !sameSettings(dt1.getDefaultSettings(), dt2.getDefaultSettings())) return true;
 				if (dt1 instanceof FunctionDefinition f1 && dt2 instanceof FunctionDefinition f2 &&
-					!StringUtils.defaultString(f1.getComment()).equals(StringUtils.defaultString(f2.getComment()))) return true;
+					(!StringUtils.defaultString(f1.getComment()).equals(StringUtils.defaultString(f2.getComment())) ||
+						!sameArguments(f1.getArguments(), f2.getArguments()))) return true;
 				if (dt1 instanceof Composite) {`);
    source=replace(source,'\t\t\t!Objects.equals(dtc1.getComment(), dtc2.getComment())) {','\t\t\t!Objects.equals(dtc1.getComment(), dtc2.getComment()) ||\n\t\t\t!sameSettings(dtc1.getDefaultSettings(), dtc2.getDefaultSettings())) {');
    source=replace(source,'\tprivate int getNumDefinedComponents(Composite c) {',`\tprivate static boolean sameSettings(ghidra.docking.settings.Settings one, ghidra.docking.settings.Settings two) {
@@ -186,9 +205,48 @@ export async function nativeMergeSources(home:string){
 		return true;
 	}
 
+	/** Names and comments; the types are compared by Ghidra. */
+	private static boolean sameArguments(ParameterDefinition[] one, ParameterDefinition[] two) {
+		if (one.length != two.length) return false;
+		for (int i = 0; i < one.length; i++)
+			if (!Objects.equals(one[i].getName(), two[i].getName()) ||
+				!StringUtils.defaultString(one[i].getComment()).equals(StringUtils.defaultString(two[i].getComment()))) return false;
+		return true;
+	}
+
 	private static void copySettings(ghidra.docking.settings.Settings from, ghidra.docking.settings.Settings to) {
 		to.clearAllSettings();
 		for (String name : from.getNames()) to.setValue(name, from.getValue(name));
+	}
+
+	/**
+	 * Settings and description of an added type, which adding leaves out. The result can be an equal type the latest
+	 * version added too, whose own values stay; different ones are reported.
+	 */
+	private void completeNewType(DataType source, DataType result) {
+		boolean same = true;
+		if (source instanceof Composite from && result instanceof Composite to) {
+			DataTypeComponent[] mine = from.getDefinedComponents(), theirs = to.getDefinedComponents();
+			for (int i = 0; i < mine.length && mine.length == theirs.length; i++)
+				same &= addSettings(mine[i].getDefaultSettings(), theirs[i].getDefaultSettings());
+		}
+		if (source instanceof TypeDef && result instanceof TypeDef)
+			same &= addSettings(source.getDefaultSettings(), result.getDefaultSettings());
+		if (source instanceof Composite || source instanceof Enum) {
+			String mine = StringUtils.defaultString(source.getDescription()), theirs = StringUtils.defaultString(result.getDescription());
+			if (theirs.isEmpty() && !mine.isEmpty()) result.setDescription(mine);
+			else same &= mine.isEmpty() || mine.equals(theirs);
+		}
+		if (!same) Msg.error(this, "Both versions added the type " + source.getPathName() + ", with different settings or descriptions");
+	}
+
+	private static boolean addSettings(ghidra.docking.settings.Settings from, ghidra.docking.settings.Settings to) {
+		boolean same = true;
+		for (String name : from.getNames()) {
+			if (to.getValue(name) == null || !Arrays.asList(to.getNames()).contains(name)) to.setValue(name, from.getValue(name));
+			else same &= Objects.equals(to.getValue(name), from.getValue(name));
+		}
+		return same;
 	}
 
 	private static void copyComponentSettings(Composite source, Composite dest) {
@@ -202,7 +260,8 @@ export async function nativeMergeSources(home:string){
 		destDt.setDescription(sourceDt.getDescription());
 		copyComponentSettings(sourceDt, destDt);
 `);
-   source=replace(source,'\t\tnewDt.setLastChangeTime(oldLastChangeTime);\n','\t\tcopyComponentSettings(myDt, (Composite) newDt);\n\t\tnewDt.setLastChangeTime(oldLastChangeTime);\n');
+   source=replace(source,'\t\tnewDt.setLastChangeTime(oldLastChangeTime);\n','\t\tcompleteNewType(myDt, newDt);\n\t\tnewDt.setLastChangeTime(oldLastChangeTime);\n');
+   source=replace(source,'\t\t\tnewDt = dtms[RESULT].addDataType(newDt, DataTypeConflictHandler.DEFAULT_HANDLER);\n\t\t\tupdateHashTables(','\t\t\tnewDt = dtms[RESULT].addDataType(newDt, DataTypeConflictHandler.DEFAULT_HANDLER);\n\t\t\tcompleteNewType(dataType, newDt);\n\t\t\tupdateHashTables(');
    source=replace(source,'\t\t\t\t((Enum) resultDt).replaceWith(myDt);','\t\t\t\t((Enum) resultDt).replaceWith(myDt);\n\t\t\t\tresultDt.setDescription(myDt.getDescription());');
    source=replace(source,'\t\t\t\t\tresultDt = dtms[RESULT].replaceDataType(resultDt, myDt, true);','\t\t\t\t\tresultDt = dtms[RESULT].replaceDataType(resultDt, myDt, true);\n\t\t\t\t\tif (myDt instanceof TypeDef) copySettings(myDt.getDefaultSettings(), resultDt.getDefaultSettings());');
    source=replace(source,'\t\tdestDt.setVarArgs(sourceHasVarArgs);',`\t\tdestDt.setVarArgs(sourceHasVarArgs);
@@ -219,12 +278,11 @@ export async function nativeMergeSources(home:string){
   else if(name.endsWith('/FunctionMerger.java')){
    source=replace(source,'SwingUtilities.invokeAndWait(() -> listingPanel.setBottomComponent(conflictPanel));','if (listingPanel != null) SwingUtilities.invokeAndWait(() -> listingPanel.setBottomComponent(conflictPanel));');
    source=replace(source,'SwingUtilities.invokeLater(() -> {\n\t\t\t\t// Set background color','if (listingPanel != null) SwingUtilities.invokeLater(() -> {\n\t\t\t\t// Set background color');
-   // Taking a function from the copy also took its namespace, undoing a move only the latest version made.
-   source=replace(source,'\t\t\t\t\tNamespace ns =\n\t\t\t\t\t\tlistingMergeManager.resolveNamespace(origP, origF.getParentNamespace());\n\t\t\t\t\tresultF.setParentNamespace(ns);',`\t\t\t\t\tFunction base = functionManagers[ORIGINAL].getFunctionAt(entryPoint);
-					Function latest = functionManagers[LATEST].getFunctionAt(entryPoint);
-					boolean unmoved = origP == programs[MY] && base != null && latest != null &&
-						base.getParentNamespace().getID() == origF.getParentNamespace().getID();
-					Namespace ns = unmoved
+   // Taking a function from the copy also took its namespace, undoing a move by the latest version. The symbol merger, which
+   // comes later, moves a function only the copy moved, and finds the conflict when both did.
+   source=replace(source,'\t\t\t\t\tNamespace ns =\n\t\t\t\t\t\tlistingMergeManager.resolveNamespace(origP, origF.getParentNamespace());\n\t\t\t\t\tresultF.setParentNamespace(ns);',`\t\t\t\t\tFunction latest = functionManagers[LATEST].getFunctionAt(entryPoint);
+					boolean known = origP == programs[MY] && latest != null && functionManagers[ORIGINAL].getFunctionAt(entryPoint) != null;
+					Namespace ns = known
 							? listingMergeManager.resolveNamespace(programs[LATEST], latest.getParentNamespace())
 							: listingMergeManager.resolveNamespace(origP, origF.getParentNamespace());
 					resultF.setParentNamespace(ns);`);
@@ -272,6 +330,16 @@ export async function nativeMergeSources(home:string){
    source=report(source,'showResolveInfo(final String title) ','infoBuf',false);
   }
   else {
+   source=replace(source,'sb.append("Read = ");\n\t\tsb.append(block.isExecute());','sb.append("Read = ");\n\t\tsb.append(block.isRead());');
+   source=replace(source,'\t\tif (!isCommentConflict(index)) {\n\t\t\tString myComment',`\t\tString mySource = myBlocks[index].getSourceName(), origSource = origBlocks[index].getSourceName();
+		if (!java.util.Objects.equals(mySource, origSource)) {
+			String latestSource = latestBlocks[index].getSourceName();
+			if (java.util.Objects.equals(latestSource, origSource)) resultBlocks[index].setSourceName(mySource);
+			else if (!java.util.Objects.equals(latestSource, mySource))
+				Msg.error(this, "Both versions changed the source name of block " + myBlocks[index].getName() + ": '" + latestSource + "' and '" + mySource + "'");
+		}
+		if (!isCommentConflict(index)) {
+			String myComment`);
    source=replace(source,'if (myComment != null && !myComment.equals(origBlocks[index].getComment()) ||\n\t\t\t\t(myComment == null)) {','if (!java.util.Objects.equals(myComment, origBlocks[index].getComment())) {');
    const start=source.indexOf('\tprivate boolean isCommentConflict(int index) {');if(start<0)fail('binding','Pinned native memory conflict source changed.');
    let depth=0,end=0;for(let n=source.indexOf('{',start);n<source.length;n++){if(source[n]==='{')depth++;if(source[n]==='}'&&--depth===0){end=n+1;break;}}
