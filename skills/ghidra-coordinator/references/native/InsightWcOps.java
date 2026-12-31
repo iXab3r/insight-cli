@@ -47,8 +47,6 @@ public final class InsightWcOps {
     /** The last merge on this thread: whether its result differs from the latest version, and what Ghidra told, e.g. an item merged under another name. */
     record Merged(boolean changed,List<String> notes){}
     static final ThreadLocal<Merged> merged=new ThreadLocal<>();
-    /** Set while a check-in on this thread must not become a merge (`LostEdits`). */
-    static final ThreadLocal<Boolean> noMerge=ThreadLocal.withInitial(()->false);
     static Map<String,Object> versionResult(String state,int version,String more){
         var notes=new ArrayList<String>(merged.get()==null?List.of():merged.get().notes());merged.remove();if(more!=null)notes.add(more);
         var result=new LinkedHashMap<String,Object>(Map.of("state",state,"version",version));
@@ -354,28 +352,26 @@ public final class InsightWcOps {
      * The newest server version after the copy's own base that this checkout checked in: an earlier check-in whose reply
      * was lost after the server committed it. The server advanced this checkout's record when it created the version;
      * Ghidra updates the local checkout only after the reply, so the copy still has its old base and all its changes.
-     * `state` is the local version that was published, `whole` that no other user's version is merged into it: then it
-     * holds exactly the state the copy had.
+     * `state` is the local version that was published. null if none.
      */
-    record Lost(int version,int state,boolean whole){}
+    record Lost(int version,int state){}
     static Lost lostCheckin(DomainFile file,int base,String user,long checkoutId)throws Exception {
         var marked=java.util.regex.Pattern.compile(java.util.regex.Pattern.quote("[insight checkout "+checkoutId+" local ")+"(\\d+)\\]$");
-        int newest=0,state=0,count=0;
+        Lost newest=null;
         for(var version:file.getVersionHistory()){
             var mark=version.getComment()==null?null:marked.matcher(version.getComment());
             if(version.getVersion()<=base||!user.equals(version.getUser())||mark==null||!mark.find())continue;
-            count++;if(version.getVersion()>newest){newest=version.getVersion();state=Integer.parseInt(mark.group(1));}
+            if(newest==null||version.getVersion()>newest.version)newest=new Lost(version.getVersion(),Integer.parseInt(mark.group(1)));
         }
-        return newest==0?null:new Lost(newest,state,count==newest-base);
+        return newest;
     }
-    static void rebase(Project project,ghidra.framework.store.FolderItem local,long checkoutId,int version,int state)throws Exception {
-        local.setCheckout(checkoutId,local.isCheckedOutExclusive(),version,state);project.getProjectData().refresh(true);
-    }
-    /** What a copy edited after a lost check-in cannot do: Ghidra counts what it published as its new edits, and a merge would bring back what others changed in them since. */
-    static final class LostEdits extends RuntimeException{}
+    /**
+     * A copy edited after a lost check-in: Ghidra still counts what that version published as new edits of the copy. A merge
+     * or check-in would undo what others change in them, before or after it.
+     */
     static Refusal lostEdits(int version){
-        return new Refusal("modified","An earlier merge of this copy published version "+version+", its answer was lost, the copy was edited after it, and others published too. Ghidra "+
-            "cannot tell these later edits from the published ones. The copy keeps them and nothing was published: open the latest version in a new session, make the later edits there, then drop this copy");
+        return new Refusal("modified","An earlier merge of this copy published version "+version+", its answer was lost and the copy was edited after it. Ghidra cannot tell "+
+            "these later edits from the published ones. The copy keeps them and nothing was published: open the latest version in a new session, make the later edits there, then drop this copy");
     }
     /** A stage left this long is an interrupted import; a younger one may belong to a concurrent import of the same user. */
     static final long STALE_STAGE_MS=3_600_000L;
@@ -495,7 +491,7 @@ public final class InsightWcOps {
         if(!file.modifiedSinceCheckout())return Map.of("state","unchanged","version",local.getCheckoutVersion());
         // An open program keeps counting its changes from the old base.
         if(inUse&&local.getCheckoutVersion()<server.getCheckoutVersion())return reopen("previous-publication");
-        int base=local.getCheckoutVersion(),localState=local.getLocalCheckoutVersion(),localBase=base;
+        int localBase=local.getCheckoutVersion();
         // The server advances this checkout's record when it creates the version, before replying.
         var lost=localBase<server.getCheckoutVersion()?lostCheckin(file,localBase,repository.getUser().getName(),id):null;
         String marker=checkinMarker(id,local.getCurrentVersion());
@@ -503,21 +499,16 @@ public final class InsightWcOps {
             phase("previousPublication",Map.of("version",lost.version,"baseVersion",localBase));
             // The server holds this exact content as version `lost`: take a fresh checkout of the latest version instead of publishing it again.
             undoCheckout(project,file,path);checkout(project,repository,file(project,path),path);
-            return versionResult("published",lost.version,lost.whole?null:
-                "An earlier merge published this version and its answer was lost, with any notes it had. Versions published in between are merged into it: check your edits.");
+            return versionResult("published",lost.version,lost.version==localBase+1?null:
+                "The answer of the merge that published this version was lost, with any notes it had. Versions published in between are merged into it: check your edits.");
         }
-        if(lost!=null){
-            if(!lost.whole)throw lostEdits(lost.version);
-            // Edited after that version: Ghidra publishes the copy on top of it, unless a merge would be needed.
-            rebase(project,local,id,lost.version,lost.state);localBase=lost.version;
-        }
+        if(lost!=null)throw lostEdits(lost.version);
         // Ghidra Server runs one check-in of an item at a time; another agent's check-in in progress is waited out.
         phase("checkin",Map.of("baseVersion",localBase,"latestVersion",latest));
-        int waits=0;long waited=0;TaskMonitor monitor=checkinMonitor();boolean done=false;
+        int waits=0;long waited=0;TaskMonitor monitor=checkinMonitor();
         try{
-            noMerge.set(lost!=null);
             for(int pause=100;;pause=Math.min(pause*2,2000)){
-                try{file.checkin(new DefaultCheckinHandler(comment+"\n"+marker,true,false),monitor);done=true;break;}
+                try{file.checkin(new DefaultCheckinHandler(comment+"\n"+marker,true,false),monitor);break;}
                 catch(ghidra.util.exception.FileInUseException busy){
                     if(!String.valueOf(busy.getMessage()).startsWith("Another checkin is in progress"))throw busy;
                     if(waits++==0)phase("waiting",Map.of());
@@ -525,16 +516,11 @@ public final class InsightWcOps {
                     try{Thread.sleep(pause);}finally{waited+=System.nanoTime()-started;}
                 }
                 catch(Throwable failure){
-                    for(Throwable cause=failure;lost!=null&&cause!=null;cause=cause.getCause())if(cause instanceof LostEdits)throw lostEdits(lost.version);
                     var unresolved=conflict(failure);if(unresolved==null)throw failure;
                     return conflictResult(unresolved);
                 }
             }
-        }finally{
-            noMerge.remove();
-            if(lost!=null&&!done)rebase(project,local,id,base,localState);
-            if(waits>0)phase("retrySummary",Map.of("busyRetries",waits,"durationMs",waited/1_000_000));
-        }
+        }finally{if(waits>0)phase("retrySummary",Map.of("busyRetries",waits,"durationMs",waited/1_000_000));}
         if(localItem(project,path).getCheckoutVersion()==localBase)return conflictResult(CANCELLED);
         // Ghidra creates no version when the merged copy equals the latest one: its changes were already published, or
         // Ghidra's merge does not carry them. The version number does not tell: another client's check-in raises it too.
@@ -556,7 +542,6 @@ public final class InsightWcOps {
                 undoCheckout(project,file,path);checkout(project,repository,file(project,path),path);
                 return versionResult("updated",localItem(project,path).getCheckoutVersion(),"An earlier merge published version "+lost.version+" of this copy and its answer was lost.");
             }
-            if(lost!=null&&lost.whole&&lost.version==latest.getVersion())throw new Refusal("modified","An earlier merge of this copy published version "+lost.version+" and its answer was lost; the copy was edited after it. Run merge: it publishes these edits on top of that version");
             if(lost!=null)throw lostEdits(lost.version);
         }
         if(file.getLatestVersion()<latest.getVersion()){project.getProjectData().refresh(true);file=file(project,path);}

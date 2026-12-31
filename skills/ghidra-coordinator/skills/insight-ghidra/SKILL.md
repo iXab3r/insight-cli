@@ -93,6 +93,8 @@ Recipes (`ghidra` subcommands: `insight-cli ghidra listing ...`; all take `--ses
   item) and for the program tree: then a person resolves it in a Ghidra window (`ghidra open --mode gui`), or you
   note all your edits, `changes discard` and make them again. A function both sides created is set back by deleting
   yours and the label it leaves behind.
+- `merge` that failed without an answer (server lost, process killed) may have published: run it again before you edit
+  on. Edited first, the copy can no longer be merged, and the later edits have to be made again in a new session.
 - `notes` in the answer of `merge` or `refresh` is what Ghidra reports about it, e.g. an item merged under another
   name. `unchanged` with a note means that the copy had edits and none was left to publish: check yours.
 - Publish the analysis of a new program before anyone names its functions: analysis and a function name in a raw

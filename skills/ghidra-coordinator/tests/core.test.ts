@@ -509,9 +509,16 @@ test('a merge that failed is repeated at once on the closed copy',async t=>{
   // A lost answer: the server may hold the version, so the copy asks again before the next edit.
   let calls=0;const checkin=w.native.checkin.bind(w.native);
   w.native.checkin=async(...args)=>{calls++;return checkin(...args);};
-  assert.equal((await a.merge(s)).state,'unchanged');assert.deepEqual([worker.running,calls],[false,1]);
+  const merged=await a.merge(s);assert.deepEqual([merged.state,merged.notes?.length],['published',1]);assert.deepEqual([worker.running,calls],[false,1]);
   w.native.checkin=async()=>{calls++;throw Object.assign(Error('no answer'),{code:'native.failed'});};
   await assert.rejects(a.merge(s),/no answer/);assert.equal(calls,3);
+  // A killed worker's merge is not repeated: the kill asked to end it.
+  await a.open({session:s.session,target:s.target});
+  const next=[...w.native.workers.values()].at(-1)!;let end=()=>{};
+  next.checkin=()=>new Promise((_,reject)=>{end=()=>reject(Object.assign(Error('killed'),{code:'native.failed'}));});
+  const kill=next.kill.bind(next);next.kill=async()=>{end();await kill();};
+  const merging=assert.rejects(a.merge(s),/killed/);await new Promise(done=>setTimeout(done,50));
+  await a.close(s,{kill:true});await merging;assert.equal(calls,3);
 });
 
 for(const stage of ['checkout','start','merge','conflict'])test('first import recovery after '+stage,async t=>{

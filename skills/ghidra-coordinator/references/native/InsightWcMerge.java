@@ -79,7 +79,6 @@ public class InsightWcMerge extends ProgramMultiUserMergeManager {
     }
     @Override public boolean merge(TaskMonitor monitor) throws CancelledException {
         if (!java.awt.GraphicsEnvironment.isHeadless()) throw new IllegalStateException("Headless native merge only");
-        if(InsightWcOps.noMerge.get())throw new InsightWcOps.LostEdits();
         Msg.setErrorLogger(LOGGER);var messages=new Reported();reported.set(messages);
         try{resolve(monitor,messages);}finally{reported.remove();}
         messages.notes.addAll(leftOut(versions[3],versions[0],versions[2],versions[1]));

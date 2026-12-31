@@ -47,7 +47,7 @@ interface ContextRecord {session:string;target:string;name:string;sha256:string;
 export const pooled=(r:{lease?:LeaseState;keptAside?:{reason:string}})=>r.lease?{lease:r.lease,...(r.keptAside?{keptAsideReason:r.keptAside.reason}:{})}:{};
 /** Lease of a pooled copy, derived from its record and never stored (#201). */
 export type LeaseState='leased'|'free'|'expired'|'aside';
-interface Running {worker:NativeWorker;mode:ToolMode;timer?:NodeJS.Timeout}
+interface Running {worker:NativeWorker;mode:ToolMode;timer?:NodeJS.Timeout;killed?:boolean}
 
 function failure(code:string,message:string,result?:unknown):never {throw new CliError(message,{code,...(result===undefined?{}:{result})});}
 /** Hub and native failures keep their own code (`hub.unavailable`, `native.modified`); Factory codes are camelCase (`hub.notFound`). */
@@ -496,7 +496,7 @@ export class Coordinator {
         catch(error){
           const code=(error as {code?:string}).code;
           if(code==='native.failed'||code==='coordinator.conflict'&&current.mode!=='gui')await this.stopWorker(s,code==='native.failed').catch(()=>{});
-          if(code!=='native.failed')throw error;
+          if(code!=='native.failed'||current.killed)throw error;
         }
         if(result!==undefined)return result;
         progress?.('reopen');
@@ -526,15 +526,16 @@ export class Coordinator {
     return {...s,state:result.state,version:result.version,...(result.notes?{notes:result.notes}:{}),...(options.close?{closed:true,released:false}:{})};
   }
   private checkin(s:Scope,comment:string,saved?:ContextRecord){
-    const progress=mergeAudit.getStore();
+    const progress=mergeAudit.getStore();let failed=false;
     const published=(outcome:{state:'published'|'unchanged';version:number;notes?:string[]}|NativeConflict)=>{
       if(outcome.state==='conflict'){
         progress?.('conflict',{conflicts:outcome.conflicts});
         this.conflict(s,outcome,'Merge');
       }
+      // Without a note there was nothing to publish: the failed attempt had done it.
+      if(failed&&outcome.state==='unchanged'&&!outcome.notes)return {...outcome,state:'published' as const,notes:['The first answer of this merge was lost, with any notes it had.']};
       return outcome as {state:'published'|'unchanged';version:number;notes?:string[]};
     };
-    let failed=false;
     return this.nativeInContext(s,async(native,ref,copy)=>{
       progress?.('host');
       try{return published(await native.checkin(ref,copy,comment));}
@@ -542,7 +543,7 @@ export class Coordinator {
         // The server may have made the version before the answer was lost: repeated at once, before the next edit, the
         // check-in finds it. A worker's failed one is repeated here already.
         if(failed||(error as {code?:unknown}).code!=='native.failed')throw error;
-        return published(await native.checkin(ref,copy,comment));
+        failed=true;return published(await native.checkin(ref,copy,comment));
       }
     },false,async(worker,ref)=>{
       // Merging keeps the context: the worker publishes from its open program and goes on serving it.
@@ -557,9 +558,12 @@ export class Coordinator {
       if(outcome.state==='conflict')this.conflict(s,outcome,'Refresh');
       return outcome as {state:'updated'|'current';version:number;notes?:string[]};
     };
-    const result=await this.native(s,async(native,ref,copy)=>updated(await native.update(ref,copy)),false,
-      async(worker,ref)=>{const outcome=await worker.update?.(ref);return outcome&&updated(outcome);});
-    return {...s,state:result.state,version:result.version,...(result.notes?{notes:result.notes}:{})};
+    let failed=false;
+    const result=await this.native(s,async(native,ref,copy)=>updated(await native.update(ref,copy)),false,async(worker,ref)=>{
+      try{const outcome=await worker.update?.(ref);return outcome&&updated(outcome);}catch(error){failed=true;throw error;}
+    });
+    // A failed attempt that the repeat finds done had updated the copy.
+    return {...s,state:failed?'updated':result.state,version:result.version,...(result.notes?{notes:result.notes}:{})};
   }
   /** Drops local changes and checks out the latest version again. */
   async discard(s:Scope) {
@@ -572,7 +576,8 @@ export class Coordinator {
    * without saving: edits since its last save are lost, the copy keeps what was saved.
    */
   async close(s:Scope,options:{release?:boolean;force?:boolean;kill?:boolean}={}) {
-    if(options.kill)await this.running.get(this.key(s))?.worker.kill?.();
+    const current=this.running.get(this.key(s));
+    if(options.kill&&current){current.killed=true;await current.worker.kill?.();}
     if(!options.release)return this.ordered(s,async()=>{
       const record=await this.record(s);if(!record)failure('coordinator.notFound','No context for this session and target.',{...s});
       await this.stopWorker(s);if(!record.closedAt)await this.save({...record,closedAt:new Date().toISOString()});

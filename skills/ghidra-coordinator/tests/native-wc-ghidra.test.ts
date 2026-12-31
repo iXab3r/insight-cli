@@ -260,25 +260,18 @@ public class Tables extends GhidraScript { public void run() throws Exception { 
     assert.equal(Object.keys(await names(latest)).length,3);
   }finally{await latest.stop();}
 
-  // A lost answer again, and Alice edits on before the next merge. Alone, that merge publishes the later edits on top.
+  // A lost answer again.
   const lose=async(comment:string,version:number)=>{
     const kept=join(directory,'before-'+version);await edit(alice,e,w=>setPlate(w,'0x401000',comment));await cp(e.root,kept,{recursive:true});
     assert.deepEqual(await alice.checkin(repo,e,comment),{state:'published',version});
     await rm(e.root,{recursive:true,force:true});await cp(kept,e.root,{recursive:true});
   };
-  await lose('published',16);await edit(alice,e,w=>setPlate(w,'0x401000','later'));
-  await assert.rejects(alice.update(repo,e),(error:{code?:string;message?:string})=>error.code==='native.modified'&&/Run merge/.test(error.message!));
-  assert.deepEqual(await alice.checkin(repo,e,'later'),{state:'published',version:17});
-  assert.deepEqual(await alice.checkin(repo,e,'later'),{state:'unchanged',version:17});
-  // Untouched since, an Update takes it over.
-  await lose('taken over',18);const taken=await alice.update(repo,e);assert.ok(taken.state!=='conflict');assert.deepEqual([taken.state,taken.version],['updated',18]);
-  // With a version of Bob after it a merge would bring back what Bob changed in Alice's published edits.
-  await lose('published again',19);await edit(alice,e,w=>setPlate(w,'0x401010','later'));
-  await bob.update(repo,f);await edit(bob,f,w=>setPlate(w,'0x401000','changed by bob'));
-  assert.deepEqual(await bob.checkin(repo,f,'on top'),{state:'published',version:20});
+  await lose('taken over',16);const taken=await alice.update(repo,e);assert.ok(taken.state!=='conflict');assert.deepEqual([taken.state,taken.version],['updated',16]);
+  // Edited after it, a merge would undo what others change in the edits that version published.
+  await lose('published again',17);await edit(alice,e,w=>setPlate(w,'0x401010','later'));
   for(const step of [()=>alice.checkin(repo,e,'later'),()=>alice.update(repo,e)])
-    await assert.rejects(step,(error:{code?:string;message?:string})=>error.code==='native.modified'&&/published version 19, .* in a new session/.test(error.message!));
-  assert.deepEqual(brief(await alice.status(repo,e)),{version:18,latestVersion:20,modified:true});
+    await assert.rejects(step,(error:{code?:string;message?:string})=>error.code==='native.modified'&&/published version 17, .* in a new session/.test(error.message!));
+  assert.deepEqual(brief(await alice.status(repo,e)),{version:16,latestVersion:17,modified:true});
 });
 
 /** Two copies of one version edit the program; the second check-in must publish both edits or refuse and keep its own (#225). */
