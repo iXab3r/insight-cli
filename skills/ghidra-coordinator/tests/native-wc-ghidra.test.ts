@@ -275,6 +275,8 @@ test('a check-in never drops an edit that Ghidra would ask a person about',{skip
     new ghidra.program.model.listing.ParameterImpl("${index===1?'same':'pb'}",new ghidra.program.model.data.IntegerDataType(),currentProgram));`;
   const other='getFunctionAt(toAddr(0x140001080L)).setName("from_bob",SourceType.USER_DEFINED);';
   const bookmark=(category:string)=>`currentProgram.getBookmarkManager().setBookmark(toAddr(0x140002100L),"Note","${category}","${category}");`;
+  const type=(name:string)=>`currentProgram.getDataTypeManager().getDataType("/${name}")`;
+  const structure=(name:string,field:string)=>`{var made=new ghidra.program.model.data.StructureDataType("${name}",0);made.add(new ghidra.program.model.data.IntegerDataType(),"${field}",null);currentProgram.getDataTypeManager().addDataType(made,null);}`;
   const cases:{title:string;alice:string;bob:string;conflict?:RegExp;back?:string;start?:string;notes?:RegExp;unchanged?:boolean;check?:string[]}[]=[
     {title:'body and name',alice:body,bob:name('from_bob'),conflict:/ conflict/},
     {title:'body with name and name',alice:body+name('from_alice'),bob:name('from_bob'),conflict:/Function conflict at 140001040 /},
@@ -303,6 +305,18 @@ test('a check-in never drops an edit that Ghidra would ask a person about',{skip
         '"/a.dll".equals(currentProgram.getExternalManager().getExternalLibraryPath("A.DLL"))','"/b.dll".equals(currentProgram.getExternalManager().getExternalLibraryPath("B.DLL"))',
         '"from bob".equals(currentProgram.getDataTypeManager().getDataType("/S").getDescription())']},
     {title:'tag assigned and deleted',alice:'getFunctionAt(toAddr(0x140001080L)).addTag("start");',bob:tag+'.delete();',conflict:/Function Tags conflict at 140001080 /},
+    // Bob uses a type whose definition Alice changed, replaces another one, and renames a library.
+    {title:'types and libraries used while they change',start:body+structure('S','a')+structure('R','r')+'currentProgram.getExternalManager().setExternalPath("OLD.DLL","/old.dll",true);',
+      alice:'((ghidra.program.model.data.Structure)'+type('S')+').add(new ghidra.program.model.data.IntegerDataType(),"from_alice",null);createLabel(toAddr(0x140002130L),"from_alice",true);',
+      bob:'f.setReturnType('+type('S')+',SourceType.USER_DEFINED);var made=new ghidra.program.model.data.StructureDataType("R",0);made.add(new ghidra.program.model.data.IntegerDataType(),"from_bob",null);'+
+        'currentProgram.getDataTypeManager().replaceDataType('+type('R')+',made,true);var libraries=currentProgram.getExternalManager();libraries.updateExternalLibraryName("OLD.DLL","NEW.DLL",SourceType.USER_DEFINED);'+
+        'libraries.setExternalPath("B1.DLL","/b1.dll",true);libraries.setExternalPath("B2.DLL","/b2.dll",true);'+other,
+      check:['((ghidra.program.model.data.Structure)'+type('S')+').getNumComponents()==2','"from_bob".equals(((ghidra.program.model.data.Structure)'+type('R')+').getComponent(0).getFieldName())',type('R.conflict')+'==null',
+        ...[['NEW','old'],['B1','b1'],['B2','b2']].map(([name,path])=>`"/${path}.dll".equals(currentProgram.getExternalManager().getExternalLibraryPath("${name}.DLL"))`)]},
+    {title:'tag assigned and described',start:body,alice:'getFunctionAt(toAddr(0x140001080L)).addTag("start");',bob:tag+'.setComment("from bob");'+other,
+      check:['"from bob".equals('+tag+'.getComment())','getFunctionAt(toAddr(0x140001080L)).getTags().size()==1']},
+    {title:'moved by both',start:'currentProgram.getSymbolTable().createClass(null,"C",SourceType.USER_DEFINED);currentProgram.getSymbolTable().createClass(null,"D",SourceType.USER_DEFINED);',
+      alice:'f.setParentNamespace(currentProgram.getSymbolTable().getNamespace("C",null));',bob:'f.setParentNamespace(currentProgram.getSymbolTable().getNamespace("D",null));f.setNoReturn(true);',conflict:/Symbol conflict at 140001040 /},
     {title:'equate renamed',start:'currentProgram.getEquateTable().createEquate("OLD",4).addReference(toAddr(0x140001040L),0);',alice:'setEOLComment(toAddr(0x140002100L),"alice note");',
       bob:'currentProgram.getEquateTable().getEquate("OLD").renameEquate("NEW");',conflict:/does not carry these equate changes of the copy: added NEW = 4 at 140001040 operand 0 removed OLD = 4 /},
   ];

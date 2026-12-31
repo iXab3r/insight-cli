@@ -88,8 +88,10 @@ Recipes (`ghidra` subcommands: `insight-cli ghidra listing ...`; all take `--ses
 - Conflict on `merge` (another agent changed the same item first): the message names the item and its values:
   `Checked Out` is yours, `Latest` the published one, `Original` the common base. Nothing is published and your copy
   keeps everything. Set that one item back to its `Original` value and `merge` again, which publishes the rest; then
-  make your edit of the item again if it should replace the published one. Do not `changes discard` to get out of a
-  conflict: it drops every edit of the copy.
+  make your edit of the item again if it should replace the published one. Do not `changes discard` for this: it
+  drops every edit of the copy. Setting back does not work for an item your copy deleted (made again, it is a new
+  item) and for the program tree: then a person resolves it in Ghidra (GUI mode), or you note all your edits,
+  `changes discard` and make them again.
 - `notes` in the answer of `merge` or `refresh` is what Ghidra reports about it, e.g. an item merged under another
   name. `unchanged` with a note means that the copy had edits and none was left to publish: check yours.
 - Publish the analysis of a new program before anyone names its functions: analysis and a function name in a raw

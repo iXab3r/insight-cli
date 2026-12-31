@@ -12,14 +12,15 @@ What the changes do:
 - MemoryMergeManager: unchanged null comments and symmetric deletion/update conflicts.
 - Edits Ghidra's merge drops or undoes: a function moved into a namespace, tags taken off a function or deleted while
   another version assigns them, several notes at one address, program options of any type and the last option of a group,
-  libraries without functions, descriptions and settings of types, calling convention and comment of function
-  definitions.
+  new and renamed libraries, pins of new labels, custom storage, a program tree changed again after a merge, the source
+  name of a memory block, replaced types, descriptions and settings of types, and the definition of a type when a
+  signature or data that uses it is merged.
 - GhidraFileData, LocalDatabaseItem: the check-in and Update of a working copy. An unchanged merge result is saved
   through Ghidra's DB save API so its cumulative change files exist, and is then recorded as clean at the exact merged
   version without replacing the checkout or inventing native edits. A check-in without a merge records exactly the
   version it created.
 
-Equate changes Ghidra does not carry (a renamed or unused equate, one placed by the decompiler) and a deleted property
-map refuse the merge. A GUI worker keeps Ghidra's own merge window.
+What Ghidra's merge cannot carry refuses the merge: a renamed equate or one placed by the decompiler, a deleted property
+map, a tag deleted and made again, tags and comments of external functions. A GUI worker keeps Ghidra's own merge window.
 
 No alternative object merger is provided.

@@ -25,6 +25,7 @@ const pins=[
  ['Features/Base','ghidra/app/merge/propertylist/PropertyListMergeManager.java'],
  ['Features/Base','ghidra/app/merge/datatypes/DataTypeMergeManager.java'],
  ['Framework/SoftwareModeling','ghidra/program/database/data/DataTypeManagerDB.java'],
+ ['Features/Base','ghidra/app/merge/tree/ProgramTreeMergeManager.java'],
  ['Features/Base','ghidra/app/merge/memory/MemoryMergeManager.java'],
 ] as const;
 async function entry(archive:string,name:string):Promise<string>{
@@ -48,6 +49,15 @@ function report(source:string,method:string,buffer:string,failed:boolean){
  return replace(source,'void '+method+'{\n','void '+method+'{\n\t\tif (java.awt.GraphicsEnvironment.isHeadless() && '+buffer+'.length() > 0) {\n\t\t\tString text = '+buffer+'.toString();\n\t\t\t'+buffer+' = new StringBuffer();\n\t\t\t'+
   (failed?'ghidra.util.Msg.error(this, text)':'mergeManager.setStatusText(text)')+';\n\t\t}\n');
 }
+/** The table of variables for this conflict needs a display. */
+const storageConflict=(place:string)=>`\t\tif (java.awt.GraphicsEnvironment.isHeadless()) {
+			StringBuilder both = new StringBuilder("The storage of variables of the function at " + `+place+` + " differs. Latest:");
+			for (Variable v : pair.first) both.append(' ').append(v);
+			both.append(". Checked Out:");
+			for (Variable v : pair.second) both.append(' ').append(v);
+			mergeManager.showComponent(new javax.swing.JLabel(both.toString()), "Function", null);
+		}
+`;
 export async function nativeMergeSources(home:string){
  const result=[];
  for(const [module,name]of pins){
@@ -143,15 +153,33 @@ export async function nativeMergeSources(home:string){
    // that id can belong to a symbol the latest version added: the library got lost or took that symbol's name.
    source=replace(source,'\t\t\t\tresultID = myID;','\t\t\t\tresultID = getResultIDForMyLibrary(myName, myID);',2);
    source=replace(source,'if ((resultID != -1) && (resultID != myID)) {','if (resultID != -1) {');
+   // Only the path of a renamed library was carried.
+   source=replace(source,'\t\t\t\tresultExtMgr.setExternalPath(resultName, myPath,',`\t\t\t\tSymbol library = resultPgm.getSymbolTable().getLibrarySymbol(resultName);
+				if (library != null && !resultName.equals(myName)) {
+					try {
+						resultExtMgr.updateExternalLibraryName(resultName, myName, library.getSource());
+						resultName = myName;
+					}
+					catch (DuplicateNameException e) {
+						infoBuf.append("Couldn't rename library " + resultName + " to " + myName + ": " + e.getMessage() + "\\n");
+					}
+				}
+				resultExtMgr.setExternalPath(resultName, myPath,`);
    source=replace(source,'\tprivate long getOriginalIDForResultID(long resultID) {',`\t/** The result's library of this name, or else an id no result symbol has: the library is then created. */
 	private long getResultIDForMyLibrary(String name, long myID) {
 		SymbolTable symbols = resultPgm.getSymbolTable();
 		Symbol library = symbols.getLibrarySymbol(name);
-		return library != null ? library.getID() : symbols.getSymbol(myID) == null ? myID : Long.MAX_VALUE - myID;
+		return library != null ? library.getID() : Long.MAX_VALUE - myID;
 	}
 
 	private long getOriginalIDForResultID(long resultID) {`);
   }
+  // A merged tree is made again and gets a new id, so to later copies the one they changed looks deleted. Creating it
+  // under its old name failed.
+  else if(name.endsWith('/ProgramTreeMergeManager.java'))source=replace(source,'\t\t\t\t\tcreateTree(resultListing, myTreeName, myRoot);',`\t\t\t\t\tString treeName = getUniqueTreeName(myTreeName);
+					createTree(resultListing, treeName, myRoot);
+					if (!treeName.equals(myTreeName)) mergeManager.setStatusText("Both versions changed the program tree " + myTreeName +
+						": the copy's tree is added as " + treeName);`);
   else if(name.endsWith('/DataTypeManagerDB.java')){
    source=replace(source,'abstract public class DataTypeManagerDB implements DataTypeManager {','abstract public class DataTypeManagerDB implements DataTypeManager {\n\n\t/** Set while the listing merges: a type of this very program keeps its content when it is applied again. */\n\tpublic boolean keepOwnTypes;');
    source=replace(source,'\t\t\tif (!DataTypeDB.isEquivalent(existingDataType, dataType, currentHandler) &&','\t\t\tif (!(keepOwnTypes && sourceArchive.getSourceArchiveID().equals(getUniversalID())) &&\n\t\t\t\t!DataTypeDB.isEquivalent(existingDataType, dataType, currentHandler) &&');
@@ -182,6 +210,7 @@ export async function nativeMergeSources(home:string){
 		else if (!Objects.equals(myValue, origValue)) {
 			setValue(resultList, propertyName, myList.getType(propertyName), myValue);
 		}`);
+   source=replace(source,'\tprivate void setValue(Options options, String propertyName, OptionType type, Object value) {\n','\tprivate void setValue(Options options, String propertyName, OptionType type, Object value) {\n\t\tif (options.contains(propertyName) && options.getType(propertyName) != type) options.removeOption(propertyName);\n');
    // Options of the other types (float, enum, custom...) had no value here, so a change of one was not seen.
    source=replace(source,'\t\t\tdefault:\n\t\t\t\treturn null;','\t\t\tdefault:\n\t\t\t\treturn type.convertObjectToString(options.getObject(propertyName, null));');
    source=replace(source,'\t\t\tcase NO_TYPE:\n\t\t\tdefault:\n','\t\t\tcase NO_TYPE:\n\t\t\t\tbreak;\n\t\t\tdefault:\n\t\t\t\toptions.putObject(propertyName, type.convertStringToObject((String) value));\n');
@@ -197,6 +226,20 @@ export async function nativeMergeSources(home:string){
 						!sameArguments(f1.getArguments(), f2.getArguments()))) return true;
 				if (dt1 instanceof Composite) {`);
    source=replace(source,'\t\t\t!Objects.equals(dtc1.getComment(), dtc2.getComment())) {','\t\t\t!Objects.equals(dtc1.getComment(), dtc2.getComment()) ||\n\t\t\t!sameSettings(dtc1.getDefaultSettings(), dtc2.getDefaultSettings())) {');
+   // A type the copy replaced by another of the same name is a new type there, and the old one just left out of the change set:
+   // the old one stayed, with everything that uses it, and the new one was added as .conflict.
+   source=replace(source,'dtms[RESULT].addDataType(newDt, DataTypeConflictHandler.DEFAULT_HANDLER);','addOrReplace(dataTypeID, newDt, resolvedDataTypes);',2);
+   source=replace(source,'\t\t\t\t\tdtms[RESULT].addDataType(myDt, DataTypeConflictHandler.DEFAULT_HANDLER);','\t\t\t\t\taddOrReplace(myDtKey, myDt, myResolvedDts);');
+   source=replace(source,'\t\t\tif (equivalentDataTypeFound(myDtKey, myDt)) {\n','\t\t\tif (equivalentDataTypeFound(myDtKey, myDt)) {\n\t\t\t\tif (myResolvedDts.get(myDtKey) != null) completeNewType(myDt, myResolvedDts.get(myDtKey));\n');
+   source=replace(source,'\t\t\tif (!myParentPath.equals(resultDt.getCategoryPath())) {','\t\t\tif (resultDt == null) {\n\t\t\t\tMsg.error(this, "The copy moved the type " + myDt.getPathName() + ", which the latest version replaced or deleted");\n\t\t\t}\n\t\t\telse if (!myParentPath.equals(resultDt.getCategoryPath())) {');
+   // A typedef whose base type is gone in the result was left out without a word.
+   source=replace(source,'\t\t\t\tif (resolve(info.compID, dtm, info.ht) != null) {\n\t\t\t\t\tresolve(info.id, dtm, info.ht);\n\t\t\t\t}',`\t\t\t\tif (resolve(info.compID, dtm, info.ht) != null) {
+					resolve(info.id, dtm, info.ht);
+				}
+				if (dtm.getDataType(info.id) instanceof TypeDef && info.ht.get(info.id) == null) unresolvedFixups.add(info);`);
+   source=replace(source,'private DataType addComposite(long id, Composite myDt,','private DataType addComposite(long dataTypeID, Composite myDt,');
+   source=replace(source,'\t\tupdateComposite(id, myDt, (Composite) newDt, resolvedDataTypes);','\t\tupdateComposite(dataTypeID, myDt, (Composite) newDt, resolvedDataTypes);');
+   source=replace(source,'\t\tupdateHashTables(id, newDt, resolvedDataTypes);\n\t\treturn newDt;','\t\tupdateHashTables(dataTypeID, newDt, resolvedDataTypes);\n\t\treturn newDt;');
    source=replace(source,'\tprivate int getNumDefinedComponents(Composite c) {',`\tprivate static boolean sameSettings(ghidra.docking.settings.Settings one, ghidra.docking.settings.Settings two) {
 		Set<String> names = new HashSet<>(Arrays.asList(one.getNames()));
 		names.addAll(Arrays.asList(two.getNames()));
@@ -240,6 +283,29 @@ export async function nativeMergeSources(home:string){
 		if (!same) Msg.error(this, "Both versions added the type " + source.getPathName() + ", with different settings or descriptions");
 	}
 
+	private DataType addOrReplace(long id, DataType newDt, MyIdentityHashMap<Long, DataType> resolvedDataTypes) {
+		if (resolvedDataTypes == myResolvedDts && !(newDt instanceof Pointer || newDt instanceof Array || newDt instanceof BuiltInDataType)) {
+			DataType mine = dtms[MY].getDataType(id);
+			DataType was = mine == null ? null : dtms[ORIGINAL].getDataType(mine.getDataTypePath());
+			long wasID = was == null ? -1 : dtms[ORIGINAL].getID(was);
+			DataType stays = was == null || dtms[MY].getDataType(wasID) != null ? null : dtms[RESULT].getDataType(wasID);
+			if (stays != null) {
+				if (dataTypeWasChanged(wasID, dtms[LATEST]) || dataTypeWasRenamed(wasID, dtms[LATEST]) || dataTypeWasMoved(wasID, dtms[LATEST])) {
+					Msg.error(this, "The copy replaced the type " + mine.getPathName() + ", which the latest version changed");
+				}
+				else {
+					try {
+						return dtms[RESULT].replaceDataType(stays, newDt, true);
+					}
+					catch (DataTypeDependencyException e) {
+						Msg.error(this, "Couldn't replace the type " + mine.getPathName() + ": " + e.getMessage());
+					}
+				}
+			}
+		}
+		return dtms[RESULT].addDataType(newDt, DataTypeConflictHandler.DEFAULT_HANDLER);
+	}
+
 	private static boolean addSettings(ghidra.docking.settings.Settings from, ghidra.docking.settings.Settings to) {
 		boolean same = true;
 		for (String name : from.getNames()) {
@@ -261,7 +327,7 @@ export async function nativeMergeSources(home:string){
 		copyComponentSettings(sourceDt, destDt);
 `);
    source=replace(source,'\t\tnewDt.setLastChangeTime(oldLastChangeTime);\n','\t\tcompleteNewType(myDt, newDt);\n\t\tnewDt.setLastChangeTime(oldLastChangeTime);\n');
-   source=replace(source,'\t\t\tnewDt = dtms[RESULT].addDataType(newDt, DataTypeConflictHandler.DEFAULT_HANDLER);\n\t\t\tupdateHashTables(','\t\t\tnewDt = dtms[RESULT].addDataType(newDt, DataTypeConflictHandler.DEFAULT_HANDLER);\n\t\t\tcompleteNewType(dataType, newDt);\n\t\t\tupdateHashTables(');
+   source=replace(source,'\t\t\tnewDt = addOrReplace(dataTypeID, newDt, resolvedDataTypes);\n\t\t\tupdateHashTables(','\t\t\tnewDt = addOrReplace(dataTypeID, newDt, resolvedDataTypes);\n\t\t\tcompleteNewType(dataType, newDt);\n\t\t\tupdateHashTables(');
    source=replace(source,'\t\t\t\t((Enum) resultDt).replaceWith(myDt);','\t\t\t\t((Enum) resultDt).replaceWith(myDt);\n\t\t\t\tresultDt.setDescription(myDt.getDescription());');
    source=replace(source,'\t\t\t\t\tresultDt = dtms[RESULT].replaceDataType(resultDt, myDt, true);','\t\t\t\t\tresultDt = dtms[RESULT].replaceDataType(resultDt, myDt, true);\n\t\t\t\t\tif (myDt instanceof TypeDef) copySettings(myDt.getDefaultSettings(), resultDt.getDefaultSettings());');
    source=replace(source,'\t\tdestDt.setVarArgs(sourceHasVarArgs);',`\t\tdestDt.setVarArgs(sourceHasVarArgs);
@@ -279,15 +345,62 @@ export async function nativeMergeSources(home:string){
    source=replace(source,'SwingUtilities.invokeAndWait(() -> listingPanel.setBottomComponent(conflictPanel));','if (listingPanel != null) SwingUtilities.invokeAndWait(() -> listingPanel.setBottomComponent(conflictPanel));');
    source=replace(source,'SwingUtilities.invokeLater(() -> {\n\t\t\t\t// Set background color','if (listingPanel != null) SwingUtilities.invokeLater(() -> {\n\t\t\t\t// Set background color');
    // Taking a function from the copy also took its namespace, undoing a move by the latest version. The symbol merger, which
-   // comes later, moves a function only the copy moved, and finds the conflict when both did.
-   source=replace(source,'\t\t\t\t\tNamespace ns =\n\t\t\t\t\t\tlistingMergeManager.resolveNamespace(origP, origF.getParentNamespace());\n\t\t\t\t\tresultF.setParentNamespace(ns);',`\t\t\t\t\tFunction latest = functionManagers[LATEST].getFunctionAt(entryPoint);
-					boolean known = origP == programs[MY] && latest != null && functionManagers[ORIGINAL].getFunctionAt(entryPoint) != null;
-					Namespace ns = known
-							? listingMergeManager.resolveNamespace(programs[LATEST], latest.getParentNamespace())
+   // comes later, moves a function only the copy moved, and finds the conflict when both did. It does not see a function
+   // whose symbol is new on one side (created by both, or created again).
+   source=replace(source,'\t\t\t\t\tNamespace ns =\n\t\t\t\t\t\tlistingMergeManager.resolveNamespace(origP, origF.getParentNamespace());\n\t\t\t\t\tresultF.setParentNamespace(ns);',`\t\t\t\t\tNamespace ns = origP == programs[MY] ? mergedNamespace(entryPoint)
 							: listingMergeManager.resolveNamespace(origP, origF.getParentNamespace());
 					resultF.setParentNamespace(ns);`);
+   source=replace(source,'\tprivate void setFunctionsNamespaces(ProgramMerge pgmMerge,',`\tprivate Namespace mergedNamespace(Address entry) throws DuplicateNameException, InvalidInputException {
+		Function base = functionManagers[ORIGINAL].getFunctionAt(entry), latest = functionManagers[LATEST].getFunctionAt(entry);
+		Function mine = functionManagers[MY].getFunctionAt(entry);
+		Namespace myNs = mine.getParentNamespace();
+		if (latest == null) return listingMergeManager.resolveNamespace(programs[MY], myNs);
+		Namespace latestNs = latest.getParentNamespace();
+		if (!sameSymbol(base, latest, mine)) {
+			boolean movedMine = base == null ? !myNs.isGlobal() : base.getParentNamespace().getID() != myNs.getID();
+			boolean movedLatest = base == null ? !latestNs.isGlobal() : base.getParentNamespace().getID() != latestNs.getID();
+			if (movedMine && movedLatest && !myNs.getName(true).equals(latestNs.getName(true)))
+				Msg.error(this, "The function at " + entry + " is in " + latestNs.getName(true) + " in the latest version and in " + myNs.getName(true) + " in the copy");
+			if (movedMine) return listingMergeManager.resolveNamespace(programs[MY], myNs);
+		}
+		return listingMergeManager.resolveNamespace(programs[LATEST], latestNs);
+	}
+
+	private static boolean sameSymbol(Function base, Function latest, Function mine) {
+		return base != null && base.getSymbol().getID() == latest.getSymbol().getID() && base.getSymbol().getID() == mine.getSymbol().getID();
+	}
+
+	private void setFunctionsNamespaces(ProgramMerge pgmMerge,`);
+   source=replace(source,'\t\t\tif (latestIsThunk || myIsThunk) {\n\t\t\t\tdetermineThunkConflicts(functions, monitor);\n\t\t\t\tcontinue;\n\t\t\t}\n\n\t\t\tdetermineFunctionConflicts(functions, false, monitor);\n',`\t\t\tif (latestIsThunk || myIsThunk) {
+				determineThunkConflicts(functions, monitor);
+				continue;
+			}
+
+			determineFunctionConflicts(functions, false, monitor);
+			if (functions[RESULT] == null || functions[LATEST] == null || functions[MY] == null) continue;
+			if (!sameSymbol(functions[ORIGINAL], functions[LATEST], functions[MY])) {
+				try {
+					functions[RESULT].setParentNamespace(mergedNamespace(entry));
+				}
+				catch (DuplicateNameException | InvalidInputException | CircularDependencyException e) {
+					Msg.error(this, "Couldn't set the namespace of the function at " + entry + ": " + e.getMessage());
+				}
+			}
+			if (functions[ORIGINAL] == null) continue;
+			// Custom storage belongs to the side that switched it; merging a parameter switches it back.
+			Function side = functions[ORIGINAL].hasCustomVariableStorage() != functions[MY].hasCustomVariableStorage() ? functions[MY] : functions[LATEST];
+			if (functions[RESULT].hasCustomVariableStorage() != side.hasCustomVariableStorage()) {
+				functions[RESULT].setCustomVariableStorage(side.hasCustomVariableStorage());
+				boolean same = functions[RESULT].getReturn().getVariableStorage().equals(side.getReturn().getVariableStorage()) &&
+					functions[RESULT].getParameterCount() == side.getParameterCount();
+				for (int i = 0; same && i < side.getParameterCount(); i++)
+					same = functions[RESULT].getParameter(i).getVariableStorage().equals(side.getParameter(i).getVariableStorage());
+				if (!same) Msg.error(this, "One version switched custom storage of the function at " + entry + " and the other changed its variables");
+			}
+`);
   }
   else if(name.endsWith('/SymbolMerger.java')){
+   source=replace(source,'\t\t\t\taddSymbol(mySym);\n','\t\t\t\taddSymbol(mySym);\n\t\t\t\tSymbol added = getResultSymbolFromMySymbol(mySym);\n\t\t\t\tif (added != null && mySym.isPinned()) added.setPinned(true);\n');
    source=replace(source,'\t\t\t\telse {\n\t\t\t\t\tresultSym.setNamespace(desiredNs); // Moved to new namespace only in My.','\t\t\t\telse if (renamedInMy) {\n\t\t\t\t\tresultSym.setNamespace(desiredNs); // Moved to new namespace only in My.');
    for(const panel of ['conflictPanel','emptyConflictPanel'])source=replace(source,'\t\t\t\t\t\tlistingPanel.setBottomComponent('+panel+');','\t\t\t\t\t\tif (listingPanel != null) listingPanel.setBottomComponent('+panel+');');
    source=replace(source,'\t\t\t\t\tlistingPanel.clearAllBackgrounds();','\t\t\t\t\tif (listingPanel == null) return;\n\t\t\t\t\tlistingPanel.clearAllBackgrounds();');
@@ -306,6 +419,13 @@ export async function nativeMergeSources(home:string){
 
 			// Get all the tags added to the function and compare against
 `);
+   // Tags are compared by name and comment, so an edited one looked deleted. By id it is the same tag, to be assigned under
+   // its merged name.
+   source=replace(source,'\t\toriginalTags.removeAll(programTags);\n','\t\toriginalTags.removeAll(programTags);\n\t\toriginalTags.removeIf(tag -> myFunctionManagerDB.getFunctionTagManager().getFunctionTag(tag.getId()) != null);\n');
+   source=replace(source,'\t\t\ttags.removeAll(originalTags);\n','\t\t\ttags.removeIf(tag -> originalTags.stream().anyMatch(was -> was.getId() == tag.getId()));\n');
+   source=replace(source,'\t\t\t\tfunction.addTag(tag.getName());',`\t\t\t\tFunctionTag merged = originalPgm.getFunctionManager().getFunctionTagManager().getFunctionTag(tag.getId()) == null ? null
+						: functionManager.getFunctionTagManager().getFunctionTag(tag.getId());
+				function.addTag(merged == null ? tag.getName() : merged.getName());`);
    // The shared difference covers only what the copy changed too: a tag the copy deleted and the latest version gave to
    // another function was dropped without the conflict this merger has for it.
    source=replace(source,'\t\tAddressSetView latestChangedAddresses = listingMergeMgr.diffOriginalLatest\n\t\t\t\t.getDifferences(new ProgramDiffFilter(diffType), monitor);\n','');
@@ -321,11 +441,13 @@ export async function nativeMergeSources(home:string){
   else if(name.endsWith('/ExternalFunctionMerger.java')){
    for(const panel of ['conflictInfoPanel','listingConflictInfoPanel'])source=replace(source,'listingMergePanel.setTopComponent('+panel+');','if (listingMergePanel != null) listingMergePanel.setTopComponent('+panel+');');
    source=replace(source,'Swing.runNow(() -> listingPanel.setBottomComponent(conflictPanel));','if (listingPanel != null) Swing.runNow(() -> listingPanel.setBottomComponent(conflictPanel));');
+   source=replace(source,'final Pair<List<Variable>, List<Variable>> pair, final TaskMonitor monitor) {\n\n\t\tgetEmptyScrollingListChoicesPanel();','final Pair<List<Variable>, List<Variable>> pair, final TaskMonitor monitor) {\n\n'+storageConflict('functions[MY].getName(true)')+'\t\tgetEmptyScrollingListChoicesPanel();');
    // Its own panel shows two listings, which needs a display.
    source=replace(source,'\t\t\tif (addConflictPanel == null) {','\t\t\tif (listingMergePanel == null) mergeManager.showComponent(new javax.swing.JLabel(mySymbol.getName(true) + " was added by both"), "External", null);\n\t\t\tif (addConflictPanel == null) {');
   }
   else if(name.endsWith('/AbstractFunctionMerger.java')){
    source=replace(source,'SwingUtilities.invokeAndWait(() -> listingPanel.setBottomComponent(conflictPanel));\n\t\t\tSwingUtilities.invokeLater(() -> {','if (listingPanel != null) SwingUtilities.invokeAndWait(() -> listingPanel.setBottomComponent(conflictPanel));\n\t\t\tif (listingPanel != null) SwingUtilities.invokeLater(() -> {');
+   source=replace(source,'final Pair<List<Variable>, List<Variable>> pair, final TaskMonitor monitor) {\n\n\t\tgetEmptyScrollingListChoicesPanel();','final Pair<List<Variable>, List<Variable>> pair, final TaskMonitor monitor) {\n\n'+storageConflict('entryPt')+'\t\tgetEmptyScrollingListChoicesPanel();');
    source=report(source,'showResolveErrors(final String title) ','errorBuf',true);
    source=report(source,'showResolveInfo(final String title) ','infoBuf',false);
   }

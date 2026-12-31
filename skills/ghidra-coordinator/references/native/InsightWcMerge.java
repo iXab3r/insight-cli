@@ -78,7 +78,7 @@ public class InsightWcMerge extends ProgramMultiUserMergeManager {
         if (!java.awt.GraphicsEnvironment.isHeadless()) throw new IllegalStateException("Headless native merge only");
         Msg.setErrorLogger(LOGGER);var messages=new Reported();reported.set(messages);
         try{resolve(monitor,messages);}finally{reported.remove();}
-        leftOut(versions[3],versions[0],versions[2],versions[1]);
+        messages.notes.addAll(leftOut(versions[3],versions[0],versions[2],versions[1]));
         InsightWcOps.merged.set(new InsightWcOps.Merged(((ghidra.framework.data.DomainObjectAdapterDB)versions[3]).isChanged(),messages.notes));
         mergeCompleted=true;
         return true;
@@ -114,14 +114,21 @@ public class InsightWcMerge extends ProgramMultiUserMergeManager {
         var found=new TreeSet<String>();program.getUsrPropertyManager().propertyManagers().forEachRemaining(found::add);return found;
     }
     /**
-     * What Ghidra's mergers do not carry: equates they reach only through a changed operand (not a renamed or unused one,
-     * nor one the decompiler placed), and a deleted property map. Leaving an edit of the copy out silently would lose it,
-     * and taking the copy's equates at an operand can drop one the latest version renamed.
+     * What Ghidra's mergers do not carry: equates they reach only through a changed operand (not a renamed one, nor one the
+     * decompiler placed), a deleted property map, a tag deleted and made again, and tags and comments of external
+     * functions. Leaving an edit of the copy out silently would lose it, and taking the copy's equates at an operand can
+     * drop one the latest version renamed. Answers what was left out without harm.
      */
-    static void leftOut(Program result,Program mine,Program original,Program latest){
+    static List<String> leftOut(Program result,Program mine,Program original,Program latest){
+        var notes=new ArrayList<String>();
         Set<String> before=equates(original),now=equates(mine),theirs=equates(latest);
         if(!before.equals(now)){
             Set<String> merged=equates(result);
+            // An equate nothing refers to is a mere name: often what is left after its last use was changed.
+            var unused=new TreeSet<>(now);unused.removeAll(before);unused.removeAll(merged);unused.removeIf(e->e.contains(" at "));
+            unused.removeIf(e->before.stream().anyMatch(was->was.startsWith(e+" at ")));
+            if(!unused.isEmpty())notes.add("Ghidra's merge does not carry equates nothing refers to: "+some(unused));
+            for(var all:List.of(before,now,theirs))all.removeIf(e->!e.contains(" at "));
             String copy=notCarried(before,now,merged),published=notCarried(before,theirs,merged);
             if(!copy.isEmpty())throw new Unresolved("Ghidra's merge does not carry these equate changes of the copy:"+copy+AGAIN);
             if(!published.isEmpty())throw new Unresolved("The equate changes of the copy would undo these published ones:"+published+
@@ -129,6 +136,29 @@ public class InsightWcMerge extends ProgramMultiUserMergeManager {
         }
         var dropped=propertyMaps(original);dropped.removeAll(propertyMaps(mine));dropped.retainAll(propertyMaps(result));
         if(!dropped.isEmpty())throw new Unresolved("Ghidra's merge does not carry the deletion of property maps: "+some(dropped)+AGAIN);
+        var empty=propertyMaps(mine);empty.removeAll(propertyMaps(original));empty.removeAll(propertyMaps(result));
+        if(!empty.isEmpty())notes.add("Ghidra's merge does not carry property maps without values: "+some(empty));
+        var remade=new TreeSet<String>();var were=original.getFunctionManager().getFunctionTagManager();
+        for(var tag:mine.getFunctionManager().getFunctionTagManager().getAllFunctionTags())
+            if(were.getFunctionTag(tag.getId())==null&&result.getFunctionManager().getFunctionTagManager().getFunctionTag(tag.getName())==null)remade.add(tag.getName());
+        if(!remade.isEmpty())throw new Unresolved("Ghidra's merge does not carry function tags deleted and made again under the same name: "+some(remade)+AGAIN);
+        var externals=new TreeSet<String>();
+        for(Function at:mine.getFunctionManager().getExternalFunctions()){
+            Symbol old=original.getSymbolTable().getSymbol(at.getSymbol().getID());
+            Function was=old!=null&&old.getObject() instanceof Function function&&function.isExternal()?function:null;
+            if(described(at).equals(was==null?"":described(was)))continue;
+            Function merged=external(result,at.getName(true));
+            if(merged==null||!described(merged).equals(described(at)))externals.add(at.getName(true));
+        }
+        if(!externals.isEmpty())throw new Unresolved("Ghidra's merge does not carry the comment and tags of external functions: "+some(externals)+AGAIN);
+        return notes;
+    }
+    private static Function external(Program program,String name){
+        for(Function at:program.getFunctionManager().getExternalFunctions())if(at.getName(true).equals(name))return at;return null;
+    }
+    private static String described(Function at){
+        String tags=at.getTags().stream().map(FunctionTag::getName).sorted().collect(java.util.stream.Collectors.joining(","));
+        return Objects.requireNonNullElse(at.getComment(),"")+(tags.isEmpty()?"":" ["+tags+"]");
     }
     private static String notCarried(Set<String> before,Set<String> after,Set<String> merged){
         var added=new TreeSet<>(after);added.removeAll(before);added.removeAll(merged);
