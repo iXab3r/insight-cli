@@ -22,7 +22,7 @@ What the changes do:
 - MasterTable, BookmarkDBManager, BookmarkDBAdapterV3: an open program moved onto a newer version counts on from the
   tables and bookmark types of that version, so that later edits do not overwrite published tables.
 
-What Ghidra's merge cannot carry refuses the merge: a renamed equate or one placed by the decompiler, a deleted property
-map, a tag deleted and made again, tags and comments of external functions. A GUI worker keeps Ghidra's own merge window.
+What Ghidra's merge cannot carry refuses the merge: a renamed equate or one placed by the decompiler, a
+tag deleted and made again, tags and comments of external functions. A GUI worker keeps Ghidra's own merge window.
 
 No alternative object merger is provided.

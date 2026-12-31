@@ -115,9 +115,10 @@ public class InsightWcMerge extends ProgramMultiUserMergeManager {
     }
     /**
      * What Ghidra's mergers do not carry: equates they reach only through a changed operand (not a renamed one, nor one the
-     * decompiler placed), a deleted property map, a tag deleted and made again, and tags and comments of external
-     * functions. Leaving an edit of the copy out silently would lose it, and taking the copy's equates at an operand can
-     * drop one the latest version renamed. Answers what was left out without harm.
+     * decompiler placed), the deletion of a property map, a tag deleted and made again, and tags and comments of external
+     * functions. Only the property maps are settled here. Leaving an edit of the copy out silently would lose it, and
+     * taking the copy's equates at an operand can drop one the latest version renamed. Answers what was left out without
+     * harm.
      */
     static List<String> leftOut(Program result,Program mine,Program original,Program latest){
         var notes=new ArrayList<String>();
@@ -134,10 +135,20 @@ public class InsightWcMerge extends ProgramMultiUserMergeManager {
             if(!published.isEmpty())throw new Unresolved("The equate changes of the copy would undo these published ones:"+published+
                 ". Undo the copy's equate changes at these places and merge again");
         }
-        var dropped=propertyMaps(original);dropped.removeAll(propertyMaps(mine));dropped.retainAll(propertyMaps(result));
-        if(!dropped.isEmpty())throw new Unresolved("Ghidra's merge does not carry the deletion of property maps: "+some(dropped)+AGAIN);
         var empty=propertyMaps(mine);empty.removeAll(propertyMaps(original));empty.removeAll(propertyMaps(result));
         if(!empty.isEmpty())notes.add("Ghidra's merge does not carry property maps without values: "+some(empty));
+        // Ghidra's merge knows values of property maps, not the deletion of a map; and taking any property the copy set at an
+        // address takes all of them there, also those of a map the latest version deleted.
+        for(Program side:List.of(mine,latest)){
+            Program other=side==mine?latest:mine;
+            var deleted=propertyMaps(original);deleted.removeAll(propertyMaps(side));deleted.retainAll(propertyMaps(result));
+            if(deleted.isEmpty())continue;
+            var changed=new TreeSet<String>(deleted);changed.removeIf(name->values(other,name).equals(values(original,name)));
+            if(!changed.isEmpty())throw new Unresolved((side==mine?"The copy deleted property maps the published version changed: ":
+                "The copy changed property maps the published version deleted: ")+some(changed));
+            int transaction=result.startTransaction("Deleted property maps");
+            try{for(String name:deleted)result.getUsrPropertyManager().removePropertyMap(name);}finally{result.endTransaction(transaction,true);}
+        }
         var remade=new TreeSet<String>();var were=original.getFunctionManager().getFunctionTagManager();
         for(var tag:mine.getFunctionManager().getFunctionTagManager().getAllFunctionTags())
             if(were.getFunctionTag(tag.getId())==null&&result.getFunctionManager().getFunctionTagManager().getFunctionTag(tag.getName())==null)remade.add(tag.getName());
@@ -152,6 +163,11 @@ public class InsightWcMerge extends ProgramMultiUserMergeManager {
         }
         if(!externals.isEmpty())throw new Unresolved("Ghidra's merge does not carry the comment and tags of external functions: "+some(externals)+AGAIN);
         return notes;
+    }
+    private static Map<String,String> values(Program program,String map){
+        var found=new TreeMap<String,String>();var from=program.getUsrPropertyManager().getPropertyMap(map);
+        if(from!=null)for(var all=from.getPropertyIterator();all.hasNext();){var at=all.next();found.put(at.toString(),String.valueOf(from.get(at)));}
+        return found;
     }
     private static Function external(Program program,String name){
         for(Function at:program.getFunctionManager().getExternalFunctions())if(at.getName(true).equals(name))return at;return null;

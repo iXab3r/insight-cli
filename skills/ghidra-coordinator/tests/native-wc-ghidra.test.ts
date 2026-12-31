@@ -311,12 +311,12 @@ test('a check-in never drops an edit that Ghidra would ask a person about',{skip
     {title:'one name for two parameters',start:body+parameter(2),alice:parameter(0),bob:parameter(1)+other,notes:/'same' was merged as 'same_conflict1'/},
     {title:'the same comment twice',alice:'setEOLComment(toAddr(0x140002100L),"same note");',bob:'setEOLComment(toAddr(0x140002100L),"same note");',unchanged:true,notes:/nothing of them is left to publish/},
     // Edits Ghidra's own merge drops or undoes: native-merge-patches.ts corrects it, or the check-in is refused.
-    {title:'edits Ghidra leaves out',start:body+name('start_f')+bookmark('one')+'currentProgram.getSymbolTable().createClass(null,"C",SourceType.USER_DEFINED);currentProgram.getOptions("Solo").setString("only","x");'+
+    {title:'edits Ghidra leaves out',start:body+name('start_f')+bookmark('one')+'currentProgram.getSymbolTable().createClass(null,"C",SourceType.USER_DEFINED);currentProgram.getOptions("Solo").setString("only","x");currentProgram.getUsrPropertyManager().createStringPropertyMap("old").add(toAddr(0x140002100L),"v");'+
         'var made=new ghidra.program.model.data.StructureDataType("S",0);made.add(new ghidra.program.model.data.IntegerDataType(),"a",null);currentProgram.getDataTypeManager().addDataType(made,null);',
       alice:'f.setParentNamespace(currentProgram.getSymbolTable().getNamespace("C",null));currentProgram.getExternalManager().setExternalPath("A.DLL","/a.dll",true);',
-      bob:'f.setNoReturn(true);f.removeTag("start");currentProgram.getOptions("Solo").removeOption("only");currentProgram.getOptions("Program Information").setFloat("ratio",0.5f);'+
+      bob:'f.setNoReturn(true);f.removeTag("start");currentProgram.getUsrPropertyManager().removePropertyMap("old");currentProgram.getOptions("Solo").removeOption("only");currentProgram.getOptions("Program Information").setFloat("ratio",0.5f);'+
         'currentProgram.getExternalManager().setExternalPath("B.DLL","/b.dll",true);((ghidra.program.model.data.Structure)currentProgram.getDataTypeManager().getDataType("/S")).setDescription("from bob");'+bookmark('two')+other,
-      check:['f.getName(true).equals("C::start_f")','f.hasNoReturn()','f.getTags().isEmpty()','currentProgram.getBookmarkManager().getBookmarks(toAddr(0x140002100L)).length==2',
+      check:['f.getName(true).equals("C::start_f")','f.hasNoReturn()','f.getTags().isEmpty()','currentProgram.getUsrPropertyManager().getPropertyMap("old")==null','currentProgram.getBookmarkManager().getBookmarks(toAddr(0x140002100L)).length==2',
         '!currentProgram.getOptions("Solo").contains("only")','currentProgram.getOptions("Program Information").getFloat("ratio",0f)==0.5f',
         '"/a.dll".equals(currentProgram.getExternalManager().getExternalLibraryPath("A.DLL"))','"/b.dll".equals(currentProgram.getExternalManager().getExternalLibraryPath("B.DLL"))',
         '"from bob".equals(currentProgram.getDataTypeManager().getDataType("/S").getDescription())']},
