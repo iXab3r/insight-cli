@@ -159,8 +159,8 @@ public class InsightWcMerge extends ProgramMultiUserMergeManager {
             long id=types.getID(type);
             if(mine.getDataTypeManager().getDataType(id)==null&&latest.getDataTypeManager().getDataType(id)!=null&&result.getDataTypeManager().getDataType(id)!=null)replaced.add(type.getPathName());
         }
-        if(!replaced.isEmpty())notes.add("Ghidra's merge does not carry the replacement of a type by another one that already existed. These types are back, with their uses: "+
-            some(replaced)+". Replace them again and merge at once");
+        if(!replaced.isEmpty())notes.add("These types, which the copy deleted or replaced by an existing one, are back with their uses: "+
+            some(replaced)+". Ghidra's merge does not carry it: do it again and merge at once");
         var remade=new TreeSet<String>();var were=original.getFunctionManager().getFunctionTagManager();
         for(var tag:mine.getFunctionManager().getFunctionTagManager().getAllFunctionTags())
             if(were.getFunctionTag(tag.getId())==null&&result.getFunctionManager().getFunctionTagManager().getFunctionTag(tag.getName())==null)remade.add(tag.getName());

@@ -352,9 +352,16 @@ test('a check-in never drops an edit that Ghidra would ask a person about',{skip
       alice:`currentProgram.getDataTypeManager().replaceDataType(${type('S')},${type('T')},false);`+analyzed(1),bob:name('from_bob')+analyzed(2),
       check:['f.getReturnType().getName().equals("T *")',type('S')+'==null']},
     {title:'type replaced by an existing one',start:body+structure('S','a')+structure('T','t'),alice:'setEOLComment(toAddr(0x140002100L),"alice note");',
-      bob:`currentProgram.getDataTypeManager().replaceDataType(${type('S')},${type('T')},false);`+other,notes:/These types are back, with their uses: \/S\. /},
+      bob:`currentProgram.getDataTypeManager().replaceDataType(${type('S')},${type('T')},false);`+other,notes:/are back with their uses: \/S\. /},
     {title:'data behind a type that grew',start:structure('S','a'),alice:'((ghidra.program.model.data.Structure)'+type('S')+').add(new ghidra.program.model.data.IntegerDataType(),"from_alice",null);',
       bob:`createData(toAddr(0x140002130L),${type('S')});createDWord(toAddr(0x140002134L));`,conflict:/The code unit at 14000213[04] .* does not fit into the merged program/},
+    // Alice renames an import that Bob begins to use; Bob gives a new type the name of one he renamed.
+    {title:'renamed import with a new use',start:body+structure('S','a')+external+'0x140005000L),SourceType.IMPORTED);',
+      alice:'currentProgram.getExternalManager().getUniqueExternalLocation("LIB","both").getSymbol().setName("from_alice",SourceType.USER_DEFINED);',
+      bob:'currentProgram.getReferenceManager().addExternalReference(toAddr(0x140001040L),0,currentProgram.getExternalManager().getUniqueExternalLocation("LIB","both"),SourceType.USER_DEFINED,RefType.DATA);'+
+        type('S')+'.setName("S_old");'+structure('S','b')+other,
+      check:['currentProgram.getExternalManager().getUniqueExternalLocation("LIB","from_alice")!=null','((ExternalReference)getReferencesFrom(toAddr(0x140001040L))[0]).getLabel().equals("from_alice")',
+        '"b".equals(((ghidra.program.model.data.Structure)'+type('S')+').getComponent(0).getFieldName())',type('S_old')+'!=null',type('S.conflict')+'==null']},
     {title:'equate renamed',start:'currentProgram.getEquateTable().createEquate("OLD",4).addReference(toAddr(0x140001040L),0);',alice:'setEOLComment(toAddr(0x140002100L),"alice note");',
       bob:'currentProgram.getEquateTable().getEquate("OLD").renameEquate("NEW");',conflict:/does not carry these equate changes of the copy: added NEW = 4 at 140001040 operand 0 removed OLD = 4 /},
   ];

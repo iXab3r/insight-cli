@@ -74,11 +74,12 @@ export async function nativeMergeSources(home:string){
    source=replace(source,'mergePanel.setTopComponent(conflictInfoPanel);','if (mergePanel != null) mergePanel.setTopComponent(conflictInfoPanel);');
    // Differences are found for whole code units, but the two change sets were compared by address: a change inside an
    // instruction by the copy did not meet the latest version's change at its start, and replaced it.
-   // The latest version is compared for real there, not only where its change set says so: that does not list the functions
-   // and data whose type was replaced or deleted, and a rename by the copy brought the old type back.
-   source=replace(source,'latestSet.intersect(mySet);','resultSet.intersect(wholeCodeUnits(mySet));');
+   // The latest version's change set does not list the functions and data whose type was replaced or deleted: a rename by
+   // the copy brought the old type back.
+   source=replace(source,'latestSet.intersect(mySet);','withGoneTypes(latestSet.intersect(wholeCodeUnits(mySet)));');
    // The types are merged by now. Applying a signature or data of the copy would replace the merged type of the same id by the
    // copy's, undoing what the latest version changed in it.
+   source=replace(source,'\t\t\tmergeMy = new ProgramMerge(programs[RESULT], programs[MY]);\n','\t\t\tmergeMy = new ProgramMerge(programs[RESULT], programs[MY]);\n\t\t\tmergeMy.base = programs[ORIGINAL];\n');
    source=replace(source,'\tpublic void initMergeInfo() {\n','\tpublic void initMergeInfo() {\n\t\t((ghidra.program.database.data.DataTypeManagerDB) programs[RESULT].getDataTypeManager()).keepOwnTypes = true;\n');
    // Only the function merger shows the messages of the shared merge; the other mergers leave theirs unread.
    source=replace(source,'\t\t\t\tcurrentMerger = null;\n\t\t\t\tcommit = true;',`\t\t\t\tif (mergeMy.hasErrorMessage()) Msg.error(this, mergeMy.getErrorMessage());
@@ -87,7 +88,33 @@ export async function nativeMergeSources(home:string){
 				commit = true;`);
    // Ghidra carries only the path of a renamed library, and finds external functions by the name of theirs.
    source=replace(source,'\t\t\t\tinitializeMergers();\n','\t\t\t\trenameLibraries();\n\t\t\t\tinitializeMergers();\n');
-   source=replace(source,'\t/* (non-Javadoc)\n\t * @see ghidra.app.merge.MergeResolver#getName()\n',`\tAddressSetView wholeCodeUnits(AddressSetView changes) {
+   source=replace(source,'\t/* (non-Javadoc)\n\t * @see ghidra.app.merge.MergeResolver#getName()\n',`\t/** With the functions and data the copy changed whose type the latest version replaced or deleted. */
+	private AddressSetView withGoneTypes(AddressSetView both) {
+		AddressSet found = new AddressSet(both);
+		Program was = programs[ORIGINAL];
+		ghidra.program.model.data.DataTypeManager old = was.getDataTypeManager(), now = programs[LATEST].getDataTypeManager();
+		java.util.function.Predicate<ghidra.program.model.data.DataType> gone = type -> {
+			while (true) {
+				if (type instanceof ghidra.program.model.data.Pointer pointer) {
+					if (pointer.getDataType() == null) return false;
+					type = pointer.getDataType();
+				}
+				else if (type instanceof ghidra.program.model.data.Array array) type = array.getDataType();
+				else return !(type instanceof ghidra.program.model.data.BuiltInDataType) && now.getDataType(old.getID(type)) == null;
+			}
+		};
+		AddressSetView where = wholeCodeUnits(mySet);
+		for (ghidra.program.model.listing.Function function : was.getFunctionManager().getFunctions(where, true)) {
+			boolean used = gone.test(function.getReturnType());
+			for (ghidra.program.model.listing.Variable variable : function.getAllVariables()) used |= gone.test(variable.getDataType());
+			if (used) found.add(function.getEntryPoint());
+		}
+		for (ghidra.program.model.listing.Data data : was.getListing().getDefinedData(where, true))
+			if (gone.test(data.getDataType())) found.add(data.getMinAddress(), data.getMaxAddress());
+		return found.intersect(programs[RESULT].getMemory());
+	}
+
+	AddressSetView wholeCodeUnits(AddressSetView changes) {
 		AddressSet whole = new AddressSet(changes);
 		for (AddressRange range : changes)
 			for (int side : new int[] { MY, LATEST })
@@ -297,7 +324,45 @@ export async function nativeMergeSources(home:string){
    source=replace(source,'if (currentBookmark.getTypeString().equals(BookmarkType.NOTE)) {','if (false) {');
    source=replace(source,'\t\tif (bookmarkType.equals(BookmarkType.NOTE)) {','\t\tif (false) {');
   }
-  else if(name.endsWith('/ProgramMerge.java'))source=replace(source,'\t\t\tif (type.equals(BookmarkType.NOTE)) {','\t\t\tif (type.equals(BookmarkType.NOTE) && category == null) {');
+  else if(name.endsWith('/ProgramMerge.java')){source=replace(source,'\t\t\tif (type.equals(BookmarkType.NOTE)) {','\t\t\tif (type.equals(BookmarkType.NOTE) && category == null) {');
+   source=replace(source,'\t\t\tif (originRef.isExternalReference()) {\n\t\t\t\tupdateExternalLocation(','\t\t\tif (originRef.isExternalReference()) {\n\t\t\t\tSymbol known = known(((ExternalReference) originRef).getExternalLocation().getSymbol());\n\t\t\t\tif (known != null) return referTo(rm, originRef, known);\n\t\t\t\tupdateExternalLocation(');
+   // A thunk of a thunk was refused when its target, made by the same copy, has a higher address.
+   source=replace(source,'\t\tAddressIterator thunkIter = originThunkSet.getAddresses(true);\n','\t\tjava.util.List<Address> ordered = new java.util.ArrayList<>();\n\t\tfor (Address thunk : originThunkSet.getAddresses(true)) ordered.add(thunk);\n\t\tordered.sort(java.util.Comparator.comparingInt(this::depth));\n\t\tjava.util.Iterator<Address> thunkIter = ordered.iterator();\n');
+   source=replace(source,'\tprivate boolean isThunkFunction(Address originEntryPoint) {\n','\tprivate int depth(Address thunk) {\n\t\tint depth = 0;\n\t\tfor (Function at = originListing.getFunctionAt(thunk); at != null; at = at.getThunkedFunction(false)) depth++;\n\t\treturn depth;\n\t}\n\n\tprivate boolean isThunkFunction(Address originEntryPoint) {\n');
+   source=replace(source,'\tprivate void updateExternalLocation(',`\t/** The common version of both sides. */
+\tpublic Program base;
+
+\t/**
+	 * An external location both sides had already: under the name it has by now. A label that became a function has another
+	 * id and the same external address.
+	 */
+	private Symbol known(Symbol origin) {
+		if (base == null || origin == null) return null;
+		Symbol was = base.getSymbolTable().getSymbol(origin.getID());
+		if (was == null || !was.isExternal()) {
+			was = base.getSymbolTable().getPrimarySymbol(origin.getAddress());
+			if (was == null || SimpleDiffUtility.getMatchingExternalSymbol(origin.getProgram(), origin, base, false, java.util.Set.of(was.getID())) == null) return null;
+		}
+		Symbol now = resultProgram.getSymbolTable().getSymbol(was.getID());
+		if (now == null) {
+			now = resultProgram.getSymbolTable().getPrimarySymbol(was.getAddress());
+			if (now != null && now.getSymbolType() == was.getSymbolType()) return null;
+		}
+		return now != null && now.isExternal() ? now : null;
+	}
+
+	private Reference referTo(ReferenceManager rm, Reference originRef, Symbol to) {
+		try {
+			return rm.addExternalReference(originRef.getFromAddress(), originRef.getOperandIndex(), resultProgram.getExternalManager().getExternalLocation(to), originRef.getSource(), originRef.getReferenceType());
+		}
+		catch (InvalidInputException e) {
+			throw new ghidra.util.exception.AssertException(e);
+		}
+	}
+
+	private void updateExternalLocation(`);
+   source=replace(source,'\t\t\tFunction originThunkedFunctionInResult =\n\t\t\t\tDiffUtility.getFunction(originThunkedFunction, resultProgram);','\t\t\tSymbol knownTarget = originThunkedFunction.isExternal() ? known(originThunkedFunction.getSymbol()) : null;\n\t\t\tFunction originThunkedFunctionInResult = knownTarget != null && knownTarget.getObject() instanceof Function known ? known :\n\t\t\t\tDiffUtility.getFunction(originThunkedFunction, resultProgram);');
+  }
   else if(name.endsWith('/PropertyListMergeManager.java')){
    // A group whose last option the copy removed is no longer in the copy, and Ghidra looked only at the copy's groups.
    source=replace(source,'\t\tint myNamesCount = myNames.size();',`\t\tmyNames = new ArrayList<>(myNames);
@@ -324,6 +389,21 @@ export async function nativeMergeSources(home:string){
    source=replace(source,'\t\t\tcase NO_TYPE:\n\t\t\tdefault:\n','\t\t\tcase NO_TYPE:\n\t\t\t\tbreak;\n\t\t\tdefault:\n\t\t\t\toptions.putObject(propertyName, type.convertStringToObject((String) value));\n');
   }
   else if(name.endsWith('/DataTypeMergeManager.java')){
+   // A new type of the name the copy took from another one became its `.conflict`, and so did types that exchanged names.
+   source=replace(source,'\t\t\tprocessDataTypesAdded();\n','\t\t\trenameWhereFree();\n\t\t\tprocessDataTypesAdded();\n');
+   source=replace(source,'\t\t\tprocessDataTypeChanges();\n','\t\t\tprocessDataTypeChanges();\n\t\t\trenameWhereFree();\n');
+   source=replace(source,'\tprivate void processDataTypesAdded() throws CancelledException {\n',`\t/** Gives the types the copy renamed or moved their new path where nothing else has it. */
+	private void renameWhereFree() {
+		for (Long id : myDtChangeList) {
+			DataType mine = dtms[MY].getDataType(id), result = dtms[RESULT].getDataType(id);
+			if (mine == null || result == null || mine instanceof Pointer || mine instanceof Array || dtms[RESULT].getDataType(mine.getDataTypePath()) != null) continue;
+			processDataTypeMoved(id);
+			processDataTypeRenamed(id);
+		}
+	}
+
+	private void processDataTypesAdded() throws CancelledException {
+`);
    // Ghidra compared neither descriptions nor settings, and left them, calling conventions and comments out of an update.
    source=replace(source,'\t\t\tif (dt1.getClass() == dt2.getClass()) {\n\t\t\t\tif (dt1 instanceof Composite) {',`\t\t\tif (dt1.getClass() == dt2.getClass()) {
 				if ((dt1 instanceof Composite || dt1 instanceof Enum) &&
@@ -463,6 +543,9 @@ export async function nativeMergeSources(home:string){
 		Function base = functionManagers[ORIGINAL].getFunctionAt(entry), latest = functionManagers[LATEST].getFunctionAt(entry);
 		Function mine = functionManagers[MY].getFunctionAt(entry);
 		Namespace myNs = mine.getParentNamespace();
+		// An unnamed thunk was in the namespace of the target it no longer has.
+		if (base != null && base.isThunk() && base.getSymbol().getSource() == ghidra.program.model.symbol.SourceType.DEFAULT && latest != null && latest.getSymbol().getSource() == ghidra.program.model.symbol.SourceType.DEFAULT &&
+			!ghidra.program.util.ProgramDiff.isEquivalentThunk(base, mine)) return listingMergeManager.resolveNamespace(programs[MY], myNs);
 		if (latest == null) return listingMergeManager.resolveNamespace(programs[MY], myNs);
 		Namespace latestNs = latest.getParentNamespace();
 		if (!sameSymbol(base, latest, mine)) {
@@ -542,6 +625,8 @@ export async function nativeMergeSources(home:string){
    source=replace(source,'\t\t\t\t\tlistingPanel.clearAllBackgrounds();','\t\t\t\t\tif (listingPanel == null) return;\n\t\t\t\t\tlistingPanel.clearAllBackgrounds();');
   }
   else if(name.endsWith('/FunctionTagListingMerger.java')){
+   // A thunk goes with its target, which no other merger reports for its tags.
+   source=replace(source,'\t\t\tif (function == null) {\n\t\t\t\tcontinue;','\t\t\tif (function == null) {\n\t\t\t\tif (programAddedTo == myPgm && myPgm.getFunctionManager().getFunctionAt(addr) != null && !getTagsAddedToFunction(myPgm, addr).isEmpty()) Msg.error(this, "The copy tagged the function at " + addr + ", which the latest version deleted");\n\t\t\t\tcontinue;');
    // Ghidra carried only tags added to a function, not those taken off it.
    source=replace(source,'\t\t\t// Get all the tags added to the function and compare against\n',`\t\t\tFunction mine = myPgm.getFunctionManager().getFunctionAt(addr);
 			Function original = originalPgm.getFunctionManager().getFunctionAt(addr);

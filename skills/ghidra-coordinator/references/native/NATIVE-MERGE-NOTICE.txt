@@ -12,7 +12,7 @@ What the changes do:
 - MemoryMergeManager: unchanged null comments and symmetric deletion/update conflicts.
 - Edits Ghidra's merge drops or undoes: a function moved into a namespace, tags taken off a function or deleted while
   another version assigns them, several notes at one address, program options of any type and the last option of a group,
-  new and renamed libraries, pins of new labels, custom storage, a program tree changed again after a merge, the source
+  new and renamed libraries, renamed imports that get a new use, thunks of thunks, pins of new labels, custom storage, a program tree changed again after a merge, the source
   name of a memory block, replaced types, descriptions and settings of types, and the definition of a type when a
   signature or data that uses it is merged. Data that no longer fits because a type grew refuses the merge. The times of
   the last analysis never conflict: the published ones stay.
