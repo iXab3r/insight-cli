@@ -90,8 +90,8 @@ export function markedLine(response:Record<string,unknown>,marker:string):Record
   const end=output.indexOf('\n',at);
   return object(JSON.parse(output.slice(at+marker.length,end<0?undefined:end)));
 }
-/** Workers whose managed analyzer options are registered (InsightAnalyzerOptions runs once per worker). */
-const analyzerOptionsRegistered=new WeakSet<NativeWorker>();
+/** Workers whose managed analyzer options are registered, with the `reopened` of then: the options belong to the open program. */
+const analyzerOptionsRegistered=new WeakMap<NativeWorker,number>();
 /** Imports a GZF as a temporary program next to the worker's own, runs `action` with its project path and removes it. */
 export async function withPeer<T>(worker:NativeWorker,gzf:string,action:(peer:string)=>Promise<T>):Promise<T> {
   const name='__insight_peer_'+randomUUID().replaceAll('-',''),path='/'+name;
@@ -109,7 +109,8 @@ export class Research {
   constructor(readonly core:Coordinator) {}
   private backend(selected:Scope,worker:NativeWorker):Required<ResearchBackend> {
     return {call:(_s,operation,parameters={})=>this.route(selected,worker,'GET',operation,parameters),
-      observation:()=>this.route(selected,worker,'GET','/insight/research-view/v1',{})};
+      // A program opened again counts its modifications anew.
+      observation:async()=>({...object(await this.route(selected,worker,'GET','/insight/research-view/v1',{})),...(worker.reopened?{reopened:worker.reopened}:{})})};
   }
   /** Sends one operation to the worker; facade-owned operations run their fixed helpers there. */
   private async route(selected:Scope,worker:NativeWorker,method:'GET'|'POST',operation:string,parameters:Record<string,unknown>):Promise<unknown> {
@@ -126,11 +127,11 @@ export class Research {
     }
     if(operation==='/apply_function_documentation')
       return helperScript(worker,'InsightApplyDocumentation',Buffer.from(JSON.stringify(parameters.json_body),'utf8').toString('base64'));
-    if(operation==='/configure_analyzer'&&!analyzerOptionsRegistered.has(worker)&&((await this.native()).extensionRoots?.length??0)>0){
-      // A packed program need not persist analyzer option registrations of managed extensions; register them once per worker.
+    if(operation==='/configure_analyzer'&&analyzerOptionsRegistered.get(worker)!==(worker.reopened??0)&&((await this.native()).extensionRoots?.length??0)>0){
+      // A packed program need not persist analyzer option registrations of managed extensions; register them once per opened program.
       const initialized=await helperScript(worker,'InsightAnalyzerOptions');
       if(initialized.success!==true||!String(initialized.console_output??'').includes('INSIGHT_ANALYZER_OPTIONS_READY'))fail('partial','Installed analyzer option registration could not be established.');
-      analyzerOptionsRegistered.add(worker);
+      analyzerOptionsRegistered.set(worker,worker.reopened??0);
     }
     // An agent's scripts run in the worker (#213): the bridge stops them after at most 30 minutes, the worker after
     // --timeout-minutes (60 by default). This package's own helpers keep the bridge (helperScript).

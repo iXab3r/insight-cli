@@ -224,14 +224,54 @@ public class Deaf extends GhidraScript { public void run() throws Exception {
     await edit(alice,e,w=>setPlate(w,'0x401010','plate from alice'));
     assert.deepEqual(await alice.checkin(repo,e,'alice plate'),{state:'published',version:10});
     assert.deepEqual(await wf.checkin!(repo,'bob plate'),{state:'published',version:11});
+    // The same edit by both: Bob's check-in creates no version and must not call Alice's version its own. Update asks the
+    // server, so it takes a version the open project has not heard of.
+    await setPlate(wf,'0x401000','the same plate');await wf.save();
+    assert.deepEqual(await alice.update(repo,e),{state:'updated',version:11});
+    await edit(alice,e,w=>setPlate(w,'0x401000','the same plate'));
+    assert.deepEqual(await alice.checkin(repo,e,'the same'),{state:'published',version:12});
+    const same=await wf.checkin!(repo,'the same');assert.ok(same&&same.state!=='conflict');
+    assert.deepEqual([same.state,same.version,same.notes?.length],['unchanged',12,1]);
+    await edit(alice,e,w=>setPlate(w,'0x401000','another plate'));
+    assert.deepEqual(await alice.checkin(repo,e,'another'),{state:'published',version:13});
+    assert.deepEqual(await wf.update!(repo),{state:'updated',version:13});
+    assert.equal(await plate(wf,'0x401000'),'another plate');
+    // Alice's bookmark is a new database table and bookmark type. Bob's open program takes that version in and then makes
+    // tables of its own: neither may take the other's number, which would destroy Alice's.
+    const script=(body:string)=>({code:`import ghidra.app.script.GhidraScript;
+public class Tables extends GhidraScript { public void run() throws Exception { ${body} } }`});
+    const run=async(w:NativeWorker,body:string)=>{const r=await w.request('POST','/run_script_inline',{program:PROGRAM,...script(body)}) as {success?:boolean};assert.equal(r.success,true,JSON.stringify(r));};
+    const bookmark=(type:string,address:string)=>`currentProgram.getBookmarkManager().setBookmark(toAddr(0x${address}L),"${type}","c","by ${type}");`;
+    await alice.update(repo,e);await edit(alice,e,w=>run(w,bookmark('Analysis','401000')));
+    assert.deepEqual(await alice.checkin(repo,e,'new table'),{state:'published',version:14});
+    assert.deepEqual(await wf.update!(repo),{state:'updated',version:14});
+    await run(wf,bookmark('Note','401010')+'currentProgram.getUsrPropertyManager().createStringPropertyMap("bob").add(toAddr(0x401010L),"v");');await wf.save();
+    assert.deepEqual(await wf.checkin!(repo,'more tables'),{state:'published',version:15});
+    assert.deepEqual(await alice.update(repo,e),{state:'updated',version:15});
+    const reader=await alice.startWorker(e,'headless');
+    try{await run(reader,`var all=new java.util.TreeSet<String>();currentProgram.getBookmarkManager().getBookmarksIterator().forEachRemaining(b->all.add(b.getTypeString()+b.getAddress()+b.getComment()));
+      if(!all.toString().equals("[Analysis00401000by Analysis, Note00401010by Note]"))throw new Exception(all.toString());
+      if(!"v".equals(currentProgram.getUsrPropertyManager().getStringPropertyMap("bob").getString(toAddr(0x401010L))))throw new Exception("map");`);}finally{await reader.stop();}
   }finally{await wf.stop();}
-  assert.deepEqual(await alice.update(repo,e),{state:'updated',version:11});
   const latest=await alice.startWorker(e,'headless');
   try{
     assert.equal(await plate(latest,'0x401010'),'plate from alice');
     assert.equal(await plate(latest,'0x401020'),'plate from bob');
     assert.equal(Object.keys(await names(latest)).length,3);
   }finally{await latest.stop();}
+
+  // A lost answer again.
+  const lose=async(comment:string,version:number)=>{
+    const kept=join(directory,'before-'+version);await edit(alice,e,w=>setPlate(w,'0x401000',comment));await cp(e.root,kept,{recursive:true});
+    assert.deepEqual(await alice.checkin(repo,e,comment),{state:'published',version});
+    await rm(e.root,{recursive:true,force:true});await cp(kept,e.root,{recursive:true});
+  };
+  await lose('taken over',16);const taken=await alice.update(repo,e);assert.ok(taken.state!=='conflict');assert.deepEqual([taken.state,taken.version],['updated',16]);
+  // Edited after it, a merge would undo what others change in the edits that version published.
+  await lose('published again',17);await edit(alice,e,w=>setPlate(w,'0x401010','later'));
+  for(const step of [()=>alice.checkin(repo,e,'later'),()=>alice.update(repo,e)])
+    await assert.rejects(step,(error:{code?:string;message?:string})=>error.code==='native.modified'&&/published version 17, .* in a new session/.test(error.message!));
+  assert.deepEqual(brief(await alice.status(repo,e)),{version:16,latestVersion:17,modified:true});
 });
 
 /** Two copies of one version edit the program; the second check-in must publish both edits or refuse and keep its own (#225). */
@@ -262,7 +302,12 @@ test('a check-in never drops an edit that Ghidra would ask a person about',{skip
   const parameter=(index:number)=>`f.updateFunction("__fastcall",null,ghidra.program.model.listing.Function.FunctionUpdateType.DYNAMIC_STORAGE_ALL_PARAMS,true,SourceType.USER_DEFINED,
     new ghidra.program.model.listing.ParameterImpl("${index===0?'same':'pa'}",new ghidra.program.model.data.IntegerDataType(),currentProgram),
     new ghidra.program.model.listing.ParameterImpl("${index===1?'same':'pb'}",new ghidra.program.model.data.IntegerDataType(),currentProgram));`;
-  const cases:{title:string;alice:string;bob:string;conflict?:RegExp;back?:string;start?:string;notes?:RegExp;unchanged?:boolean}[]=[
+  const other='getFunctionAt(toAddr(0x140001080L)).setName("from_bob",SourceType.USER_DEFINED);';
+  const bookmark=(category:string)=>`currentProgram.getBookmarkManager().setBookmark(toAddr(0x140002100L),"Note","${category}","${category}");`;
+  const type=(name:string)=>`currentProgram.getDataTypeManager().getDataType("/${name}")`;
+  const structure=(name:string,field:string)=>`{var made=new ghidra.program.model.data.StructureDataType("${name}",0);made.add(new ghidra.program.model.data.IntegerDataType(),"${field}",null);currentProgram.getDataTypeManager().addDataType(made,null);}`;
+  const analyzed=(time:number)=>`{var times=new ghidra.app.plugin.core.analysis.StoredAnalyzerTimes();times.addTime("analyzer",${time});ghidra.app.plugin.core.analysis.StoredAnalyzerTimes.setStoredAnalyzerTimes(currentProgram,times);}`;
+  const cases:{title:string;alice:string;bob:string;conflict?:RegExp;back?:string;start?:string;notes?:RegExp;unchanged?:boolean;check?:string[]}[]=[
     {title:'body and name',alice:body,bob:name('from_bob'),conflict:/ conflict/},
     {title:'body with name and name',alice:body+name('from_alice'),bob:name('from_bob'),conflict:/Function conflict at 140001040 /},
     // The refusal names the item and its three values; setting it back to the original one publishes the rest.
@@ -275,10 +320,50 @@ test('a check-in never drops an edit that Ghidra would ask a person about',{skip
     {title:'external function added twice',alice:external+'0x140005000L),SourceType.USER_DEFINED);',bob:external+'0x140006000L),SourceType.USER_DEFINED);',conflict:/LIB::both was added by both/},
     {title:'label renamed and removed',alice:label('from_alice'),bob:'currentProgram.getSymbolTable().getPrimarySymbol(toAddr(0x140002100L)).delete();',conflict:/ conflict/},
     {title:'tag deleted and assigned',alice:tag+'.delete();',bob:'getFunctionAt(toAddr(0x140001080L)).addTag("start");',conflict:/ conflict/},
-    {title:'body and another function',alice:body,bob:'getFunctionAt(toAddr(0x140001080L)).setName("from_bob",SourceType.USER_DEFINED);'},
+    {title:'body and another function',alice:body,bob:other},
     // Ghidra keeps both parameters and renames one, which it tells in a window.
-    {title:'one name for two parameters',start:body+parameter(2),alice:parameter(0),bob:parameter(1)+'getFunctionAt(toAddr(0x140001080L)).setName("from_bob",SourceType.USER_DEFINED);',notes:/'same' was merged as 'same_conflict1'/},
+    {title:'one name for two parameters',start:body+parameter(2),alice:parameter(0),bob:parameter(1)+other,notes:/'same' was merged as 'same_conflict1'/},
     {title:'the same comment twice',alice:'setEOLComment(toAddr(0x140002100L),"same note");',bob:'setEOLComment(toAddr(0x140002100L),"same note");',unchanged:true,notes:/nothing of them is left to publish/},
+    // Edits Ghidra's own merge drops or undoes: native-merge-patches.ts corrects it, or the check-in is refused.
+    {title:'edits Ghidra leaves out',start:body+name('start_f')+bookmark('one')+'currentProgram.getSymbolTable().createClass(null,"C",SourceType.USER_DEFINED);currentProgram.getOptions("Solo").setString("only","x");currentProgram.getUsrPropertyManager().createStringPropertyMap("old").add(toAddr(0x140002100L),"v");'+
+        'var made=new ghidra.program.model.data.StructureDataType("S",0);made.add(new ghidra.program.model.data.IntegerDataType(),"a",null);currentProgram.getDataTypeManager().addDataType(made,null);',
+      alice:'f.setParentNamespace(currentProgram.getSymbolTable().getNamespace("C",null));currentProgram.getExternalManager().setExternalPath("A.DLL","/a.dll",true);',
+      bob:'f.setNoReturn(true);f.removeTag("start");currentProgram.getUsrPropertyManager().removePropertyMap("old");currentProgram.getOptions("Solo").removeOption("only");currentProgram.getOptions("Program Information").setFloat("ratio",0.5f);'+
+        'currentProgram.getExternalManager().setExternalPath("B.DLL","/b.dll",true);((ghidra.program.model.data.Structure)currentProgram.getDataTypeManager().getDataType("/S")).setDescription("from bob");'+bookmark('two')+other,
+      check:['f.getName(true).equals("C::start_f")','f.hasNoReturn()','f.getTags().isEmpty()','currentProgram.getUsrPropertyManager().getPropertyMap("old")==null','currentProgram.getBookmarkManager().getBookmarks(toAddr(0x140002100L)).length==2',
+        '!currentProgram.getOptions("Solo").contains("only")','currentProgram.getOptions("Program Information").getFloat("ratio",0f)==0.5f',
+        '"/a.dll".equals(currentProgram.getExternalManager().getExternalLibraryPath("A.DLL"))','"/b.dll".equals(currentProgram.getExternalManager().getExternalLibraryPath("B.DLL"))',
+        '"from bob".equals(currentProgram.getDataTypeManager().getDataType("/S").getDescription())']},
+    {title:'tag assigned and deleted',alice:'getFunctionAt(toAddr(0x140001080L)).addTag("start");',bob:tag+'.delete();',conflict:/Function Tags conflict at 140001080 /},
+    // Bob uses a type whose definition Alice changed, replaces another one, and renames a library.
+    {title:'types and libraries used while they change',start:body+structure('S','a')+structure('R','r')+'currentProgram.getExternalManager().setExternalPath("OLD.DLL","/old.dll",true);',
+      alice:'((ghidra.program.model.data.Structure)'+type('S')+').add(new ghidra.program.model.data.IntegerDataType(),"from_alice",null);createLabel(toAddr(0x140002130L),"from_alice",true);',
+      bob:'f.setReturnType('+type('S')+',SourceType.USER_DEFINED);var made=new ghidra.program.model.data.StructureDataType("R",0);made.add(new ghidra.program.model.data.IntegerDataType(),"from_bob",null);'+
+        'currentProgram.getDataTypeManager().replaceDataType('+type('R')+',made,true);var libraries=currentProgram.getExternalManager();libraries.updateExternalLibraryName("OLD.DLL","NEW.DLL",SourceType.USER_DEFINED);'+
+        'libraries.setExternalPath("B1.DLL","/b1.dll",true);libraries.setExternalPath("B2.DLL","/b2.dll",true);'+other,
+      check:['((ghidra.program.model.data.Structure)'+type('S')+').getNumComponents()==2','"from_bob".equals(((ghidra.program.model.data.Structure)'+type('R')+').getComponent(0).getFieldName())',type('R.conflict')+'==null',
+        ...[['NEW','old'],['B1','b1'],['B2','b2']].map(([name,path])=>`"/${path}.dll".equals(currentProgram.getExternalManager().getExternalLibraryPath("${name}.DLL"))`)]},
+    {title:'tag assigned and described',start:body,alice:'getFunctionAt(toAddr(0x140001080L)).addTag("start");',bob:tag+'.setComment("from bob");'+other,
+      check:['"from bob".equals('+tag+'.getComment())','getFunctionAt(toAddr(0x140001080L)).getTags().size()==1']},
+    {title:'moved by both',start:'currentProgram.getSymbolTable().createClass(null,"C",SourceType.USER_DEFINED);currentProgram.getSymbolTable().createClass(null,"D",SourceType.USER_DEFINED);',
+      alice:'f.setParentNamespace(currentProgram.getSymbolTable().getNamespace("C",null));',bob:'f.setParentNamespace(currentProgram.getSymbolTable().getNamespace("D",null));f.setNoReturn(true);',conflict:/Symbol conflict at 140001040 /},
+    // The change set does not list the function whose type Alice replaced. Both copies ran an analysis.
+    {title:'renamed function of a replaced type',start:body+structure('S','a')+structure('T','t')+`f.setReturnType(currentProgram.getDataTypeManager().getPointer(${type('S')}),SourceType.USER_DEFINED);`,
+      alice:`currentProgram.getDataTypeManager().replaceDataType(${type('S')},${type('T')},false);`+analyzed(1),bob:name('from_bob')+analyzed(2),
+      check:['f.getReturnType().getName().equals("T *")',type('S')+'==null']},
+    {title:'type replaced by an existing one',start:body+structure('S','a')+structure('T','t'),alice:'setEOLComment(toAddr(0x140002100L),"alice note");',
+      bob:`currentProgram.getDataTypeManager().replaceDataType(${type('S')},${type('T')},false);`+other,notes:/are back with their uses: \/S\. /},
+    {title:'data behind a type that grew',start:structure('S','a'),alice:'((ghidra.program.model.data.Structure)'+type('S')+').add(new ghidra.program.model.data.IntegerDataType(),"from_alice",null);',
+      bob:`createData(toAddr(0x140002130L),${type('S')});createDWord(toAddr(0x140002134L));`,conflict:/The code unit at 14000213[04] .* does not fit into the merged program/},
+    // Alice renames an import that Bob begins to use; Bob gives a new type the name of one he renamed.
+    {title:'renamed import with a new use',start:body+structure('S','a')+external+'0x140005000L),SourceType.IMPORTED);',
+      alice:'currentProgram.getExternalManager().getUniqueExternalLocation("LIB","both").getSymbol().setName("from_alice",SourceType.USER_DEFINED);',
+      bob:'currentProgram.getReferenceManager().addExternalReference(toAddr(0x140001040L),0,currentProgram.getExternalManager().getUniqueExternalLocation("LIB","both"),SourceType.USER_DEFINED,RefType.DATA);'+
+        type('S')+'.setName("S_old");'+structure('S','b')+other,
+      check:['currentProgram.getExternalManager().getUniqueExternalLocation("LIB","from_alice")!=null','((ExternalReference)getReferencesFrom(toAddr(0x140001040L))[0]).getLabel().equals("from_alice")',
+        '"b".equals(((ghidra.program.model.data.Structure)'+type('S')+').getComponent(0).getFieldName())',type('S_old')+'!=null',type('S.conflict')+'==null']},
+    {title:'equate renamed',start:'currentProgram.getEquateTable().createEquate("OLD",4).addReference(toAddr(0x140001040L),0);',alice:'setEOLComment(toAddr(0x140002100L),"alice note");',
+      bob:'currentProgram.getEquateTable().getEquate("OLD").renameEquate("NEW");',conflict:/does not carry these equate changes of the copy: added NEW = 4 at 140001040 operand 0 removed OLD = 4 /},
   ];
   for(const [index,c] of cases.entries()){
     const program=`/t_case${index}.bin`,a:WorkingCopy={root:join(directory,'copies','a'+index),programPath:program},b:WorkingCopy={root:join(directory,'copies','b'+index),programPath:program};
@@ -308,7 +393,8 @@ public class Edit extends GhidraScript { public void run() throws Exception { va
       const {notes,...result}=second as {state:string;version:number;notes?:string[]};
       assert.deepEqual(result,c.unchanged?{state:'unchanged',version:3}:{state:'published',version:4},c.title);
       assert.match((notes??[]).join(' '),c.notes??/^$/,c.title);
-      const merged=await run(bob,b,'');if(!c.unchanged){assert.match(merged,/ FUN_140001040:11\[/,c.title);assert.match(merged,/ from_bob:/,c.title);}
+      const merged=await run(bob,b,'');if(!c.unchanged){assert.match(merged,/:11\[/,c.title);assert.match(merged,/ from_bob:/,c.title);}
+      if(c.check)await run(bob,b,c.check.map(kept=>`if(!(${kept}))throw new Exception(${JSON.stringify(kept)});`).join(''));
     }
   }
 });

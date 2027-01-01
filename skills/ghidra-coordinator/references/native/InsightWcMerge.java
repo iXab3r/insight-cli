@@ -42,10 +42,25 @@ public class InsightWcMerge extends ProgramMultiUserMergeManager {
         @Override public void error(Object origin,Object message,Throwable cause){super.error(origin,message,cause);missing(message);}
     };
     private static String plain(String text){return text.replaceAll("<[^>]*>"," ").replaceAll("&nbsp;"," ").replaceAll("\\s+"," ").trim();}
+    /** Ghidra's merge with its window, refused like the headless one when it leaves out an edit no conflict was shown for. */
+    static final class Window extends ProgramMultiUserMergeManager {
+        private final Program[] versions;
+        Window(Program result,Program mine,Program original,Program latest,ProgramChangeSet latestChanges,ProgramChangeSet myChanges){
+            super(result,mine,original,latest,latestChanges,myChanges);versions=new Program[]{result,mine,original,latest};
+        }
+        @Override public boolean merge(TaskMonitor monitor)throws CancelledException {
+            if(!super.merge(monitor))return false;
+            merged(versions[0],leftOut(versions[0],versions[1],versions[2],versions[3]));return true;
+        }
+    }
+    private static void merged(Program result,List<String> notes){
+        InsightWcOps.merged.set(new InsightWcOps.Merged(((ghidra.framework.data.DomainObjectAdapterDB)result).isChanged(),notes));
+    }
     private static String describe(JComponent component){
         StringBuilder text=new StringBuilder();ArrayDeque<java.awt.Component> pending=new ArrayDeque<>();pending.add(component);
         while(!pending.isEmpty()){
             var c=pending.removeFirst();String value=null;
+            if(c instanceof JComponent part&&part.getBorder() instanceof javax.swing.border.TitledBorder border&&border.getTitle()!=null)text.append(' ').append(plain(border.getTitle())).append(':');
             if(c instanceof javax.swing.JLabel label)value=label.getText();
             else if(c instanceof javax.swing.text.JTextComponent field)value=field.getText();
             else if(c instanceof javax.swing.JRadioButton||c instanceof javax.swing.JCheckBox)value=((javax.swing.AbstractButton)c).getText();
@@ -60,13 +75,14 @@ public class InsightWcMerge extends ProgramMultiUserMergeManager {
     public InsightWcMerge(Program result, Program mine, Program original, Program latest,
             ProgramChangeSet latestChanges, ProgramChangeSet myChanges) {
         super(result, mine, original, latest, latestChanges, myChanges);
-        versions=new Program[]{mine,latest,original};
+        versions=new Program[]{mine,latest,original,result};
     }
     @Override public boolean merge(TaskMonitor monitor) throws CancelledException {
         if (!java.awt.GraphicsEnvironment.isHeadless()) throw new IllegalStateException("Headless native merge only");
         Msg.setErrorLogger(LOGGER);var messages=new Reported();reported.set(messages);
         try{resolve(monitor,messages);}finally{reported.remove();}
-        InsightWcOps.mergeNotes(messages.notes);
+        messages.notes.addAll(leftOut(versions[3],versions[0],versions[2],versions[1]));
+        merged(versions[3],messages.notes);
         mergeCompleted=true;
         return true;
     }
@@ -88,6 +104,99 @@ public class InsightWcMerge extends ProgramMultiUserMergeManager {
             InsightWcOps.phase("resolverDone",Map.of("resolver",name,"durationMs",(System.nanoTime()-started)/1_000_000));
         }
     }
+    private static Set<String> equates(Program program){
+        var found=new TreeSet<String>();
+        for(var all=program.getEquateTable().getEquates();all.hasNext();){
+            var equate=all.next();String value=equate.getName()+" = "+equate.getValue();
+            var references=equate.getReferences();if(references.length==0)found.add(value);
+            for(var at:references)found.add(value+" at "+at.getAddress()+(at.getOpIndex()<0?" hash "+at.getDynamicHashValue():" operand "+at.getOpIndex()));
+        }
+        return found;
+    }
+    private static Set<String> propertyMaps(Program program){
+        var found=new TreeSet<String>();program.getUsrPropertyManager().propertyManagers().forEachRemaining(found::add);return found;
+    }
+    /**
+     * What Ghidra's mergers do not carry: equates they reach only through a changed operand (not a renamed one, nor one the
+     * decompiler placed), the deletion of a property map, a tag deleted and made again, and tags and comments of external
+     * functions. Only the property maps are settled here. Leaving an edit of the copy out silently would lose it, and
+     * taking the copy's equates at an operand can drop one the latest version renamed. Answers what was left out without
+     * harm.
+     */
+    static List<String> leftOut(Program result,Program mine,Program original,Program latest){
+        var notes=new ArrayList<String>();
+        Set<String> before=equates(original),now=equates(mine),theirs=equates(latest);
+        if(!before.equals(now)){
+            Set<String> merged=equates(result);
+            // An equate nothing refers to is a mere name: often what is left after its last use was changed.
+            var unused=new TreeSet<>(now);unused.removeAll(before);unused.removeAll(merged);unused.removeIf(e->e.contains(" at "));
+            unused.removeIf(e->before.stream().anyMatch(was->was.startsWith(e+" at ")));
+            if(!unused.isEmpty())notes.add("Ghidra's merge does not carry equates nothing refers to: "+some(unused));
+            for(var all:List.of(before,now,theirs))all.removeIf(e->!e.contains(" at "));
+            String copy=notCarried(before,now,merged),published=notCarried(before,theirs,merged);
+            if(!copy.isEmpty())throw new Unresolved("Ghidra's merge does not carry these equate changes of the copy:"+copy+AGAIN);
+            if(!published.isEmpty())throw new Unresolved("The equate changes of the copy would undo these published ones:"+published+
+                ". Undo the copy's equate changes at these places and merge again");
+        }
+        var empty=propertyMaps(mine);empty.removeAll(propertyMaps(original));empty.removeAll(propertyMaps(result));
+        if(!empty.isEmpty())notes.add("Ghidra's merge does not carry property maps without values: "+some(empty));
+        // Ghidra's merge knows values of property maps, not the deletion of a map; and taking any property the copy set at an
+        // address takes all of them there, also those of a map the latest version deleted.
+        for(Program side:List.of(mine,latest)){
+            Program other=side==mine?latest:mine;
+            var deleted=propertyMaps(original);deleted.removeAll(propertyMaps(side));deleted.retainAll(propertyMaps(result));
+            if(deleted.isEmpty())continue;
+            var changed=new TreeSet<String>(deleted);changed.removeIf(name->values(other,name).equals(values(original,name)));
+            if(!changed.isEmpty())throw new Unresolved((side==mine?"The copy deleted property maps the published version changed: ":
+                "The copy changed property maps the published version deleted: ")+some(changed));
+            int transaction=result.startTransaction("Deleted property maps");
+            try{for(String name:deleted)result.getUsrPropertyManager().removePropertyMap(name);}finally{result.endTransaction(transaction,true);}
+        }
+        // Ghidra records the replacement of a type by another existing one as a consequence, not as a change of the copy.
+        var replaced=new TreeSet<String>();var types=original.getDataTypeManager();
+        for(var all=types.getAllDataTypes();all.hasNext();){
+            var type=all.next();if(type instanceof ghidra.program.model.data.Pointer||type instanceof ghidra.program.model.data.Array||type instanceof ghidra.program.model.data.BuiltInDataType)continue;
+            long id=types.getID(type);
+            if(mine.getDataTypeManager().getDataType(id)==null&&latest.getDataTypeManager().getDataType(id)!=null&&result.getDataTypeManager().getDataType(id)!=null)replaced.add(type.getPathName());
+        }
+        if(!replaced.isEmpty())notes.add("These types, which the copy deleted or replaced by an existing one, are back with their uses: "+
+            some(replaced)+". Ghidra's merge does not carry it: do it again and merge at once");
+        var remade=new TreeSet<String>();var were=original.getFunctionManager().getFunctionTagManager();
+        for(var tag:mine.getFunctionManager().getFunctionTagManager().getAllFunctionTags())
+            if(were.getFunctionTag(tag.getId())==null&&result.getFunctionManager().getFunctionTagManager().getFunctionTag(tag.getName())==null)remade.add(tag.getName());
+        if(!remade.isEmpty())throw new Unresolved("Ghidra's merge does not carry function tags deleted and made again under the same name: "+some(remade)+AGAIN);
+        var externals=new TreeSet<String>();
+        for(Function at:mine.getFunctionManager().getExternalFunctions()){
+            Symbol old=original.getSymbolTable().getSymbol(at.getSymbol().getID());
+            Function was=old!=null&&old.getObject() instanceof Function function&&function.isExternal()?function:null;
+            if(described(at).equals(was==null?"":described(was)))continue;
+            Function merged=external(result,at.getName(true));
+            if(merged==null||!described(merged).equals(described(at)))externals.add(at.getName(true));
+        }
+        if(!externals.isEmpty())throw new Unresolved("Ghidra's merge does not carry the comment and tags of external functions: "+some(externals)+AGAIN);
+        return notes;
+    }
+    private static Map<String,String> values(Program program,String map){
+        var found=new TreeMap<String,String>();var from=program.getUsrPropertyManager().getPropertyMap(map);
+        if(from!=null)for(var all=from.getPropertyIterator();all.hasNext();){var at=all.next();found.put(at.toString(),String.valueOf(from.get(at)));}
+        return found;
+    }
+    private static Function external(Program program,String name){
+        for(Function at:program.getFunctionManager().getExternalFunctions())if(at.getName(true).equals(name))return at;return null;
+    }
+    private static String described(Function at){
+        String tags=at.getTags().stream().map(FunctionTag::getName).sorted().collect(java.util.stream.Collectors.joining(","));
+        return Objects.requireNonNullElse(at.getComment(),"")+(tags.isEmpty()?"":" ["+tags+"]");
+    }
+    private static String notCarried(Set<String> before,Set<String> after,Set<String> merged){
+        var added=new TreeSet<>(after);added.removeAll(before);added.removeAll(merged);
+        var removed=new TreeSet<>(before);removed.removeAll(after);removed.retainAll(merged);
+        return (added.isEmpty()?"":" added "+some(added))+(removed.isEmpty()?"":" removed "+some(removed));
+    }
+    private static final String AGAIN=". Undo them, merge, make them again and merge at once: they are published when no other version came in between.";
+    private static String some(Set<String> items){
+        return items.stream().limit(5).collect(java.util.stream.Collectors.joining(", "))+(items.size()>5?" and "+(items.size()-5)+" more":"");
+    }
     /** The conflict as an agent needs it: its kind, its place by address and name, and the choices Ghidra would offer. */
     private Unresolved listing(Address... places){
         var manager=mergeResolvers[currentIndex] instanceof ListingMergeManager listing?listing:null;
@@ -99,7 +208,9 @@ public class InsightWcMerge extends ProgramMultiUserMergeManager {
             var tables=places.length==1?List.of(versions):List.of(versions[i==2?0:i==3?2:1]);
             for(Program program:tables){
                 Symbol symbol=at.isMemoryAddress()||at.isExternalAddress()?program.getSymbolTable().getPrimarySymbol(at):null;
-                if(symbol!=null){text.append(" (").append(symbol.getName(true)).append(')');break;}
+                if(symbol==null)continue;
+                Symbol was=places.length==1&&at.isMemoryAddress()?versions[2].getSymbolTable().getPrimarySymbol(at):null;
+                text.append(" (").append(symbol.getName(true)).append(was==null||was.getName(true).equals(symbol.getName(true))?"":", originally "+was.getName(true)).append(')');break;
             }
             break;
         }

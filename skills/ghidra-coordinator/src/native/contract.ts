@@ -45,6 +45,8 @@ export interface NativeWorker {
   readonly running?:boolean;
   /** Resolves when the worker process has exited, whether stopped or crashed. */
   readonly exited?:Promise<void>;
+  /** How often the program was opened again after a version of others was taken in: what was bound to the open one is gone. */
+  readonly reopened?:number;
   /**
    * NativeGhidra.checkin / update on the open program, which stays open: Ghidra moves it onto the new version. The caller
    * saves first. `undefined` = this worker cannot (another repository address, a lost check-in, an open transaction);

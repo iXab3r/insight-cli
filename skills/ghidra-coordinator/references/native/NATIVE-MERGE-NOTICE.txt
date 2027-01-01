@@ -10,8 +10,21 @@ What the changes do:
 - Headless entry and display: the merge runs without Ghidra's merge windows. A conflict that Ghidra would ask a person
   about, and an edit it reports as not applied, refuse the merge. Its information windows become notes in the answer.
 - MemoryMergeManager: unchanged null comments and symmetric deletion/update conflicts.
-- GhidraFileData: the check-in and Update of a working copy. An unchanged merge result is saved through Ghidra's DB save
-  API so its cumulative change files exist, and is then recorded as clean at the exact merged version without replacing
-  the checkout or inventing native edits.
+- Edits Ghidra's merge drops or undoes: a function moved into a namespace, tags taken off a function or deleted while
+  another version assigns them, several notes at one address, program options of any type and the last option of a group,
+  new and renamed libraries, renamed imports that get a new use, thunks of thunks, pins of new labels, custom storage, a program tree changed again after a merge, the source
+  name of a memory block, replaced types, descriptions and settings of types, and the definition of a type when a
+  signature or data that uses it is merged. Data that no longer fits because a type grew refuses the merge. The times of
+  the last analysis never conflict: the published ones stay.
+- GhidraFileData, LocalDatabaseItem: the check-in and Update of a working copy. An unchanged merge result is saved
+  through Ghidra's DB save API so its cumulative change files exist, and is then recorded as clean at the exact merged
+  version without replacing the checkout or inventing native edits. A check-in without a merge records exactly the
+  version it created.
+- MasterTable, BookmarkDBManager, BookmarkDBAdapterV3: an open program moved onto a newer version counts on from the
+  tables and bookmark types of that version, so that later edits do not overwrite published tables.
+- ProgramDBChangeSet: after a check-in an open program no longer counts the function tags it published as new edits.
+
+What Ghidra's merge cannot carry refuses the merge: a renamed equate or one placed by the decompiler, a
+tag deleted and made again, tags and comments of external functions. A GUI worker keeps Ghidra's own merge window.
 
 No alternative object merger is provided.

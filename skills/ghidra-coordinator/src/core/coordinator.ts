@@ -47,7 +47,7 @@ interface ContextRecord {session:string;target:string;name:string;sha256:string;
 export const pooled=(r:{lease?:LeaseState;keptAside?:{reason:string}})=>r.lease?{lease:r.lease,...(r.keptAside?{keptAsideReason:r.keptAside.reason}:{})}:{};
 /** Lease of a pooled copy, derived from its record and never stored (#201). */
 export type LeaseState='leased'|'free'|'expired'|'aside';
-interface Running {worker:NativeWorker;mode:ToolMode;timer?:NodeJS.Timeout}
+interface Running {worker:NativeWorker;mode:ToolMode;timer?:NodeJS.Timeout;killed?:boolean}
 
 function failure(code:string,message:string,result?:unknown):never {throw new CliError(message,{code,...(result===undefined?{}:{result})});}
 /** Hub and native failures keep their own code (`hub.unavailable`, `native.modified`); Factory codes are camelCase (`hub.notFound`). */
@@ -111,8 +111,9 @@ export class Coordinator {
       if(this.queues.get(key)===task){
         this.queues.delete(key);
         // Only a drained queue is idle. A failed save also leaves its worker eligible for a later stop.
+        // In a GUI worker a person may be at work, whose steps are not commands: it stays until closed.
         const entry=this.running.get(key);
-        if(entry){
+        if(entry&&entry.mode!=='gui'){
           const timer=setTimeout(()=>{
             if(entry.timer===timer)void this.ordered(s,()=>this.stopWorker(s)).catch(()=>{});
           },(this.o.idleMinutes??15)*60_000);
@@ -488,10 +489,15 @@ export class Coordinator {
       if(inWorker&&current){
         if(!saved){progress?.('saving');await current.worker.save();}
         let result:T|undefined;
-        // A refused native merge can leave Ghidra objects open in the worker: it stops (its copy keeps the work), and
-        // resolving goes through discard or the GUI, which start their own.
+        // A refused native merge can leave Ghidra objects open in the worker, and one that failed half-way an open program
+        // that no longer matches its file: the worker stops (its copy keeps the work, saved above) and the next call starts
+        // another. A failed step is repeated on the closed copy. A conflict in the GUI was shown to the person there, whose window stays.
         try{result=await inWorker(current.worker,ref);}
-        catch(error){if((error as {code?:string}).code==='coordinator.conflict')await this.stopWorker(s).catch(()=>{});throw error;}
+        catch(error){
+          const code=(error as {code?:string}).code;
+          if(code==='native.failed'||code==='coordinator.conflict'&&current.mode!=='gui')await this.stopWorker(s,code==='native.failed').catch(()=>{});
+          if(code!=='native.failed'||current.killed)throw error;
+        }
         if(result!==undefined)return result;
         progress?.('reopen');
       }
@@ -507,7 +513,8 @@ export class Coordinator {
   private conflict(s:Scope,result:{conflicts:number;summary:string},action:string):never {
     return failure('coordinator.conflict',action+' found a conflict: '+result.summary+(/[.!?]$/.test(result.summary)?'':'.')+' `Checked Out` is this copy, `Latest` the published version, `Original` the version both started from. '+
       'The working copy keeps all its changes and nothing was published. Set this one item back to its `Original` value and run ghidra merge again: the rest is published. Then make your edit of this item again if it should replace the published one. '+
-      'Do not use ghidra changes discard for this: it drops every edit of the copy, also those ghidra changes compare does not list. A person can resolve the conflict in Ghidra instead.',{...s,state:'conflict',conflicts:result.conflicts,summary:result.summary});
+      'Setting back does not help for an item this copy deleted and for the program tree: made again, it is a new item. Then a person resolves the conflict in a Ghidra window (ghidra open --mode gui), or you note every edit of the copy, run ghidra changes discard and make them again; '+
+      'discard drops all of them, also those ghidra changes compare does not list.',{...s,state:'conflict',conflicts:result.conflicts,summary:result.summary});
   }
 
   /** Publishes the working copy with Ghidra's merge. An unmodified copy returns `unchanged`, so repeating is safe. */
@@ -519,22 +526,30 @@ export class Coordinator {
     return {...s,state:result.state,version:result.version,...(result.notes?{notes:result.notes}:{}),...(options.close?{closed:true,released:false}:{})};
   }
   private checkin(s:Scope,comment:string,saved?:ContextRecord){
-    const progress=mergeAudit.getStore();
+    const progress=mergeAudit.getStore();let failed=false;
     const published=(outcome:{state:'published'|'unchanged';version:number;notes?:string[]}|NativeConflict)=>{
       if(outcome.state==='conflict'){
         progress?.('conflict',{conflicts:outcome.conflicts});
         this.conflict(s,outcome,'Merge');
       }
+      // Without a note there was nothing to publish: the failed attempt had done it.
+      if(failed&&outcome.state==='unchanged'&&!outcome.notes)return {...outcome,state:'published' as const,notes:['The first answer of this merge was lost, with any notes it had.']};
       return outcome as {state:'published'|'unchanged';version:number;notes?:string[]};
     };
     return this.nativeInContext(s,async(native,ref,copy)=>{
       progress?.('host');
-      return published(await native.checkin(ref,copy,comment));
+      try{return published(await native.checkin(ref,copy,comment));}
+      catch(error){
+        // The server may have made the version before the answer was lost: repeated at once, before the next edit, the
+        // check-in finds it. A worker's failed one is repeated here already.
+        if(failed||(error as {code?:unknown}).code!=='native.failed')throw error;
+        failed=true;return published(await native.checkin(ref,copy,comment));
+      }
     },false,async(worker,ref)=>{
       // Merging keeps the context: the worker publishes from its open program and goes on serving it.
       progress?.('worker');
-      const outcome=await worker.checkin?.(ref,comment);
-      return outcome&&published(outcome);
+      try{const outcome=await worker.checkin?.(ref,comment);return outcome&&published(outcome);}
+      catch(error){failed=true;throw error;}
     },false,saved);
   }
   /** Merges newer server versions into the working copy. */
@@ -543,9 +558,12 @@ export class Coordinator {
       if(outcome.state==='conflict')this.conflict(s,outcome,'Refresh');
       return outcome as {state:'updated'|'current';version:number;notes?:string[]};
     };
-    const result=await this.native(s,async(native,ref,copy)=>updated(await native.update(ref,copy)),false,
-      async(worker,ref)=>{const outcome=await worker.update?.(ref);return outcome&&updated(outcome);});
-    return {...s,state:result.state,version:result.version,...(result.notes?{notes:result.notes}:{})};
+    let failed=false;
+    const result=await this.native(s,async(native,ref,copy)=>updated(await native.update(ref,copy)),false,async(worker,ref)=>{
+      try{const outcome=await worker.update?.(ref);return outcome&&updated(outcome);}catch(error){failed=true;throw error;}
+    });
+    // A failed attempt that the repeat finds done had updated the copy.
+    return {...s,state:failed?'updated':result.state,version:result.version,...(result.notes?{notes:result.notes}:{})};
   }
   /** Drops local changes and checks out the latest version again. */
   async discard(s:Scope) {
@@ -558,7 +576,8 @@ export class Coordinator {
    * without saving: edits since its last save are lost, the copy keeps what was saved.
    */
   async close(s:Scope,options:{release?:boolean;force?:boolean;kill?:boolean}={}) {
-    if(options.kill)await this.running.get(this.key(s))?.worker.kill?.();
+    const current=this.running.get(this.key(s));
+    if(options.kill&&current){current.killed=true;await current.worker.kill?.();}
     if(!options.release)return this.ordered(s,async()=>{
       const record=await this.record(s);if(!record)failure('coordinator.notFound','No context for this session and target.',{...s});
       await this.stopWorker(s);if(!record.closedAt)await this.save({...record,closedAt:new Date().toISOString()});

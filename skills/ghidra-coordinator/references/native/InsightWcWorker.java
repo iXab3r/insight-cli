@@ -22,7 +22,7 @@ import javax.swing.SwingUtilities;
  * and exits, so a worker never outlives its owner. stdout carries one `INSIGHT_WC_READY <json>` line.
  * Other stdin lines are requests `{"operation":"checkin"|"update",host,port,repository[,comment]}`, answered in order by one
  * `INSIGHT_WC_REPLY <json>` line each: native check-in and Update run on the open program, which Ghidra moves onto the
- * new version itself, so nothing is reopened. `{"state":"reopen"}` means this worker cannot (another repository address,
+ * new version itself; a headless worker then opens it again if that version holds edits of others. `{"state":"reopen"}` means this worker cannot (another repository address,
  * a lost check-in, an open transaction): the owner stops it and repeats the request through InsightWcOps.
  * A request with a `cancelKey` is cancelled by a `{"cancel":key}` line (#220): its monitor reports cancelled.
  * Args: <request json> with root, programPath, bridgePort and mode.
@@ -39,6 +39,9 @@ public final class InsightWcWorker {
         if(file==null||!file.isCheckedOut())throw new InsightWcOps.Refusal("not_found","The working copy has no checkout");
         InsightWcOps.recover(file);return file;
     }
+    /** Opens the bridge's program again (headless worker). */
+    interface Reopen{void run(DomainFile file)throws Exception;}
+    static Reopen reopen;
     /** One check-in or Update of the open program; the owner saved it first. */
     static Map<String,Object> operate(Project project,String path,JsonObject q)throws Exception {
         // Unsaved edits of the open program (a status read; needs no server).
@@ -81,11 +84,19 @@ public final class InsightWcWorker {
         // Unsaved changes would be left out of the check-in; with an open transaction Ghidra refuses to move the open program.
         if(file.isChanged())return InsightWcOps.reopen("unsaved-changes");
         try{
-            return switch(InsightWcOps.text(q,"operation")){
+            int before=InsightWcOps.localItem(project,path).getCheckoutVersion();
+            var result=switch(InsightWcOps.text(q,"operation")){
                 case "checkin"->InsightWcOps.checkin(project,repository,file,path,InsightWcOps.text(q,"comment"),true);
-                case "update"->InsightWcOps.update(project,repository,file,path);
+                case "update"->InsightWcOps.update(project,repository,file,path,true);
                 default->throw new InsightWcOps.Refusal("invalid","Unknown worker operation");
             };
+            // With other versions taken in, Ghidra moves the open program onto the new database but keeps some of its state
+            // (the next table number, bookmark types, register values), and later edits would overwrite published tables.
+            int now=InsightWcOps.localItem(project,path).getCheckoutVersion();
+            boolean own="published".equals(result.get("state"))&&now==before+1;
+            if(reopen==null||now==before||own)return result;
+            reopen.run(InsightWcOps.file(project,path));
+            result=new LinkedHashMap<>(result);result.put("reopened",true);return result;
         }catch(FileInUseException busy){return InsightWcOps.reopen("file-in-use");}
     }
     /** The running request's cancel key and flag; keys cancelled before their request started. */
@@ -134,6 +145,8 @@ public final class InsightWcWorker {
                     }catch(Exception failure){throw new RuntimeException(failure);}
                 });
                 recovered(opened[0],path);
+                // Before the person can merge from Ghidra's menu.
+                InsightWcOps.initialize();
                 // The caller opens the program in a tool through the bridge and saves through it before stopping.
                 active[0]=opened[0];
                 stop=()->{try{SwingUtilities.invokeAndWait(()->opened[0].close());}catch(Exception failure){failure.printStackTrace(System.err);}};
@@ -153,6 +166,10 @@ public final class InsightWcWorker {
                 // The provider's own open writes nothing, so an untouched checkout stays unmodified.
                 Program program=provider.openDomainFile(file);
                 active[0]=provider.getProject();
+                reopen=moved->{
+                    for(Program open:provider.getAllOpenPrograms())if(moved.getPathname().equals(open.getDomainFile().getPathname()))provider.closeProgram(open,false);
+                    provider.openDomainFile(moved);
+                };
                 ready.put("program",program.getDomainFile().getPathname());
                 boolean canSave=program.getDomainFile().canSave(),changeable=program.isChangeable();
                 ready.put("canSave",canSave);ready.put("changeable",changeable);ready.put("readOnly",!canSave||!changeable);

@@ -43,6 +43,7 @@ export class JvmWorker implements NativeWorker {
   /** Requests on stdin, answered in order by `INSIGHT_WC_REPLY` lines. */
   private readonly pending:{resolve:(value:Record<string,unknown>)=>void;reject:(error:Error)=>void;progress?:MergeAudit}[]=[];
   private lines='';
+  reopened=0;
   readonly exited:Promise<void>;
   constructor(private readonly child:ChildProcess,readonly pid:number,readonly endpoint:string,readonly program:string,
     private readonly temp:string){
@@ -84,7 +85,8 @@ export class JvmWorker implements NativeWorker {
     return answer.finally(()=>call.signal!.removeEventListener('abort',cancel));
   }
   private async versioned<S extends string>(request:Record<string,unknown>,states:readonly S[]):Promise<{state:S;version:number;notes?:string[]}|NativeConflict|undefined>{
-    const value=await this.operate(request);return value.state==='reopen'?undefined:versionResult(value,states);
+    const value=await this.operate(request);if(value.reopened)this.reopened++;
+    return value.state==='reopen'?undefined:versionResult(value,states);
   }
   checkin(repository:RepositoryRef,comment:string){return this.versioned({operation:'checkin',...repositoryRequest(repository),comment},['published','unchanged'] as const);}
   update(repository:RepositoryRef){return this.versioned({operation:'update',...repositoryRequest(repository)},['updated','current'] as const);}
