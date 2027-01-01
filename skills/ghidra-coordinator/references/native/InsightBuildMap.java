@@ -159,7 +159,7 @@ final class InsightBuildMap {
                     var buffer=new ByteMemBufferImpl(address,bytes,false);InstructionPrototype prototype=language.parse(buffer,flow,false);
                     // Data read as code can be one endless row of prefixes.
                     if(prototype.getLength()>15)throw new UnknownInstructionException();length=prototype.getLength();
-                    Form form=forms.get(prototype);if(form==null)forms.put(prototype,form=form(prototype,buffer,flow,address,bytes));
+                    Form form=forms.get(prototype);if(form==null)forms.put(prototype,form=form(prototype,flow,address,bytes));
                     filler=form.filler;int skip=-1,free=length;
                     if(form.rel>=0){
                         int v=m.i4(o+form.rel)+o+length;
@@ -179,44 +179,47 @@ final class InsightBuildMap {
             // Padding at the end is not part of the piece.
             count=last;while(refs>0&&owner[refs-1]>=count)refs--;
         }
-        private Form form(InstructionPrototype prototype,MemBuffer buffer,DisassemblerContextImpl flow,Address address,byte[] bytes){
-            int length=prototype.getLength(),rel=-1,disp=-1,numbers=0;String word;
+        /**
+         * Found with values of our own in place of those of the command. A value of the command can also stand in another
+         * byte, and then the form would depend on which command of the program came first.
+         */
+        private Form form(InstructionPrototype prototype,DisassemblerContextImpl flow,Address address,byte[] example){
+            int length=prototype.getLength(),rel=-1,disp=-1,numbers=0,free=0;String word;byte[] bytes=example.clone();
+            // Different and positive, and never 1, 2, 4 or 8, the factors of an index register.
+            for(int k=length-1;k>=1;k--){bytes[k]=(byte)(0x11+k*6);if(prototype.equals(parsed(bytes,flow,address)))free|=1<<k;else bytes[k]=example[k];}
             try{
-                var instruction=new PseudoInstruction(address,prototype,buffer,flow);word=prototype.getMnemonic(instruction);
+                var instruction=new PseudoInstruction(address,prototype,new ByteMemBufferImpl(address,bytes,false),flow);word=prototype.getMnemonic(instruction);
                 for(int op=0;op<prototype.getNumOperands();op++){
-                    byte[] mask=prototype.getOperandValueMask(op).getBytes();Object[] parts=prototype.getOpObjects(op,instruction);boolean register=false;for(Object part:parts)register|=part instanceof Register;
+                    Object[] parts=prototype.getOpObjects(op,instruction);boolean register=false;for(Object part:parts)register|=part instanceof Register;
                     for(Object part:parts){
-                        if(part instanceof Address a&&a.getAddressSpace()==space)rel=Math.max(rel,field(bytes,length,mask,a.getOffset()-address.getOffset()-length));
+                        if(part instanceof Address a&&a.getAddressSpace()==space)rel=Math.max(rel,field(bytes,length,free,a.getOffset()-address.getOffset()-length));
                         else if(part instanceof Scalar s){
                             // LEA names its address as a number.
-                            int near=field(bytes,length,mask,s.getUnsignedValue()-address.getOffset()-length);if(near>=0){rel=Math.max(rel,near);continue;}
-                            if(register)disp=Math.max(disp,field(bytes,length,mask,s.getSignedValue()));
-                            numbers|=number(bytes,length,s.getUnsignedValue(),numbers);
+                            int near=field(bytes,length,free,s.getUnsignedValue()-address.getOffset()-length);if(near>=0){rel=Math.max(rel,near);continue;}
+                            if(register)disp=Math.max(disp,field(bytes,length,free,s.getSignedValue()));
+                            numbers|=number(bytes,length,free&~numbers,s.getUnsignedValue());
                         }
                     }
                 }
             }catch(AddressOverflowException edge){word="";}
             return new Form(rel,disp,numbers,word.equals("NOP")||word.equals("INT3"));
         }
-        /** The bytes that hold a number, from the end of the command, as bits. */
-        private static int number(byte[] bytes,int length,long value,int taken){
+        private InstructionPrototype parsed(byte[] bytes,DisassemblerContextImpl flow,Address address){
+            try{return language.parse(new ByteMemBufferImpl(address,bytes,false),flow,false);}catch(UnknownInstructionException|InsufficientBytesException other){return null;}
+        }
+        /** The bytes that hold a number, as bits; `free`: the bytes that can. */
+        private static int number(byte[] bytes,int length,int free,long value){
             for(int size:new int[]{8,4,2,1})for(int k=length-size;k>=1;k--){
-                int bits=(1<<size)-1<<k;if((bits&taken)!=0)continue;
+                int bits=(1<<size)-1<<k;if((bits&free)!=bits)continue;
                 long low=0;for(int i=size-1;i>=0;i--)low=low<<8|bytes[k+i]&255;
-                int spare=64-size*8;long signed=low<<spare>>spare;
-                if(value==low||value==signed||value>>>32==0&&value==(signed&0xffffffffL))return bits;
+                if(value==low)return bits;
             }
             return 0;
         }
-        /** The 4-byte field that holds `value`; of several the one Ghidra's operand mask covers. */
-        private static int field(byte[] bytes,int length,byte[] mask,long value){
-            int found=-1;
-            for(int k=length-4;k>=1;k--){
-                if((bytes[k]&255|(bytes[k+1]&255)<<8|(bytes[k+2]&255)<<16|bytes[k+3]<<24)!=value)continue;
-                if(k+4<=mask.length&&mask[k]!=0&&mask[k+3]!=0)return k;
-                if(found<0)found=k;
-            }
-            return found;
+        /** The 4-byte field that holds `value`, or -1. */
+        private static int field(byte[] bytes,int length,int free,long value){
+            for(int k=length-4;k>=1;k--)if((free>>k&15)==15&&((bytes[k]&255)|(bytes[k+1]&255)<<8|(bytes[k+2]&255)<<16|bytes[k+3]<<24)==value)return k;
+            return -1;
         }
     }
 

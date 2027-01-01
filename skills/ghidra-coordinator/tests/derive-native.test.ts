@@ -56,6 +56,8 @@ function build(source:Source):{file:Buffer;at:Record<string,number>} {
 /** Handlers that differ in their number only, registered under a text each. */
 const handler=(name:string,id:number):[string,Part[]]=>[name,[enter,mov(0,id),[0x83,0xc0,0x07],leave]];
 const register=(names:string[]):[string,Part[]]=>['registerAll',[enter,...names.flatMap(n=>[{load:'text_'+n},{call:'add'},{load:n},{call:'add'}] as Part[]),leave]];
+/** One form of command with other registers: the factor 4 is also the second byte of the first, and not of the second. */
+const toEax=[0x8b,0x04,0x91],toEcx=[0x8b,0x0c,0x91];
 function program(names:string[],first:number,changed:boolean,extra:[string,Part[]][]):Source {
   return {
     functions:[
@@ -66,6 +68,8 @@ function program(names:string[],first:number,changed:boolean,extra:[string,Part[
       ['changes',[enter,work(4,30),...(changed?[work(3,4)]:[]),{load:'bye'},{call:'print'},work(5,30),leave]],
       // Nothing tells these from each other, and the new build has one more.
       ['lonelyA',[enter,mov(0,100),leave]],['lonelyB',[enter,mov(0,101),leave]],...(changed?[['lonelyC',[enter,mov(0,102),leave]] as [string,Part[]]]:[]),
+      // Nothing calls it, and the new build has another command of its form before it: only its own code can tell.
+      ...(changed?[['newcomer',[enter,work(8,40),toEax,leave]] as [string,Part[]]]:[]),['indexed',[enter,work(9,24),toEcx,leave]],
     ],
     texts:{hello:'Hello from the program',bye:'Goodbye',...Object.fromEntries(names.map(n=>['text_'+n,'handler of '+n]))},
     globals:changed?['added','counter']:['counter'],
@@ -93,11 +97,17 @@ test('derive carries names to the same functions of the next build and never to 
   const functions=Object.entries(old.at).filter(([,v])=>v<0x2000);
   const script=(body:string)=>({code:`import ghidra.app.script.GhidraScript;import ghidra.program.model.listing.*;import ghidra.program.model.symbol.*;public class DeriveFixture extends GhidraScript{public void run()throws Exception{${body}}}`});
   await research.mutate(from,'/run_script_inline',script(functions.map(([name,v])=>`{Function f=getFunctionAt(toAddr(${0x140000000+v}L));if(f==null)f=createFunction(toAddr(${0x140000000+v}L),null);f.setName("${name}",SourceType.USER_DEFINED);setPlateComment(f.getEntryPoint(),"about ${name}");}`).join('')+
-    `createLabel(toAddr(${0x140000000+old.at.counter!}L),"counter",true,SourceType.USER_DEFINED);`));
+    `createLabel(toAddr(${0x140000000+old.at.counter!}L),"counter",true,SourceType.USER_DEFINED);`+
+    // A function can stand in the data too, where the map has no piece of code (#235).
+    `{var x=toAddr(${0x140000000+old.at.hello!}L);clearListing(x);currentProgram.getFunctionManager().createFunction("hello",x,new ghidra.program.model.address.AddressSet(x),SourceType.USER_DEFINED);setPlateComment(x,"about hello");}`));
 
   // The map alone changes nothing.
   const mapOut=join(directory,'map.tsv'),mapped=await derive.run(to,from,{mapOnly:true,mapOut});
-  assert.equal(mapped.state,'mapped');assert.match(await readFile(mapOut,'utf8'),/^code\t.*\tcertain\tsame\t1\.00\t.*\tprint$/m);
+  assert.equal(mapped.state,'mapped');const map=await readFile(mapOut,'utf8');
+  assert.match(map,/^code\t.*\tcertain\tsame\t1\.00\t.*\tprint$/m);
+  // The same code is the same whatever command of its form comes first in each build (#235).
+  assert.match(map,/^code\t.*\tcertain\tsame\t1\.00\tunique\tindexed$/m);
+  for(let again=0;again<3;again++){await derive.run(to,from,{mapOnly:true,mapOut});assert.equal(await readFile(mapOut,'utf8'),map);}
   const before=await core.status(to);assert.ok('modified' in before&&!before.modified);
 
   const derived=await derive.run(to,from,{mapOnly:false}) as unknown as {state:string;report:string;functions:{named:Record<string,number>}};
@@ -108,7 +118,7 @@ test('derive carries names to the same functions of the next build and never to 
   for(const m of output.matchAll(/FOUND (\d+) (\S+) (\S+) \| (.*) \| (\d+)/g))if(m[3]==='USER_DEFINED')found.set(Number(m[1])-0x140000000,{name:m[2]!,comment:m[4]!,body:Number(m[5])});
   // No name and no comment stands on another function.
   const truth=new Map(Object.entries(now.at).map(([name,v])=>[v,name]));
-  for(const [v,f] of found){assert.equal(f.name,truth.get(v),output);assert.equal(f.comment,'about '+f.name);assert.ok(f.body>8,output);}
+  for(const [v,f] of found){assert.equal(f.name,truth.get(v),output);assert.equal(f.comment,'about '+f.name);assert.ok(f.name==='hello'||f.body>8,output);}
   // What can be told apart has arrived: also handlers whose number belongs to another one now, and changed code.
   const names=[...found.values()].map(f=>f.name);
   for(const name of ['main','add','print','registerAll','changes','onLogin','onMove','onChat'])assert.ok(names.includes(name),name+' is missing: '+output);

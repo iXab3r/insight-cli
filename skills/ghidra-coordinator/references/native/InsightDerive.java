@@ -82,7 +82,8 @@ final class InsightDerive {
         var all=new TreeMap<String,Integer>();var named=new TreeMap<String,Integer>();
         for(Function f:o.getFunctionManager().getFunctions(true)){
             int v=rva(f.getEntryPoint()),p=v<0?-1:map.piece(v),w=v<0?-1:map.place(v);
-            String state=w<0?"missing":map.state[p]!=InsightBuildMap.CERTAIN?"tentative":map.copied(p)?"certain":"certainChangedCode";
+            // An entry between the pieces or in the data has no piece.
+            String state=w<0?"missing":!map.certain(v)?"tentative":p<0||map.copied(p)?"certain":"certainChangedCode";
             all.merge(state,1,Integer::sum);if(f.getSymbol().getSource()!=SourceType.DEFAULT)named.merge(state,1,Integer::sum);
         }
         return Map.of("all",all,"named",named);
@@ -272,11 +273,11 @@ final class InsightDerive {
             int v=rva(f.getEntryPoint());Address x=sure(f.getEntryPoint());Function w=x==null?null:now.getFunctionAt(x);boolean named=f.getSymbol().getSource()!=SourceType.DEFAULT;
             if(w==null){
                 if(!named){lose("functions without a name");continue;}
-                int p=v<0?-1:map.piece(v);boolean tentative=v>=0&&map.place(v)>=0&&p>=0&&map.state[p]!=InsightBuildMap.CERTAIN;
+                boolean tentative=v>=0&&map.place(v)>=0&&!map.certain(v);
                 report(tentative?"function (tentative)":"function (missing)",f.getEntryPoint(),f.getName(true));continue;
             }
             if(f.isThunk())thunks.add(f);
-            if(map.copied(map.piece(v)))continue;
+            if(copied(f.getEntryPoint())!=null)continue;
             try{name(f,w);changed++;if(named)rows.add("function carried, code changed\t"+f.getEntryPoint()+"\t"+x+"\t"+"%.2f".formatted(map.like[map.piece(v)])+"\t"+f.getName(true));}
             catch(Exception e){fail("function",f.getEntryPoint(),e);}
         }
@@ -297,7 +298,7 @@ final class InsightDerive {
             try{
                 Function w;boolean same=true;
                 if(f.isExternal())w=external(f.getExternalLocation()).getFunction();
-                else{Address x=sure(f.getEntryPoint());w=x==null?null:now.getFunctionAt(x);same=map.copied(map.piece(Math.max(0,rva(f.getEntryPoint()))));}
+                else{Address x=sure(f.getEntryPoint());w=x==null?null:now.getFunctionAt(x);same=copied(f.getEntryPoint())!=null;}
                 if(w==null||w.isThunk())continue;
                 Parameter[] p=f.getParameters();boolean custom=f.hasCustomVariableStorage();
                 // What analysis found out about changed code it finds out again.
