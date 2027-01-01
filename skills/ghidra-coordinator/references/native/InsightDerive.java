@@ -2,6 +2,7 @@ import com.google.gson.*;
 import ghidra.app.cmd.disassemble.DisassembleCommand;
 import ghidra.app.cmd.function.CreateFunctionCmd;
 import ghidra.app.plugin.core.analysis.AutoAnalysisManager;
+import ghidra.app.util.PseudoInstruction;
 import ghidra.framework.data.DefaultProjectData;
 import ghidra.framework.model.*;
 import ghidra.program.database.ProgramDB;
@@ -62,7 +63,7 @@ final class InsightDerive {
         if(!only){
             n.setEventsEnabled(false);int tx=n.startTransaction("Insight derive");boolean done=false;
             try{
-                types();instructions();data();functions();fresh();changed();signatures();labels();notes();references();
+                types();instructions();data();functions();fresh();changed();signatures();labels();notes();references();bodies();
                 n.setEventsEnabled(true);analyze();done=true;
             }finally{n.setEventsEnabled(true);n.endTransaction(tx,done);}
             start("save");InsightWcOps.save(n,"Insight derive");step("save");
@@ -129,26 +130,40 @@ final class InsightDerive {
         start("types");types=n.getDataTypeManager();var all=new ArrayList<DataType>();o.getDataTypeManager().getAllDataTypes(all);
         types.addDataTypes(all,DataTypeConflictHandler.REPLACE_HANDLER,monitor);for(DataType d:all)type(d);carried.put("types",all.size());step("types");
     }
+    /** Adds a row of commands without a gap; much faster than one by one, because Ghidra looks for conflicts once. */
+    private int add(InstructionBlock block)throws CodeUnitInsertionException {
+        if(block==null||block.isEmpty())return 0;
+        var set=new InstructionSet(n.getAddressFactory());block.setStartOfFlow(true);set.addBlock(block);n.getListing().addInstructions(set,false);
+        if(block.hasInstructionError())fail("instructions",block.getStartAddress(),new IllegalStateException(block.getInstructionConflict().getConflictMessage()));
+        return block.getInstructionsAddedCount();
+    }
     private void instructions()throws Exception {
-        start("instructions");Listing l=n.getListing();Memory memory=n.getMemory();ProgramContext context=n.getProgramContext();var flow=new DisassemblerContextImpl(context);
+        start("instructions");ProgramContext context=n.getProgramContext();var flow=new DisassemblerContextImpl(context);
         byte[] a=map.old.b,b=map.now.b;int count=0;
         // In the order of the new file, which the database takes fastest.
         long[] order=new long[map.begin.length];int k=0;for(int i=0;i<order.length;i++)if(map.copied(i))order[k++]=(long)map.to[i]<<32|i;Arrays.sort(order,0,k);monitor.initialize(k);
         for(int z=0;z<k;z++){
             if((z&1023)==0){monitor.checkCancelled();monitor.setProgress(z);}
-            int p=(int)order[z],move=map.to[p]-map.begin[p];
+            int p=(int)order[z],move=map.to[p]-map.begin[p];InstructionBlock block=null;
             for(Instruction i:o.getListing().getInstructions(new AddressSet(from.getAddress(oldBase+map.begin[p]),from.getAddress(oldBase+map.end[p]-1)),true)){
-                int v=rva(i.getMinAddress());Address x=at(v+move);
+                int v=rva(i.getMinAddress()),w=v+move;Address x=at(w);
                 try{
-                    InstructionPrototype prototype=i.getPrototype();int length=prototype.getLength();var buffer=new DumbMemBufferImpl(memory,x);
+                    InstructionPrototype prototype=i.getPrototype();int length=prototype.getLength();var buffer=new ByteMemBufferImpl(x,Arrays.copyOfRange(b,w,Math.min(w+16,b.length)),false);
                     // Other bytes can be another form of the command, which only the disassembler knows.
-                    if(!Arrays.equals(a,v,v+length,b,v+move,v+move+length)){flow.flowStart(x);try{prototype=n.getLanguage().parse(buffer,flow,false);}finally{flow.flowEnd(x);}}
-                    Instruction w=l.createInstruction(x,prototype,buffer,new ProgramProcessorContext(context,x),i.isLengthOverridden()&&prototype.getLength()>i.getLength()?i.getLength():0);
-                    if(i.isFallThroughOverridden())w.setFallThrough(sure(i.getFallThrough()));
-                    if(i.getFlowOverride()!=FlowOverride.NONE)w.setFlowOverride(i.getFlowOverride());
-                    count++;
-                }catch(UnknownInstructionException|InsufficientBytesException|CodeUnitInsertionException e){fail("instruction",i.getMinAddress(),e);}
+                    if(!Arrays.equals(a,v,v+length,b,w,w+length)){flow.flowStart(x);try{prototype=n.getLanguage().parse(buffer,flow,false);}finally{flow.flowEnd(x);}}
+                    if(i.isLengthOverridden()){
+                        count+=add(block);block=null;
+                        Instruction made=n.getListing().createInstruction(x,prototype,buffer,new ProgramProcessorContext(context,x),prototype.getLength()>i.getLength()?i.getLength():0);count++;
+                        if(i.isFallThroughOverridden())made.setFallThrough(sure(i.getFallThrough()));made.setFlowOverride(i.getFlowOverride());continue;
+                    }
+                    var made=new PseudoInstruction(n,x,prototype,buffer,new ProgramProcessorContext(context,x));
+                    if(i.isFallThroughOverridden())made.setFallThrough(sure(i.getFallThrough()));
+                    if(i.getFlowOverride()!=FlowOverride.NONE)made.setFlowOverride(i.getFlowOverride());
+                    if(block!=null&&!block.getMaxAddress().isSuccessor(x)){count+=add(block);block=null;}
+                    if(block==null)block=new InstructionBlock(x);block.addInstruction(made);
+                }catch(UnknownInstructionException|InsufficientBytesException|CodeUnitInsertionException|AddressOverflowException e){fail("instruction",i.getMinAddress(),e);}
             }
+            count+=add(block);
         }
         carried.put("instructions",count);step("instructions");
     }
@@ -182,8 +197,11 @@ final class InsightDerive {
         if(s instanceof Function f){Address x=sure(f.getEntryPoint());r=x==null?null:n.getFunctionManager().getFunctionAt(x);}
         else{
             Namespace up=space(s.getParentNamespace());if(up==null)return null;SourceType source=s.getSymbol().getSource();
-            r=t.getNamespace(s.getName(),up);
-            if(r==null)r=s instanceof GhidraClass?t.createClass(up,s.getName(),source):s instanceof Library?t.createExternalLibrary(s.getName(),source):t.createNameSpace(up,s.getName(),source);
+            String name=s.getName();
+            // Ghidra names the labels of a switch after its address.
+            if(source==SourceType.ANALYSIS&&name.matches("switchD_[0-9a-f]+")){Address x=sure(from.getAddress(Long.parseUnsignedLong(name.substring(8),16)));if(x==null)return null;name="switchD_"+x;}
+            r=t.getNamespace(name,up);
+            if(r==null)r=s instanceof GhidraClass?t.createClass(up,name,source):s instanceof Library?t.createExternalLibrary(name,source):t.createNameSpace(up,name,source);
         }
         if(r!=null)spaces.put(s.getID(),r);return r;
     }
@@ -227,19 +245,21 @@ final class InsightDerive {
     private void fresh()throws Exception {
         start("changed code");Listing l=n.getListing(),old=o.getListing();FunctionManager now=n.getFunctionManager();var heads=new ArrayList<Address>();var code=new AddressSet();
         for(MemoryBlock b:n.getMemory().getBlocks())if(b.isExecute()&&b.isInitialized())code.add(b.getAddressRange());
+        Set<Integer> continued=map.now.continued();
         for(int[] f:map.fresh){
-            Address x=at(f[0]);boolean function=f[2]==1;
-            if(!function){if(f[3]<0||old.getInstructionAt(from.getAddress(oldBase+f[3]))==null)continue;function=o.getFunctionManager().getFunctionAt(from.getAddress(oldBase+f[3]))!=null;}
+            Address x=at(f[0]),was=f[3]<0?null:from.getAddress(oldBase+f[3]);
+            if(was==null?f[2]==0:old.getInstructionAt(was)==null)continue;
+            // A part of a function has its own unwind entry, and the import made a function of it.
+            boolean function=was==null?!continued.contains(f[0]):o.getFunctionManager().getFunctionAt(was)!=null;
+            if(!function&&f[2]==1)now.removeFunction(x);
             if(l.getInstructionAt(x)==null&&!new DisassembleCommand(x,code,true).applyTo(n,monitor)){lose("new code Ghidra does not disassemble");continue;}
             analyzed.add(x,at(f[1]-1));if(function)heads.add(x);
             monitor.checkCancelled();
         }
         for(Address x:heads){
-            // A part of a function (exception handler, cold code) has its own unwind entry: the import made a function of it.
             if(now.getFunctionAt(x)==null&&now.getFunctionContaining(x)==null)new CreateFunctionCmd(x).applyTo(n,monitor);
             Function f=now.getFunctionContaining(x);if(f!=null)renew.add(f.getEntryPoint());
         }
-        for(Address x:renew){Function f=now.getFunctionAt(x);if(f!=null)try{CreateFunctionCmd.fixupFunctionBody(n,f,monitor);}catch(Exception e){fail("body",x,e);}}
         carried.put("analyzedCodePieces",map.fresh.size());step("changed code");
     }
     /** Names of functions whose code changed, thunks of all, and the report of functions without a certain place. */
@@ -310,7 +330,7 @@ final class InsightDerive {
             Address x=written(s.getSource())?sure(s.getAddress()):copied(s.getAddress());
             if(x==null){if(s.getSource()==SourceType.USER_DEFINED)report("label",s.getAddress(),s.getName(true));else lose("labels of analysis or import");continue;}
             try{
-                Namespace up=space(s.getParentNamespace());if(up==null)up=n.getGlobalNamespace();
+                Namespace up=space(s.getParentNamespace());if(up==null){if(!written(s.getSource())){lose("labels of analysis or import");continue;}up=n.getGlobalNamespace();}
                 Symbol w=now.createLabel(x,s.getName(),up,s.getSource());if(s.isPrimary()&&!w.isPrimary())w.setPrimary();if(s.isPinned())w.setPinned(true);count++;
             }catch(Exception e){fail("label",s.getAddress(),e);}
         }
@@ -344,7 +364,7 @@ final class InsightDerive {
                 var places=new AddressSet();body(new AddressSet(g),places);for(AddressRange p:places)try{b.setRegisterValue(p.getMinAddress(),p.getMaxAddress(),v);}catch(Exception e){fail("register value",g,e);}
             }
         }
-        var properties=o.getUsrPropertyManager().propertyManagers();while(properties.hasNext()){String s=properties.next();lost.put("property map "+s,o.getUsrPropertyManager().getPropertyMap(s).getSize());}
+        var properties=o.getUsrPropertyManager().propertyManagers();while(properties.hasNext()){String s=properties.next();if(!s.equals("CallFixup"))lost.put("property map "+s,o.getUsrPropertyManager().getPropertyMap(s).getSize());}
         carried.put("comments",comments);carried.put("bookmarks",marks);step("comments");
     }
     /** Where the reference of a copied command goes now: read from its new bytes when the old bytes say the old target. */
@@ -364,8 +384,13 @@ final class InsightDerive {
         for(var it=old.getReferenceSourceIterator(o.getMinAddress(),true);it.hasNext();){
             Address f=it.next();if((++seen&4095)==0){monitor.checkCancelled();monitor.setProgress(seen);}
             if(rva(f)<0||imported(f))continue;Address x=copied(f);
-            for(Reference r:old.getReferencesFrom(f)){
+            Reference[] all=old.getReferencesFrom(f);boolean again=false;
+            // A switch into code that changed is solved again, which Ghidra does for a jump without targets.
+            if(x!=null)for(Reference r:all)if(r.getReferenceType().isJump()&&r.getReferenceType().isComputed()&&map.piece(rva(r.getToAddress()))>=0&&copied(r.getToAddress())==null)again=true;
+            if(again){Function w=n.getFunctionManager().getFunctionContaining(x);if(w!=null)renew.add(w.getEntryPoint());}
+            for(Reference r:all){
                 SourceType s=r.getSource();
+                if(again&&r.getReferenceType().isJump()&&r.getReferenceType().isComputed())continue;
                 // Creating the command made these.
                 if(s==SourceType.DEFAULT)continue;
                 if(x==null){if(s==SourceType.USER_DEFINED)report("reference",f,"to "+r.getToAddress()+" "+r.getReferenceType());else lose("references of analysis");continue;}
@@ -383,6 +408,12 @@ final class InsightDerive {
             }
         }
         carried.put("references",count);step("references");
+    }
+    /** Once the references are there, which lead through the switches. */
+    private void bodies()throws Exception {
+        start("bodies");FunctionManager now=n.getFunctionManager();
+        for(Address x:renew){monitor.checkCancelled();Function f=now.getFunctionAt(x);if(f!=null)try{CreateFunctionCmd.fixupFunctionBody(n,f,monitor);}catch(Exception e){fail("body",x,e);}}
+        carried.put("bodiesFoundAgain",renew.size());step("bodies");
     }
     /** With --map-only: the functions with a name that would not be carried over. */
     private void unplaced(){

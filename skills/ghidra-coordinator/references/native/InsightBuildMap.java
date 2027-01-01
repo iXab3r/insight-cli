@@ -36,6 +36,8 @@ final class InsightBuildMap {
         /** begin, end, unwind information of every entry of .pdata, in order. */
         int[][] functions;
         final Map<Integer,String> imports=new HashMap<>(),exports=new HashMap<>();final int entry;
+        /** Import by name: its slot, its entry in the table of names, and the name itself. */
+        final Map<String,int[]> importPlaces=new HashMap<>();
         /** `mapped`: the file as loaded, with 32 spare bytes at the end. */
         Image(byte[] mapped,long base){
             b=mapped;this.base=base;size=mapped.length-32;
@@ -54,7 +56,7 @@ final class InsightBuildMap {
             functions=list.values().toArray(new int[0][]);
             for(at=i4(dirs+8);at!=0&&i4(at+12)!=0;at+=20){
                 String dll=text(i4(at+12)).toLowerCase(Locale.ROOT);int names=i4(at)!=0?i4(at):i4(at+16),slot=i4(at+16);
-                for(long v;(v=i8(names))!=0;names+=8,slot+=8)imports.put(slot,dll+"!"+(v<0?"#"+(v&0xffff):text((int)v+2)));
+                for(long v;(v=i8(names))!=0;names+=8,slot+=8){String name=dll+"!"+(v<0?"#"+(v&0xffff):text((int)v+2));imports.put(slot,name);importPlaces.put(name,new int[]{slot,names,v<0?0:(int)v});}
             }
             at=i4(dirs);if(at!=0)for(int i=0;i<i4(at+24);i++)exports.merge(i4(i4(at+28)+i2(i4(at+36)+i*2)*4),text(i4(i4(at+32)+i*4)),(p,q)->p+" "+q);
             entry=i4(pe+40);
@@ -72,6 +74,8 @@ final class InsightBuildMap {
             catch(MemoryAccessException unreadable){throw new IllegalStateException(unreadable);}
             return new Image(mapped,base);
         }
+        /** Entries of .pdata that continue the function of another one (chained unwind information). */
+        Set<Integer> continued(){var out=new HashSet<Integer>();for(int[] f:functions)if(f[2]>0&&f[2]<size&&(b[f[2]]>>3&4)!=0)out.add(f[0]);return out;}
         int i2(int p){return b[p]&255|(b[p+1]&255)<<8;}
         int i4(int p){return b[p]&255|(b[p+1]&255)<<8|(b[p+2]&255)<<16|b[p+3]<<24;}
         long i8(int p){return i4(p)&0xffffffffL|(long)i4(p+4)<<32;}
@@ -665,7 +669,15 @@ final class InsightBuildMap {
                 }
             }
             var ta=texts(x);var tb=texts(y);ta.forEach((k,v)->{Integer w=tb.get(k);if(v>0&&w!=null&&w>0)point(v,w,2000,true);});
-            var ca=classes(x);var cb=classes(y);ca.forEach((k,v)->{int[] w=cb.get(k);if(w!=null&&v[0]>0&&w[0]>0)for(int i=0;i<3;i++)if(v[i]>0&&w[i]>0)point(v[i],w[i],3000,true);});
+            x.importPlaces.forEach((name,u)->{int[] v=y.importPlaces.get(name);if(v!=null)for(int i=0;i<3;i++)if(u[i]>0&&v[i]>0)point(u[i],v[i],3000,true);});
+            var ca=classes(x);var cb=classes(y);ca.forEach((k,v)->{
+                int[] w=cb.get(k);if(w==null||v[0]<=0||w[0]<=0)return;
+                for(int i=0;i<3;i++)if(v[i]>0&&w[i]>0){point(v[i],w[i],3000,true);if(i==2)point(v[i]-8,w[i]-8,3000,true);}
+                // The locator names the hierarchy, that an array of its base classes, and those their types.
+                int h=x.i4(v[1]+16),g=y.i4(w[1]+16);if(!same(h,g))return;point(h,g,3000,true);
+                int count=x.i4(h+8),a=x.i4(h+12),b=y.i4(g+12);if(count!=y.i4(g+8)||count>1000||!same(a,b))return;point(a,b,3000,true);
+                for(int i=0;i<count;i++){int p=x.i4(a+i*4),q=y.i4(b+i*4);if(same(p,q)&&x.data(x.i4(p))&&y.data(y.i4(q))&&x.text(x.i4(p)+16).equals(y.text(y.i4(q)+16)))point(p,q,3000,true);}
+            });
             var ra=runs(x,true);var rb=runs(y,false);ra.forEach((k,v)->{Integer w=rb.get(k);if(v>0&&w!=null&&w>0)for(int i=0;i<32;i+=8)point(v+i,w+i,300,true);});
         }
         /** Texts that exist once: contents to place, -1 for more than one. */
