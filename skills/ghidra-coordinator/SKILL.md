@@ -13,3 +13,4 @@ Generated `--help` is the syntax authority: `insight-cli --help`, then `--help` 
 
 To gather work into one project: `work copy` copies a plan with its history from another hub project, and
 `ghidra version-tracking apply` carries names, signatures and comments from one build's working copy to another's.
+`ghidra derive` carries everything over to the next build of a large x64 program in minutes, without analyzing it anew.

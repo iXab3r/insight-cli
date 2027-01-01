@@ -43,6 +43,15 @@ changed.
 - With the Work ledger: `work next --plan P` (its answer names the `target` to open), edit the leased functions,
   `ghidra merge`, then `work submit`, and `ghidra refresh` before the next `work next`.
 - Debugger, GUI and archive commands report `not_available` in this build.
+- A new build of a program that is analyzed already (x64 PE): `ghidra open NEW.exe --session S` without `--analysis`,
+  `ghidra open --target OLD --session S`, then `ghidra derive --session S --target NEW --source-target OLD`. It copies
+  the code that stayed the same with its names, types, comments and references, and analyzes only the rest: minutes
+  instead of a full analysis. Then `ghidra merge` publishes it as usual.
+  - Names go only where the pair of functions is certain. Read `report` (a TSV file): `function (tentative)` has a
+    likely new address but got no name, `function (missing)` has none, `function carried, code changed` keeps its name
+    while its code must be read again, and `label`, `comment` and `local variable` rows are what had no certain place.
+  - `--map-only --map-out FILE` only compares the two builds; `--map-out` lists every old address range with its new one.
+  - Derive refuses a target that has code already. To repeat it, `ghidra changes discard` the target first.
 - `ghidra version-tracking create --source-target SRC --correlators ...` saves snapshots for review.
   Use `matches`, `markup` and `decide` with the returned `--tracking` ID. Decisions stay in that session.
   After releasing the working copy, omit `--project` and use the original session and target IDs.
