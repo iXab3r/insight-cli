@@ -9,6 +9,7 @@ import {diagnosticsCommands} from './dotnet-diagnostics.js';
 import {fridaCommands} from './frida.js';
 import {mitmproxyCommands} from './mitmproxy.js';
 import {tsharkCommands} from './tshark.js';
+import {trafficCommands} from './traffic/commands.js';
 import {dnspyCommands} from './dnspy.js';
 import {procmonCommands} from './procmon.js';
 import {straceCommands} from './strace.js';
@@ -399,6 +400,7 @@ export function createDefinition(options: Options = {}): CliDefinition {
       ...procmonCommands(),
       ...dnspyCommands(workspace),
       ...tsharkCommands(workspace),
+      ...trafficCommands(),
       ...mitmproxyCommands(workspace),
       ...straceCommands(workspace),
       ...fridaCommands(workspace),

@@ -24,7 +24,7 @@ export function describeTool(id:string) {
  const tool=toolbox.tools.find(t=>t.id===id);
  if(!tool)throw new CliError(`Unknown tool '${id}'.`,{code:'toolbox.notFound',next:[['tools','list']]});
  return {...tool,status:'available',version:packageVersion,skill:locateSkill(tool.skill),
-  runtime:tool.kind!=='analytical'?{required:false,providedByNamespace:tool.namespace,dependencies:tool.dependencies}:{required:true,readiness:'notChecked',statusCommand:['insight-cli',tool.namespace,'status','--json']}};
+  runtime:tool.kind!=='analytical'?{required:false,providedByNamespace:tool.namespace,dependencies:tool.dependencies}:{required:true,readiness:'notChecked',statusCommand:['insight-cli',tool.namespace,tool.id==='traffic'?'doctor':'status','--json']}};
 }
 export function skillCommand():CommandDefinition {
  return localCommand('skill [name]','Print packaged instructions for agents (insight-cli skill insight-ghidra: how to work with shared Ghidra analysis)',({args})=>readSkill(args.name===undefined?undefined:String(args.name)),{

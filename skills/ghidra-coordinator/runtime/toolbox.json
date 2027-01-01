@@ -104,6 +104,12 @@
       "resources": {}
     },
     {
+      "name": "insight-traffic",
+      "title": "Insight Traffic",
+      "path": "skills/insight-traffic/SKILL.md",
+      "resources": {}
+    },
+    {
       "name": "insight-tshark",
       "title": "Insight TShark",
       "path": "skills/insight-tshark/SKILL.md",
@@ -1076,6 +1082,29 @@
           "owned launch cleanup",
           "original inputs preserved"
         ]
+      }
+    },
+    {
+      "id": "traffic",
+      "namespace": "traffic",
+      "kind": "analytical",
+      "skill": "insight-traffic",
+      "purpose": "Record an application's traffic before launch and inspect TCP streams or UDP datagrams without Ghidra",
+      "inputs": ["executable name", "PID", "capture ID", "PCAP", "PCAPNG"],
+      "tasks": ["record matching packets", "list connections", "inspect frames", "export binary payloads"],
+      "platforms": ["Windows x64 live capture", "offline inspection with external TShark"],
+      "dependencies": ["Wireshark 5", "Npcap for live capture on Windows", "Windows ETW session permission for UDP"],
+      "workflowCommands": ["traffic install", "traffic doctor", "traffic start", "traffic status", "traffic stop", "traffic list", "traffic record", "traffic summary", "traffic connections", "traffic packets", "traffic packet", "traffic stream", "traffic export"],
+      "limitations": [
+        "Short-lived sockets, shared bindings and missing UDP events can leave packets unattributed. These packets are excluded.",
+        "TCP chunks do not define application messages. Encrypted payloads stay encrypted."
+      ],
+      "evaluationCase": {
+        "id": "application-traffic",
+        "inputFamily": "disposable-loopback-client",
+        "task": "Start before the client, capture two instances and inspect binary data while a second program uses the same port.",
+        "modes": ["cold", "prepared"],
+        "requiredObservations": ["ready before launch", "no unrelated traffic", "portable PCAPNG", "directional bytes"]
       }
     },
     {
