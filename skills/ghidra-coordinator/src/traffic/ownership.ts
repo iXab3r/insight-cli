@@ -127,12 +127,15 @@ function nearest<T extends Stamp>(rows:T[],at:bigint) {
 }
 
 // In a short burst the two clocks can be farther apart than successive
-// packets. An isolated group with one event per packet and one PID has
-// the same owner under every possible pairing.
-function burstOwner(packets:Stamp[],events:Event[],at:bigint) {
+// packets. Count matching is only usable when Dumpcap was active for
+// the whole interval in which competing ETW events could have occurred.
+interface Coverage {from:bigint;through:bigint}
+function burstOwner(packets:Stamp[],events:Event[],at:bigint,coverage?:Coverage) {
+  if (!coverage) return;
   const first=lowerBound(packets,at-tolerance),end=lowerBound(packets,at+tolerance+1n);
   if (end-first<2) return;
   const start=packets[first]!.at,finish=packets[end-1]!.at;
+  if (start-tolerance<coverage.from||finish+tolerance>coverage.through) return;
   if (first&&start-packets[first-1]!.at<=2n*tolerance) return;
   if (end<packets.length&&packets[end]!.at-finish<=2n*tolerance) return;
   const begin=lowerBound(events,start-tolerance);
@@ -150,6 +153,11 @@ function burstOwner(packets:Stamp[],events:Event[],at:bigint) {
 // been written or skipped, and require a mutual match for individual events.
 export class Datagrams {
   private readonly timelines=new Map<string,Timeline>();
+  private coverage?:Coverage;
+  capturing(at:bigint) {
+    if (!this.coverage) this.coverage={from:at,through:at};
+    else this.coverage.through=at;
+  }
   private timeline(f:Flow) {
     const k=key(f.source,f.destination)+'/'+f.size;
     let rows=this.timelines.get(k);
@@ -172,7 +180,7 @@ export class Datagrams {
       if (observed.direction&&observed.direction!==side) continue;
       const list=t[side],event=nearest(list,at);
       const pid=event&&event.at>=at-tolerance&&event.at<=at+tolerance&&nearest(t.packets,event.at)?.at===at
-        ?event.pid:burstOwner(t.packets,list,at);
+        ?event.pid:burstOwner(t.packets,list,at,this.coverage);
       const owner=observed.owners.find(o=>o.pid===pid);
       if (!owner) continue;
       let conflict=false;

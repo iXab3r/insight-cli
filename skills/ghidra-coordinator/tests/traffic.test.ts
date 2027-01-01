@@ -127,18 +127,37 @@ test('a rejected UDP datagram cannot consume a later receive event of the same s
   assert.equal(events.attribute(flow,2000000n,known).owners.length,0);
 });
 
+test('ETW receives outside Dumpcap lifetime cannot stand in for rejected UDP packets',()=>{
+  const flow={tcp:false,source:{address:'7f000001',port:55300},destination:{address:'7f000001',port:7777},size:9};
+  const known={owners:[{pid:42,name:'selected.exe',start:1n}],direction:'receive' as const};
+  const ms=1000000n;
+  for (const [from,through,extra,accepted,rejected] of [[0n,22n,23n,21n,20n],[19n,50n,18n,20n,21n]] as const) {
+    const events=new Datagrams();
+    events.capturing(from*ms);
+    events.packet(flow,20n*ms);
+    events.packet(flow,21n*ms);
+    events.capturing(through*ms);
+    for (const t of [accepted,extra]) events.add(flow,t*ms+1000n,'receive',42);
+    assert.deepEqual(events.attribute(flow,accepted*ms,known).owners,known.owners);
+    assert.equal(events.attribute(flow,rejected*ms,known).owners.length,0);
+  }
+});
+
 test('a tightly spaced UDP burst is retained only with enough matching events from one owner',()=>{
   const flow={tcp:false,source:{address:'7f000001',port:55300},destination:{address:'7f000001',port:7777},size:4};
   const known={owners:[{pid:42,name:'selected.exe',start:1n}],direction:'send' as const};
   const events=new Datagrams();
-  for (const t of [100n,101n,102n]) events.packet(flow,t);
-  events.add(flow,110n,'send',42);
-  events.add(flow,111n,'send',42);
-  assert.equal(events.attribute(flow,100n,known).owners.length,0);
-  events.add(flow,112n,'send',42);
-  for (const t of [100n,101n,102n]) assert.deepEqual(events.attribute(flow,t,known).owners,known.owners);
-  events.add(flow,113n,'send',77);
-  assert.equal(events.attribute(flow,100n,known).owners.length,0);
+  const base=20000000n;
+  events.capturing(0n);
+  for (const t of [100n,101n,102n]) events.packet(flow,base+t);
+  events.capturing(40000000n);
+  events.add(flow,base+110n,'send',42);
+  events.add(flow,base+111n,'send',42);
+  assert.equal(events.attribute(flow,base+100n,known).owners.length,0);
+  events.add(flow,base+112n,'send',42);
+  for (const t of [100n,101n,102n]) assert.deepEqual(events.attribute(flow,base+t,known).owners,known.owners);
+  events.add(flow,base+113n,'send',77);
+  assert.equal(events.attribute(flow,base+100n,known).owners.length,0);
 });
 
 test('UDP stream zero is distinct from TCP stream zero, with IPv6 endpoints',()=>{

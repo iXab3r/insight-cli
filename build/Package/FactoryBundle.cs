@@ -6,14 +6,21 @@ using System.Text.Json.Nodes;
 /// platform Factory supports, so a global install needs no registry.
 public static class FactoryBundle
 {
-    /// npm ci installs native binaries only for the build host. Traffic uses Koffi on Windows.
+    /// npm ci installs native binaries only for the build host. Koffi's install
+    /// script needs a prebuild even on platforms that only use offline traffic analysis.
     private static IEnumerable<(string Path, string Resolved)> PlatformPackages(JsonObject lockfile)
     {
         var packages = lockfile["packages"]!.AsObject();
         var keyring = packages["node_modules/@napi-rs/keyring"]!["optionalDependencies"]!.AsObject();
-        var windows = packages["node_modules/koffi"]!["optionalDependencies"]!.AsObject()
-            .Where(item => item.Key.StartsWith("@koromix/koffi-win32-", StringComparison.Ordinal));
-        return keyring.Concat(windows).Select(dependency =>
+        string Platform(string name)
+        {
+            var package = packages["node_modules/" + name]!;
+            return $"{package["os"]![0]}-{package["cpu"]![0]}";
+        }
+        var supported = keyring.Select(item => Platform(item.Key)).ToHashSet();
+        var koffi = packages["node_modules/koffi"]!["optionalDependencies"]!.AsObject()
+            .Where(item => supported.Contains(Platform(item.Key)));
+        return keyring.Concat(koffi).Select(dependency =>
         {
             var path = "node_modules/" + dependency.Key;
             return (path, packages[path]!["resolved"]!.GetValue<string>());

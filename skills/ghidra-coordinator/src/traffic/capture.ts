@@ -137,12 +137,19 @@ export async function collect(job:Job,ready:(report:Report)=>void,signal:AbortSi
     sockets.sample();
     const args=['-Z','none','--signal-pipe',spec.capture,'-p','-f',captureFilter(spec),
       ...spec.interfaces.flatMap(i=>['-i',i]),...(spec.duration?['-a','duration:'+spec.duration]:[]),'-w','-'];
+    const deadline=spec.duration?Date.now()+spec.duration*1000:Infinity;
     const child=spawn(tool(directory,'dumpcap'),args,{windowsHide:true,stdio:['ignore','pipe','pipe']});
     const exit=once(child,'close');
+    // ETW runs on both sides of Dumpcap's lifetime. Only advance the
+    // burst matching window during known live capture, never while draining.
+    const capturing=()=>{
+      const now=Date.now();
+      if (trace&&!stopping&&child.exitCode===null&&now<deadline) trace.events.capturing(BigInt(now)*1000000n);
+    };
     // Sample while Npcap buffers packets so a closing socket still has a
     // known interval. Snapshot errors must end the capture as partial.
     const timer=setInterval(()=>{
-      try {sockets.sample();} catch (e) {failure=(e as Error).message;stop();}
+      try {sockets.sample();if (armed) capturing();} catch (e) {failure=(e as Error).message;stop();}
     },40);
     signal.addEventListener('abort',stop,{once:true});
     child.stderr.on('data',(b:Buffer)=>events.push(b));
@@ -151,6 +158,7 @@ export async function collect(job:Job,ready:(report:Report)=>void,signal:AbortSi
         for (const record of records) yield* filter.select(record);
         if (!start && filter.interfaces===spec.interfaces.length) {
           start=Date.now();
+          capturing();
           const state=snapshot();
           await atomicWrite(path,state);
           armed=true;
