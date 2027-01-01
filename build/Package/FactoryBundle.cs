@@ -6,11 +6,14 @@ using System.Text.Json.Nodes;
 /// platform Factory supports, so a global install needs no registry.
 public static class FactoryBundle
 {
-    /// npm ci installs only the current platform's keyring binary; the others are locked optional packages.
+    /// npm ci installs native binaries only for the build host. Traffic uses Koffi on Windows.
     private static IEnumerable<(string Path, string Resolved)> PlatformPackages(JsonObject lockfile)
     {
         var packages = lockfile["packages"]!.AsObject();
-        return packages["node_modules/@napi-rs/keyring"]!["optionalDependencies"]!.AsObject().Select(dependency =>
+        var keyring = packages["node_modules/@napi-rs/keyring"]!["optionalDependencies"]!.AsObject();
+        var windows = packages["node_modules/koffi"]!["optionalDependencies"]!.AsObject()
+            .Where(item => item.Key.StartsWith("@koromix/koffi-win32-", StringComparison.Ordinal));
+        return keyring.Concat(windows).Select(dependency =>
         {
             var path = "node_modules/" + dependency.Key;
             return (path, packages[path]!["resolved"]!.GetValue<string>());

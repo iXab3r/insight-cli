@@ -69,6 +69,28 @@ heap, metadata). All of them share the same targets, sessions and profile storag
 `insight-cli tools list` shows what is available; `insight-cli tools show <tool>` describes one
 tool and locates its agent skill (for example `insight-cli skill insight-ilspy`).
 
+## Application traffic
+
+On Windows x64, record an application's TCP or UDP traffic to one PCAPNG file. This works
+with a CLI profile and Update permission, independently of Ghidra. Install Npcap separately
+if needed. The first command extracts Wireshark 5 into the profile, leaving the system
+installation alone. Use `traffic install --path <directory>` for an existing Wireshark 5.
+UDP needs permission to start a Windows ETW session. Use `--transport tcp` for TCP only.
+
+```powershell
+insight-cli traffic install
+$job = insight-cli traffic start --process Client.exe --port 7777 --output sample.pcapng --json | ConvertFrom-Json
+# Launch the client once $job.ready is true. Repeated launches use the same capture.
+insight-cli traffic stop --capture $job.capture --json
+insight-cli traffic connections $job.capture --port 7777 --json
+# Pick transport and stream from a connection row, for example TCP stream 0.
+insight-cli traffic stream $job.capture --transport tcp --stream 0 --direction send --json
+```
+
+Very short connections can escape socket attribution. Packets without a matching process
+are excluded. See `insight-cli skill insight-traffic` for capture limits, binary export and
+reading existing files by path or capture ID.
+
 ## Several agents on one reconstruction
 
 `insight-cli work` is an opt-in ledger for agents that reconstruct functions of one binary
