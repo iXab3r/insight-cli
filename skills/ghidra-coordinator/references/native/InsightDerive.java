@@ -50,7 +50,8 @@ final class InsightDerive {
         double seconds=(System.nanoTime()-last)/1e8/10;last=System.nanoTime();steps.put(name,Math.round(seconds*10)/10.0);
         InsightWcOps.phase("derived",Map.of("step",name,"seconds",steps.get(name)));
     }
-    private void start(String what)throws Exception {monitor.checkCancelled();InsightWcOps.phase("deriving",Map.of("step",what));monitor.setMessage(what);monitor.initialize(0);}
+    private void start(String what)throws Exception {start(what,0);}
+    private void start(String what,long total)throws Exception {monitor.checkCancelled();InsightWcOps.phase("deriving",Map.of("step",what));monitor.setMessage(what);monitor.initialize(total);}
 
     private Map<String,Object> derive(boolean only)throws Exception {
         if(!o.getLanguageID().equals(n.getLanguageID()))throw new InsightWcOps.Refusal("invalid","Source and target have different languages");
@@ -168,7 +169,7 @@ final class InsightDerive {
         carried.put("instructions",count);step("instructions");
     }
     private void data()throws Exception {
-        start("data");Listing l=n.getListing();int count=0,seen=0;
+        start("data",o.getListing().getNumDefinedData());Listing l=n.getListing();int count=0,seen=0;
         for(Data d:o.getListing().getDefinedData(true)){
             if((++seen&4095)==0){monitor.checkCancelled();monitor.setProgress(seen);}
             Address f=d.getMinAddress();if(imported(f)||rva(f)<0)continue;Address x=copied(f);if(x==null){lose("data items");continue;}
@@ -206,11 +207,12 @@ final class InsightDerive {
         if(r!=null)spaces.put(s.getID(),r);return r;
     }
     private void name(Function old,Function now)throws Exception {
-        Symbol s=old.getSymbol();if(s.getSource()!=SourceType.DEFAULT)now.getSymbol().setNameAndNamespace(old.getName(),space(old.getParentNamespace()),s.getSource());
+        Symbol s=old.getSymbol();if(s.getSource()==SourceType.DEFAULT)return;
+        Namespace up=space(old.getParentNamespace());now.getSymbol().setNameAndNamespace(old.getName(),up==null?n.getGlobalNamespace():up,s.getSource());
     }
     /** Functions of copied code, with their bodies. */
     private void functions()throws Exception {
-        start("functions");FunctionManager old=o.getFunctionManager(),now=n.getFunctionManager();int count=0;
+        start("functions",o.getFunctionManager().getFunctionCount());FunctionManager old=o.getFunctionManager(),now=n.getFunctionManager();int count=0;
         // The import makes a function of every entry of the unwind table, also of parts of functions.
         var bodies=new AddressSet();var entries=new HashSet<Address>();
         for(Function f:old.getFunctions(true)){Address x=copied(f.getEntryPoint());if(x!=null){entries.add(x);body(f.getBody(),bodies);}}
@@ -240,17 +242,18 @@ final class InsightDerive {
         if(r!=null){if(e.isFunction()&&!r.isFunction())r.createFunction();return r;}
         return e.isFunction()?x.addExtFunction(up,label,e.getAddress(),e.getSource()):x.addExtLocation(up,label,e.getAddress(),e.getSource());
     }
+    /** The changed and new code. */
+    private final AddressSet analyzed=new AddressSet();
     /** Changed and new code: disassembled, with a function where the unwind table or the old program has one. */
-    private AddressSet analyzed=new AddressSet();
     private void fresh()throws Exception {
         start("changed code");Listing l=n.getListing(),old=o.getListing();FunctionManager now=n.getFunctionManager();var heads=new ArrayList<Address>();var code=new AddressSet();
         for(MemoryBlock b:n.getMemory().getBlocks())if(b.isExecute()&&b.isInitialized())code.add(b.getAddressRange());
         Set<Integer> continued=map.now.continued();
         for(int[] f:map.fresh){
             Address x=at(f[0]),was=f[3]<0?null:from.getAddress(oldBase+f[3]);
-            if(was==null?f[2]==0:old.getInstructionAt(was)==null)continue;
+            boolean known=was!=null&&old.getInstructionAt(was)!=null;if(!known&&f[2]==0)continue;
             // A part of a function has its own unwind entry, and the import made a function of it.
-            boolean function=was==null?!continued.contains(f[0]):o.getFunctionManager().getFunctionAt(was)!=null;
+            boolean function=!known?!continued.contains(f[0]):o.getFunctionManager().getFunctionAt(was)!=null;
             if(!function&&f[2]==1)now.removeFunction(x);
             if(l.getInstructionAt(x)==null&&!new DisassembleCommand(x,code,true).applyTo(n,monitor)){lose("new code Ghidra does not disassemble");continue;}
             analyzed.add(x,at(f[1]-1));if(function)heads.add(x);
@@ -286,7 +289,7 @@ final class InsightDerive {
     }
     private VariableStorage storage(Variable v)throws Exception {return v.getVariableStorage().clone(n);}
     private void signatures()throws Exception {
-        start("signatures");FunctionManager old=o.getFunctionManager(),now=n.getFunctionManager();int count=0,locals=0,seen=0;var all=new ArrayList<Function>();
+        start("signatures",o.getFunctionManager().getFunctionCount());FunctionManager old=o.getFunctionManager(),now=n.getFunctionManager();int count=0,locals=0,seen=0;var all=new ArrayList<Function>();
         old.getFunctions(true).forEach(all::add);old.getExternalFunctions().forEach(all::add);
         for(Function f:all){
             if((++seen&1023)==0){monitor.checkCancelled();monitor.setProgress(seen);}
@@ -321,7 +324,7 @@ final class InsightDerive {
     // ---------------------------------------------------------------- labels, notes, references
 
     private void labels()throws Exception {
-        start("labels");SymbolTable old=o.getSymbolTable(),now=n.getSymbolTable();int count=0,seen=0;
+        start("labels",o.getSymbolTable().getNumSymbols());SymbolTable old=o.getSymbolTable(),now=n.getSymbolTable();int count=0,seen=0;
         for(SymbolIterator it=old.getAllSymbols(false);it.hasNext();){
             Symbol s=it.next();if((++seen&4095)==0){monitor.checkCancelled();monitor.setProgress(seen);}
             if(s.getSymbolType()==SymbolType.NAMESPACE||s.getSymbolType()==SymbolType.CLASS){try{space((Namespace)s.getObject());}catch(Exception e){fail("namespace",s.getName(),e);}continue;}
@@ -380,7 +383,7 @@ final class InsightDerive {
         return w<0?null:at(w);
     }
     private void references()throws Exception {
-        start("references");ReferenceManager old=o.getReferenceManager(),now=n.getReferenceManager();int count=0,seen=0;
+        start("references",o.getReferenceManager().getReferenceSourceCount());ReferenceManager old=o.getReferenceManager(),now=n.getReferenceManager();int count=0,seen=0;
         for(var it=old.getReferenceSourceIterator(o.getMinAddress(),true);it.hasNext();){
             Address f=it.next();if((++seen&4095)==0){monitor.checkCancelled();monitor.setProgress(seen);}
             if(rva(f)<0||imported(f))continue;Address x=copied(f);
