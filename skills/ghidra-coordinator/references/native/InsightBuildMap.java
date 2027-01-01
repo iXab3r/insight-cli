@@ -745,24 +745,55 @@ final class InsightBuildMap {
 
     // ---------------------------------------------------------------- answers
 
-    /** The new place of an old address, or -1. In changed code only the commands that stayed have one. */
-    int place(int v){
-        if(o.m.code(v)){
-            int p=o.piece(v);if(p<0||pair[p]<0)return -1;
-            if(kind[p]!=CHANGED||v==o.begin[p])return n.begin[pair[p]]+v-o.begin[p];
-            return placed.getOrDefault(v,-1);
+    /** The finished map. It keeps no votes and no disassembly, so that the copy has the memory. */
+    Places places(){return new Places(this);}
+    static final class Places {
+        final Image old,now;
+        /** Pieces of the old code in order: begin, end, new begin (-1), and the length of the new piece. */
+        final int[] begin,end,to,length;final byte[] state,kind;final boolean[] function;final float[] like;final String[] why;
+        /** Pieces of the new code without a certain partner of the same commands: they are to be analyzed. */
+        final List<int[]> fresh=new ArrayList<>();final int count;
+        private final Map<Integer,Integer> placed;
+        /** Data: stretches of old addresses that moved by the same distance, equally certain. */
+        final int[] from,until,shift;final boolean[] sure;
+        private Places(InsightBuildMap m){
+            old=m.o.m;now=m.n.m;begin=m.o.begin;end=m.o.end;state=m.state;kind=m.kind;function=m.o.function;why=m.why;placed=m.placed;count=m.n.n;
+            to=new int[begin.length];length=new int[begin.length];like=new float[begin.length];
+            for(int i=0;i<begin.length;i++){int q=m.pair[i];to[i]=q<0?-1:m.n.begin[q];length[i]=q<0?0:m.n.end[q]-m.n.begin[q];like[i]=q<0?0:kind[i]==SAME?1:m.likeness.getOrDefault(i,0.0).floatValue();}
+            for(int i=0;i<m.n.n;i++){int p=m.back[i];if(p<0||state[p]!=CERTAIN||kind[p]==CHANGED)fresh.add(new int[]{m.n.begin[i],m.n.end[i],m.n.function[i]?1:0,p<0?-1:begin[p]});}
+            int[] f=new int[1024],u=new int[1024],s=new int[1024];var certain=new BitSet();int k=0;var d=m.data;
+            for(int i=0;i<d.map.length;){
+                if(d.map[i]==0){i++;continue;}
+                int j=i,by=d.map[i]-d.lo-i;boolean good=d.sure.get(i);while(j<d.map.length&&d.map[j]!=0&&d.map[j]-d.lo-j==by&&d.sure.get(j)==good)j++;
+                if(k==f.length){f=Arrays.copyOf(f,k*2);u=Arrays.copyOf(u,k*2);s=Arrays.copyOf(s,k*2);}
+                f[k]=d.lo+i;u[k]=d.lo+j;s[k]=by;certain.set(k++,good);i=j;
+            }
+            from=Arrays.copyOf(f,k);until=Arrays.copyOf(u,k);shift=Arrays.copyOf(s,k);sure=new boolean[k];for(int i=0;i<k;i++)sure[i]=certain.get(i);
         }
-        if(o.m.data(v)){int w=data.at(v);return w==0?-1:w;}
-        // Header, resources and unwind table: the import describes them.
-        return -1;
+        private static int find(int[] from,int[] until,int v){int i=Arrays.binarySearch(from,v);if(i<0)i=-i-2;return i>=0&&v<until[i]?i:-1;}
+        /** The piece of the old code that holds `v`, or -1. */
+        int piece(int v){return find(begin,end,v);}
+        /** Whether the commands of a piece were taken over as they are. */
+        boolean copied(int p){return p>=0&&state[p]==CERTAIN&&kind[p]!=CHANGED;}
+        /** The new place of an old address, or -1. In changed code only the commands that stayed have one. */
+        int place(int v){
+            int p=piece(v);if(p>=0)return to[p]<0?-1:kind[p]!=CHANGED||v==begin[p]?to[p]+v-begin[p]:placed.getOrDefault(v,-1);
+            int d=find(from,until,v);return d<0?-1:v+shift[d];
+        }
+        /** Whether a name may go from this old address to its new place. */
+        boolean certain(int v){int p=piece(v);if(p>=0)return state[p]==CERTAIN;int d=find(from,until,v);return d>=0&&sure[d];}
+        /** Tab-separated: code pieces, then stretches of data. Addresses are absolute. */
+        void write(java.nio.file.Path file,java.util.function.IntFunction<String> name)throws java.io.IOException {
+            try(var w=java.nio.file.Files.newBufferedWriter(file)){
+                w.write("#code\told_begin\told_end\tnew_begin\tnew_end\tstate\tkind\tlikeness\tevidence\tname\n");
+                for(int i=0;i<begin.length;i++){
+                    String known=name.apply(begin[i]);
+                    w.write("code\t%x\t%x\t%s\t%s\t%s\t%s\t%.2f\t%s\t%s\n".formatted(old.base+begin[i],old.base+end[i],to[i]<0?"-":Long.toHexString(now.base+to[i]),to[i]<0?"-":Long.toHexString(now.base+to[i]+length[i]),
+                        to[i]<0?"missing":state[i]==CERTAIN?"certain":"tentative",to[i]<0?"-":kind[i]==SAME?"same":kind[i]==NUMBERS?"numbers":"changed",like[i],to[i]<0?"-":why[i],known==null?"":known));
+                }
+                w.write("#data\told_begin\told_end\tnew_begin\tstate\n");
+                for(int i=0;i<from.length;i++)w.write("data\t%x\t%x\t%x\t%s\n".formatted(old.base+from[i],old.base+until[i],now.base+from[i]+shift[i],sure[i]?"certain":"tentative"));
+            }
+        }
     }
-    /** Whether a name may go from this old address to its new place. */
-    boolean certain(int v){
-        if(o.m.code(v)){int p=o.piece(v);return p>=0&&state[p]==CERTAIN;}
-        return o.m.data(v)&&data.at(v)!=0&&data.sure.get(v-data.lo);
-    }
-    /** SAME, NUMBERS or CHANGED for a paired place in the code, -1 without a pair. */
-    int kind(int v){int p=o.piece(v);return p<0||pair[p]<0?-1:kind[p];}
-    double likeness(int v){int p=o.piece(v);return p<0||pair[p]<0?0:kind[p]==SAME?1:likeness.getOrDefault(p,0.0);}
-    String why(int v){int p=o.piece(v);return p<0?null:why[p];}
 }

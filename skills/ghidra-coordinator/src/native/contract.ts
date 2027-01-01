@@ -62,6 +62,11 @@ export interface NativeWorker {
    */
   track?(source:string,root:string,options?:TrackingOptions,call?:NativeCall):Promise<Record<string,unknown>>;
   /**
+   * The findings of the working copy `sourceRoot` for the open raw import of a later build (#224), saved into the working
+   * copy; `report` and `mapOut` are files to write. Optional for fakes.
+   */
+  derive?(request:DeriveRequest,call?:NativeCall):Promise<Record<string,unknown>>;
+  /**
    * Ghidra's auto-analysis of the open program, or of the selected ranges only, saved into the working copy (#213). It
    * runs without the script time limit. Optional for fakes.
    */
@@ -75,6 +80,7 @@ export interface NativeWorker {
   /** Ends the worker process at once, without saving: edits since the last save are lost. Optional for fakes. */
   kill?():Promise<void>;
 }
+export interface DeriveRequest {sourceRoot:string;sourceProgram:string;report:string;mapOut?:string;mapOnly:boolean}
 export type ScriptRequest=({path:string}|{code:string})&{args:string;timeoutMinutes:number};
 /** Memory block names or inclusive `START-END` ranges; no `include` means all initialized memory. */
 export interface AnalyzeRequest {include:string[];exclude:string[]}

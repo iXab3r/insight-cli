@@ -5,7 +5,7 @@ import {copyFile,mkdir,mkdtemp,rm} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {createServer} from 'node:net';
 import {join} from 'node:path';
-import type {NativeCall,NativeConflict,NativeWorker,AnalyzeRequest,RepositoryRef,ScriptRequest,TrackingOptions,WorkingCopy} from './contract.js';
+import type {NativeCall,NativeConflict,NativeWorker,AnalyzeRequest,DeriveRequest,RepositoryRef,ScriptRequest,TrackingOptions,WorkingCopy} from './contract.js';
 import {randomUUID} from 'node:crypto';
 import {javaClasspathArguments} from '../tool-runtime/java-arguments.js';
 import type {NativeHost} from './host.js';
@@ -92,6 +92,7 @@ export class JvmWorker implements NativeWorker {
   update(repository:RepositoryRef){return this.versioned({operation:'update',...repositoryRequest(repository)},['updated','current'] as const);}
   async changed(){return (await this.operate({operation:'changed'})).changed===true;}
   track(source:string,root:string,options:TrackingOptions={},call?:NativeCall){return this.operate({operation:'track',source,root,...options},call);}
+  derive(request:DeriveRequest,call?:NativeCall){return this.operate({operation:'derive',...request},call);}
   analyze(request:AnalyzeRequest){return this.operate({operation:'analyze',...request});}
   /** The fail-safe of an agent's script: its monitor is cancelled at the limit, the worker killed a minute later. */
   async script(request:ScriptRequest){
