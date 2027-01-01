@@ -465,14 +465,17 @@ final class InsightBuildMap {
     /** `token` of a command that names a text or an import has it, so that repeated commands are told apart. */
     record Tokens(int count,int[] at,long[] token,int refs,int[] target,int[] owner,long[] content,boolean[] named,boolean[] unique){}
     private final Decoder[] readers=new Decoder[4];
-    private final Map<Integer,Tokens> cache=new LinkedHashMap<>(64,0.75f,true){@Override protected boolean removeEldestEntry(Map.Entry<Integer,Tokens> e){return size()>400;}};
+    /** Disassembling is the slow part, and changed functions are compared many times. Takes about a tenth of the heap. */
+    private final LinkedHashMap<Integer,Tokens> cache=new LinkedHashMap<>(64,0.75f,true);private final long room=Runtime.getRuntime().maxMemory()/200;private long cached;
     private Tokens tokens(boolean old,int i){
-        return cache.computeIfAbsent(old?i:~i,k->{
-            Side s=old?o:n;int reader=(old?0:1)+(s.function[i]?0:2);Decoder d=readers[reader];if(d==null)readers[reader]=d=new Decoder(s.m,s.language,s.forms,s.function[i]?Set.of():s.tables);
-            d.piece(s.begin[i],s.end[i]);
-            boolean[] unique=d.unique();long[] token=Arrays.copyOf(d.token,d.count);for(int r=0;r<d.refs;r++)if(d.named[r])token[d.owner[r]]=mix(token[d.owner[r]],d.content[r]);
-            return new Tokens(d.count,Arrays.copyOf(d.at,d.count),token,d.refs,Arrays.copyOf(d.target,d.refs),Arrays.copyOf(d.owner,d.refs),Arrays.copyOf(d.content,d.refs),Arrays.copyOf(d.named,d.refs),unique);
-        });
+        Tokens have=cache.get(old?i:~i);if(have!=null)return have;
+        Side s=old?o:n;int reader=(old?0:1)+(s.function[i]?0:2);Decoder d=readers[reader];if(d==null)readers[reader]=d=new Decoder(s.m,s.language,s.forms,s.function[i]?Set.of():s.tables);
+        d.piece(s.begin[i],s.end[i]);
+        boolean[] unique=d.unique();long[] token=Arrays.copyOf(d.token,d.count);for(int r=0;r<d.refs;r++)if(d.named[r])token[d.owner[r]]=mix(token[d.owner[r]],d.content[r]);
+        var made=new Tokens(d.count,Arrays.copyOf(d.at,d.count),token,d.refs,Arrays.copyOf(d.target,d.refs),Arrays.copyOf(d.owner,d.refs),Arrays.copyOf(d.content,d.refs),Arrays.copyOf(d.named,d.refs),unique);
+        cache.put(old?i:~i,made);cached+=made.count;
+        for(var eldest=cache.values().iterator();cached>room&&cache.size()>2;){cached-=eldest.next().count;eldest.remove();}
+        return made;
     }
     /** For every command of `x` the same command of `y` in the same order, or -1. */
     static int[] match(long[] x,long[] y){
@@ -504,9 +507,11 @@ final class InsightBuildMap {
         if((long)(x1-a)*(y1-b)<=1_000_000)match(x,a,x1,y,b,y1,out);
     }
     private static long four(long[] x,int i){return mix(mix(mix(x[i],x[i+1]),x[i+2]),x[i+3]);}
+    private final Map<Long,Double> alike=new HashMap<>();
     private double like(int a,int b){
+        Double known=alike.get((long)a<<32|b);if(known!=null)return known;
         var x=tokens(true,a);var y=tokens(false,b);int same=0;for(int j:match(x.token,y.token))if(j>=0)same++;
-        return 2.0*same/(x.count+y.count);
+        double like=2.0*same/(x.count+y.count);alike.put((long)a<<32|b,like);return like;
     }
     /** What the common commands of a changed pair refer to. */
     private void align(int a,int b,boolean vote){
