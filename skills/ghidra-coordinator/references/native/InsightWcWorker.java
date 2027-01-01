@@ -59,6 +59,11 @@ public final class InsightWcWorker {
                 return InsightVersionTracking.apply(program,InsightWcOps.text(q,"source"),InsightWcOps.text(q,"root"),q);
             }
         }
+        // The findings of an earlier build into this raw import (#224), saved into the working copy; needs no server.
+        if(InsightWcOps.text(q,"operation").equals("derive")){
+            Object consumer=new Object();Program program=(Program)InsightWcOps.file(project,path).getDomainObject(consumer,false,false,InsightWcOps.MONITOR);
+            try{return InsightDerive.run(program,q);}finally{program.release(consumer);}
+        }
         // Auto-analysis of the program or selected ranges (#213), saved into the working copy; needs no server.
         if(InsightWcOps.text(q,"operation").equals("analyze")){
             Object consumer=new Object();Program program=(Program)InsightWcOps.file(project,path).getDomainObject(consumer,false,false,InsightWcOps.MONITOR);

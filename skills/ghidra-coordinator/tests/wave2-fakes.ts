@@ -2,7 +2,7 @@
 // workers that record their requests and answer the bridge paths these features use.
 import {writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import type {LoaderInputs,NativeCall,NativeGhidra,NativeWorker,AnalyzeRequest,RepositoryRef,WorkingCopy} from '../src/native/contract.js';
+import type {LoaderInputs,NativeCall,NativeGhidra,NativeWorker,AnalyzeRequest,DeriveRequest,RepositoryRef,WorkingCopy} from '../src/native/contract.js';
 import {FakeNative} from './hub-fakes.js';
 
 export interface Recorded {method:string;path:string;parameters:Record<string,unknown>;mode:string;program:string}
@@ -31,6 +31,9 @@ export class FeatureNative implements NativeGhidra {
   analyzeReply:Record<string,unknown>|Error={instructions:{before:0,after:10}};
   /** Scripts run in workers (#213), and the value they answer. */
   readonly scripts:Record<string,unknown>[]=[];
+  /** Builds derived in workers (#224), and the value or failure they answer. */
+  readonly derived:(DeriveRequest&{program:string})[]=[];
+  deriveReply:Record<string,unknown>|Error={functions:{all:{certain:3}},carried:{functions:3}};
   trackReply:Record<string,unknown>|Error={};
   scriptReply:Record<string,unknown>={success:true,console_output:'ran'};
   helperReply:(main:string,request:Record<string,unknown>,call?:NativeCall)=>unknown=(_main,request)=>request.output?{state:'exported'}:{items:[]};
@@ -66,6 +69,10 @@ export class FeatureNative implements NativeGhidra {
     const inner=await this.base.startWorker(copy);
     return {pid:inner.pid,program:copy.programPath,save:()=>inner.save(),stop:()=>inner.stop(),
       analyze:async request=>{this.analyses.push(request);if(this.analyzeReply instanceof Error)throw this.analyzeReply;return this.analyzeReply;},
+      derive:async(request,call)=>{
+        this.derived.push({...request,program:copy.programPath});call?.progress?.('deriving',{step:'map'});
+        if(this.deriveReply instanceof Error)throw this.deriveReply;return this.deriveReply;
+      },
       track:async()=>{if(this.trackReply instanceof Error)throw this.trackReply;return this.trackReply;},
       script:async request=>{this.scripts.push(request);return this.scriptReply;},
       request:async(method,path,parameters)=>{

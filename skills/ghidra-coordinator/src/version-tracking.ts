@@ -157,8 +157,8 @@ export class VersionTracking {
   }
 }
 
-const sourceOptions=[{flags:'--source-target <id>',description:'Source context target (open it with ghidra open first)',required:true},{flags:'--source-session <id>',description:'Source session (default: the destination session)'}];
-const sourceScope=(s:Scope,o:Record<string,unknown>):Scope=>{
+export const sourceOptions=[{flags:'--source-target <id>',description:'Source context target (open it with ghidra open first)',required:true},{flags:'--source-session <id>',description:'Source session (default: the destination session)'}];
+export const sourceScope=(s:Scope,o:Record<string,unknown>):Scope=>{
   const source={session:o.sourceSession===undefined?s.session:id(o.sourceSession,'--source-session'),target:id(o.sourceTarget,'--source-target')};
   if(source.session===s.session&&source.target===s.target)fail('invalid','Source and destination contexts must differ.');
   return source;

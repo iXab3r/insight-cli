@@ -382,7 +382,7 @@ project (default: the profile's), `--target` a target, `--plan` a plan.
 | show | `hub projects show [--project]` | (in the list) | `work show --plan` (with inventory sources) |
 | edit | `hub projects set` description, tags | `hub targets set` version label, tags | `work set --plan` name, tags, `--target` |
 | create | first `ghidra open [--project]` | `ghidra open <file> [--project]`, or `hub targets add <file>` without Ghidra import | `work create --plan --target --name [--tags]` |
-| copy | | `ghidra version-tracking apply` carries analysis between builds | `work copy --project DEST --from-project SOURCE --plan P [--as ID]` |
+| copy | | `ghidra derive` carries an analyzed build over to its next build; `ghidra version-tracking apply` carries matches between any two | `work copy --project DEST --from-project SOURCE --plan P [--as ID]` |
 | remove | `hub projects remove --project [--force]` | `hub targets remove` | with its project |
 
 **Consolidating** (#195). Work from several projects or builds is gathered into one project:

@@ -440,6 +440,18 @@ export class Coordinator {
   async withWorker<T>(s:Scope,action:(worker:NativeWorker)=>Promise<T>):Promise<T> {
     return this.ordered(s,async()=>action(await this.workerFor(await this.context(s))));
   }
+  /**
+   * Runs a step on a context's worker that reads another context's working copy: that one is saved first and no command
+   * changes it meanwhile. Both queues are taken in one order, so that two such steps cannot wait for each other.
+   */
+  async withSource<T>(s:Scope,source:Scope,action:(worker:NativeWorker,from:WorkingCopy)=>Promise<T>):Promise<T> {
+    const [first,second]=this.key(source)<this.key(s)?[source,s]:[s,source];
+    return this.ordered(first,()=>this.ordered(second,async()=>{
+      const from=await this.context(source),record=await this.context(s);
+      await this.running.get(this.key(source))?.worker.save();
+      return action(await this.workerFor(record),this.copy(from));
+    }));
+  }
   private async workerFor(record:ContextRecord){
     const key=this.key(record);
     if(!this.running.has(key))await this.startWorker(record,await this.localNative(),record.mode);

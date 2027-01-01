@@ -299,3 +299,23 @@ test('fresh Auto VT reports partial and cancelled outcomes without publication a
   assert.match(failed.message,/destination apply .*primary failure .*cleanup/);
   assert.ok(failed.message.includes(a.target));
 });
+
+test('derive reads the saved source copy in the worker of the new build and publishes nothing (#224)',async t=>{
+  const w=await world(t),now=await w.open('new.exe'),old=await w.open('old.exe');
+  const args=['ghidra','derive',...now.selected,'--source-target',old.target,'--source-session',old.session];
+  const derived=await w.json(args),request=w.native.derived.at(-1)!;
+  assert.equal(derived.state,'derived');assert.deepEqual(derived.carried,{functions:3});assert.match(derived.next,/ghidra merge/);
+  assert.equal(request.program,'/'+now.target+'.bin');assert.equal(request.sourceProgram,'/'+old.target+'.bin');
+  assert.ok(request.sourceRoot.includes(join('copies',old.target)),request.sourceRoot);
+  assert.ok(request.report.includes(join('copies',now.target)),request.report);
+  assert.equal(request.mapOnly,false);assert.equal(request.mapOut,undefined);
+  // The map alone: a file where the caller wants it, and no advice to publish.
+  const mapped=await w.json([...args,'--map-only','--map-out','map.tsv']);
+  assert.equal(mapped.state,'mapped');assert.equal(mapped.next,undefined);
+  assert.equal(w.native.derived.at(-1)!.mapOnly,true);assert.equal(mapped.map,w.native.derived.at(-1)!.mapOut);assert.match(String(mapped.map),/map\.tsv$/);
+  // The two contexts must differ and be open.
+  assert.equal((await w.failure(['ghidra','derive',...now.selected,'--source-target',now.target])).code,'coordinator.invalid');
+  assert.equal((await w.failure(['ghidra','derive',...now.selected,'--source-target','t_0000'])).code,'coordinator.notFound');
+  w.native.deriveReply=Object.assign(new Error('The target has code already'),{code:'native.invalid'});
+  assert.match((await w.failure(args)).message,/has code already/);
+});

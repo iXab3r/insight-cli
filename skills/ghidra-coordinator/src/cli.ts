@@ -52,6 +52,7 @@ import {Debugger,debuggerCommands} from './debugger.js';
 import {ProgramFiles,programFileCommands} from './program-files.js';
 import {UserInterface,uiCommands} from './ui.js';
 import {VersionTracking,trackingCommands} from './version-tracking.js';
+import {Derive,deriveCommands} from './derive.js';
 import {parseDomainJson} from './json.js';
 import type {LoaderInputs} from './native/contract.js';
 
@@ -84,6 +85,7 @@ class Owner {
   files(c:CommandContext){return new ProgramFiles(this.core(c));}
   ui(c:CommandContext){return new UserInterface(this.core(c));}
   tracking(c:CommandContext){return new VersionTracking(this.core(c));}
+  derive(c:CommandContext){return new Derive(this.core(c));}
   debugger(c:CommandContext){return new Debugger(this.core(c),c.profile.values);}
   /** Local target and artifact store of the non-Ghidra tools and the Work ledger. */
   workspace(c:CommandContext){const profile=this.profile(c);return profile.workspace??=new Workspace(join(analysisDirectory(c),'workspace'),c.profile.name);}
@@ -375,7 +377,7 @@ export function createDefinition(options: Options = {}): CliDefinition {
   const research=(c:CommandContext)=>owner.research(c),workspace=(c:CommandContext)=>owner.workspace(c);
   const ghidra=extendQueries(extendQueries(extendQueries([...coreCommands(owner,options),...researchCommands(owner)],queryCommands(research)),mutationCommands(research)),
     [...codeReferenceCommands(research),...coverageCommands(research),...stringAnchorCommands(research),...contextDiagnosticCommands(research),...sdkCommands(research),...crossCommands(research),
-      ...extensionCommands(c=>new Extensions(join(analysisDirectory(c),'workspace'))),...programFileCommands(c=>owner.files(c)),...uiCommands(c=>owner.ui(c)),...trackingCommands(c=>owner.tracking(c)),...debuggerCommands(c=>owner.debugger(c)),...utilityCommands(),...runtimeCommands((c,action,quiescent)=>owner.runtime(c,action,quiescent))]);
+      ...extensionCommands(c=>new Extensions(join(analysisDirectory(c),'workspace'))),...programFileCommands(c=>owner.files(c)),...uiCommands(c=>owner.ui(c)),...trackingCommands(c=>owner.tracking(c)),...deriveCommands(c=>owner.derive(c)),...debuggerCommands(c=>owner.debugger(c)),...utilityCommands(),...runtimeCommands((c,action,quiescent)=>owner.runtime(c,action,quiescent))]);
   const definition:CliDefinition={
     name:'insight-cli',applicationId:'insight-cli',version:packageVersion,
     description:'Reverse-engineering toolbox with shared Ghidra analysis through a hub.\nAgents: read `insight-cli skill insight-ghidra` before using Ghidra, `insight-cli skill insight-re` for research in general.',
