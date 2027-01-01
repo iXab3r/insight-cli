@@ -3,7 +3,7 @@ name: insight-traffic
 description: Record an owned application's TCP or UDP packets on Windows before launch, then inspect PCAPNG or PCAP files and export binary data with insight-cli traffic.
 ---
 
-# Insight Traffic 0.9.15
+# Insight Traffic 0.9.16
 
 Use a CLI profile with Update permission. No Ghidra session, target or project is required.
 Use `insight-cli traffic --help` and each command's help for syntax.
