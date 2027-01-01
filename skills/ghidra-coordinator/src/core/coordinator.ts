@@ -505,8 +505,9 @@ export class Coordinator {
     return !status.modified&&worker?.changed&&await worker.changed()?{...status,modified:true}:status;
   }
   private conflict(s:Scope,result:{conflicts:number;summary:string},action:string):never {
-    return failure('coordinator.conflict',action+' found '+result.conflicts+' conflict(s): '+result.summary+'. The working copy keeps its changes. To publish them: see them with ghidra changes compare, take the latest version with ghidra changes discard, '+
-      'apply your edits again on top of it and merge; or leave the session for a person to resolve in Ghidra.',{...s,state:'conflict',conflicts:result.conflicts,summary:result.summary});
+    return failure('coordinator.conflict',action+' found a conflict: '+result.summary+(/[.!?]$/.test(result.summary)?'':'.')+' `Checked Out` is this copy, `Latest` the published version, `Original` the version both started from. '+
+      'The working copy keeps all its changes and nothing was published. Set this one item back to its `Original` value and run ghidra merge again: the rest is published. Then make your edit of this item again if it should replace the published one. '+
+      'Do not use ghidra changes discard for this: it drops every edit of the copy, also those ghidra changes compare does not list. A person can resolve the conflict in Ghidra instead.',{...s,state:'conflict',conflicts:result.conflicts,summary:result.summary});
   }
 
   /** Publishes the working copy with Ghidra's merge. An unmodified copy returns `unchanged`, so repeating is safe. */
@@ -515,16 +516,16 @@ export class Coordinator {
     progress?.('queued');
     const result=await this.ordered(s,()=>this.checkin(s,options.comment??'insight-cli merge'));
     if(options.close){progress?.('closing');await this.close(s);}
-    return {...s,state:result.state,version:result.version,...(options.close?{closed:true,released:false}:{})};
+    return {...s,state:result.state,version:result.version,...(result.notes?{notes:result.notes}:{}),...(options.close?{closed:true,released:false}:{})};
   }
   private checkin(s:Scope,comment:string,saved?:ContextRecord){
     const progress=mergeAudit.getStore();
-    const published=(outcome:{state:'published'|'unchanged';version:number}|NativeConflict)=>{
+    const published=(outcome:{state:'published'|'unchanged';version:number;notes?:string[]}|NativeConflict)=>{
       if(outcome.state==='conflict'){
         progress?.('conflict',{conflicts:outcome.conflicts});
         this.conflict(s,outcome,'Merge');
       }
-      return outcome as {state:'published'|'unchanged';version:number};
+      return outcome as {state:'published'|'unchanged';version:number;notes?:string[]};
     };
     return this.nativeInContext(s,async(native,ref,copy)=>{
       progress?.('host');
@@ -538,13 +539,13 @@ export class Coordinator {
   }
   /** Merges newer server versions into the working copy. */
   async refresh(s:Scope) {
-    const updated=(outcome:{state:'updated'|'current';version:number}|NativeConflict)=>{
+    const updated=(outcome:{state:'updated'|'current';version:number;notes?:string[]}|NativeConflict)=>{
       if(outcome.state==='conflict')this.conflict(s,outcome,'Refresh');
-      return outcome as {state:'updated'|'current';version:number};
+      return outcome as {state:'updated'|'current';version:number;notes?:string[]};
     };
     const result=await this.native(s,async(native,ref,copy)=>updated(await native.update(ref,copy)),false,
       async(worker,ref)=>{const outcome=await worker.update?.(ref);return outcome&&updated(outcome);});
-    return {...s,state:result.state,version:result.version};
+    return {...s,state:result.state,version:result.version,...(result.notes?{notes:result.notes}:{})};
   }
   /** Drops local changes and checks out the latest version again. */
   async discard(s:Scope) {

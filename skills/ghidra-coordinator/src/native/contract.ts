@@ -21,6 +21,7 @@ export interface CheckoutStatus {
   checkoutId:string|null;
 }
 
+/** `summary` names what Ghidra would ask a person; `notes` of a merge that went through is what Ghidra told about it. */
 export type NativeConflict={state:'conflict';conflicts:number;summary:string};
 
 /**
@@ -49,8 +50,8 @@ export interface NativeWorker {
    * saves first. `undefined` = this worker cannot (another repository address, a lost check-in, an open transaction);
    * the caller stops it and uses NativeGhidra. Optional for fakes.
    */
-  checkin?(repository:RepositoryRef,comment:string):Promise<{state:'published'|'unchanged';version:number}|NativeConflict|undefined>;
-  update?(repository:RepositoryRef):Promise<{state:'updated'|'current';version:number}|NativeConflict|undefined>;
+  checkin?(repository:RepositoryRef,comment:string):Promise<{state:'published'|'unchanged';version:number;notes?:string[]}|NativeConflict|undefined>;
+  update?(repository:RepositoryRef):Promise<{state:'updated'|'current';version:number;notes?:string[]}|NativeConflict|undefined>;
   /** True when the open program has edits not yet saved into the working copy. Optional for fakes. */
   changed?():Promise<boolean>;
   /**
@@ -114,9 +115,9 @@ export interface NativeGhidra {
    * The caller stops the copy's worker first, or uses NativeWorker.checkin.
    */
   checkin(repository:RepositoryRef,copy:WorkingCopy,comment:string):
-    Promise<{state:'published'|'unchanged';version:number}|NativeConflict>;
+    Promise<{state:'published'|'unchanged';version:number;notes?:string[]}|NativeConflict>;
   /** Merges newer server versions into the working copy (Ghidra Update). Caller stops the worker first, or uses NativeWorker.update. */
-  update(repository:RepositoryRef,copy:WorkingCopy):Promise<{state:'updated'|'current';version:number}|NativeConflict>;
+  update(repository:RepositoryRef,copy:WorkingCopy):Promise<{state:'updated'|'current';version:number;notes?:string[]}|NativeConflict>;
   /**
    * Takes over a pooled copy for another session (#201): refuses, with `native.modified`, a copy with unpublished changes,
    * recovery data or files only it holds, and otherwise updates it to the latest version (Ghidra Update of a clean

@@ -11,8 +11,14 @@ const pins=[
  ['Features/Base','ghidra/app/merge/listing/ListingMergeManager.java'],
  ['Framework/Project','ghidra/framework/data/GhidraFileData.java'],
  ['Features/Base','ghidra/app/merge/listing/ProgramContextMergeManager.java'],
+ ['Features/Base','ghidra/app/merge/listing/RegisterMergeManager.java'],
+ ['Features/Base','ghidra/app/merge/listing/AbstractListingMerger.java'],
  ['Features/Base','ghidra/app/merge/listing/ExternalFunctionMerger.java'],
+ ['Features/Base','ghidra/app/merge/listing/ExternalProgramMerger.java'],
  ['Features/Base','ghidra/app/merge/listing/AbstractFunctionMerger.java'],
+ ['Features/Base','ghidra/app/merge/listing/FunctionMerger.java'],
+ ['Features/Base','ghidra/app/merge/listing/SymbolMerger.java'],
+ ['Features/Base','ghidra/app/merge/listing/FunctionTagListingMerger.java'],
  ['Features/Base','ghidra/app/merge/memory/MemoryMergeManager.java'],
 ] as const;
 async function entry(archive:string,name:string):Promise<string>{
@@ -31,6 +37,11 @@ function replace(source:string,before:string,after:string,count=1){
  if(source.split(before).length!==count+1)fail('binding','Pinned native merge source seam changed.');
  return source.replaceAll(before,after);
 }
+/** A merger's text windows: what it could not apply is an error, what it renamed is status text; InsightWcMerge reads both. */
+function report(source:string,method:string,buffer:string,failed:boolean){
+ return replace(source,'void '+method+'{\n','void '+method+'{\n\t\tif (java.awt.GraphicsEnvironment.isHeadless() && '+buffer+'.length() > 0) {\n\t\t\tString text = '+buffer+'.toString();\n\t\t\t'+buffer+' = new StringBuffer();\n\t\t\t'+
+  (failed?'ghidra.util.Msg.error(this, text)':'mergeManager.setStatusText(text)')+';\n\t\t}\n');
+}
 export async function nativeMergeSources(home:string){
  const result=[];
  for(const [module,name]of pins){
@@ -38,6 +49,24 @@ export async function nativeMergeSources(home:string){
   let source=await entry(archive,name);
   if(name.endsWith('/ListingMergeManager.java')){
    source=replace(source,'mergePanel.setTopComponent(conflictInfoPanel);','if (mergePanel != null) mergePanel.setTopComponent(conflictInfoPanel);');
+   // Only the function merger shows the messages of the shared merge; the other mergers leave theirs unread.
+   source=replace(source,'\t\t\t\tcurrentMerger = null;\n\t\t\t\tcommit = true;',`\t\t\t\tif (mergeMy.hasErrorMessage()) Msg.error(this, mergeMy.getErrorMessage());
+				if (mergeMy.hasInfoMessage()) mergeManager.setStatusText(mergeMy.getInfoMessage());
+				currentMerger = null;
+				commit = true;`);
+   source=replace(source,'\tpublic FunctionTagListingMerger getFunctionTagListingMerger() {',`\t/** What the current merger would ask a person about. */
+	public String getConflictType() {
+		return currentMerger == null ? "Listing" : currentMerger.getConflictType();
+	}
+
+	/** The panel with the choices it would offer, or null. */
+	public javax.swing.JComponent getConflictPanel() {
+		if (currentMerger instanceof AbstractListingMerger merger) return (javax.swing.JComponent) merger.currentConflictPanel;
+		if (currentMerger instanceof AbstractFunctionMerger merger) return (javax.swing.JComponent) merger.currentConflictPanel;
+		return null;
+	}
+
+	public FunctionTagListingMerger getFunctionTagListingMerger() {`);
    for(const method of ['setListingViewsToEntireProgram','emptyListingViewForPrograms'])source=replace(source,'private void '+method+'() {','private void '+method+'() {\n\t\tif (mergePanel == null) return;');
   }else if(name.endsWith('/GhidraFileData.java')){
    source=replace(source,'if (SystemUtilities.isInHeadlessMode()) {','if (false /* Insight native headless merge adapter installed */) {',2);
@@ -76,9 +105,43 @@ export async function nativeMergeSources(home:string){
 				}`);
   }
   else if(name.endsWith('/ProgramContextMergeManager.java'))source=replace(source,'mergePanel.setTopComponent(conflictInfoPanel);','if (mergePanel != null) mergePanel.setTopComponent(conflictInfoPanel);');
-  else if(name.endsWith('/ExternalFunctionMerger.java'))for(const panel of ['conflictInfoPanel','listingConflictInfoPanel'])source=replace(source,'listingMergePanel.setTopComponent('+panel+');','if (listingMergePanel != null) listingMergePanel.setTopComponent('+panel+');');
-  else if(name.endsWith('/AbstractFunctionMerger.java'))source=replace(source,'final Address entryPt, final TaskMonitor monitor) {\n\n\t\tif (conflictPanel == null) {',
-   'final Address entryPt, final TaskMonitor monitor) {\n\n\t\tif (java.awt.GraphicsEnvironment.isHeadless()) {\n\t\t\tmergeManager.showListingMergePanel(entryPt);\n\t\t\tthrow new IllegalStateException("Headless function conflict was not rejected");\n\t\t}\n\n\t\tif (conflictPanel == null) {');
+  else if(name.endsWith('/RegisterMergeManager.java')){
+   source=replace(source,'\t\tlistingMergePanel.setTopComponent(conflictInfoPanel);','\t\tif (listingMergePanel != null) listingMergePanel.setTopComponent(conflictInfoPanel);');
+   source=replace(source,'\t\t\t\t\tlistingMergePanel.setBottomComponent(panel);','\t\t\t\t\tif (listingMergePanel != null) listingMergePanel.setBottomComponent(panel);');
+   source=replace(source,'\t\t\t\t\tlistingMergePanel.clearAllBackgrounds();','\t\t\t\t\tif (listingMergePanel == null) return;\n\t\t\t\t\tlistingMergePanel.clearAllBackgrounds();');
+   source=replace(source,'\t\t\tmergeManager.showListingMergePanel(minAddress);','\t\t\tif (listingMergePanel == null) mergeManager.showComponent(conflictPanel, "Register", null);\n\t\t\tmergeManager.showListingMergePanel(minAddress);');
+  }
+  else if(name.endsWith('/AbstractListingMerger.java')){
+   source=report(source,'showResolveErrors() ','errorBuf',true);
+   source=report(source,'showResolveInfo() ','infoBuf',false);
+  }
+  // Its only messages are library paths Ghidra could not set.
+  else if(name.endsWith('/ExternalProgramMerger.java'))source=report(source,'showResolveInfo() ','infoBuf',true);
+  // These mergers log a conflict they cannot display and go on, which keeps the latest version and drops the copy's edit
+  // (#225). Without a listing panel they reach showListingMergePanel, which refuses the merge.
+  else if(name.endsWith('/FunctionMerger.java')){
+   source=replace(source,'SwingUtilities.invokeAndWait(() -> listingPanel.setBottomComponent(conflictPanel));','if (listingPanel != null) SwingUtilities.invokeAndWait(() -> listingPanel.setBottomComponent(conflictPanel));');
+   source=replace(source,'SwingUtilities.invokeLater(() -> {\n\t\t\t\t// Set background color','if (listingPanel != null) SwingUtilities.invokeLater(() -> {\n\t\t\t\t// Set background color');
+  }
+  else if(name.endsWith('/SymbolMerger.java')){
+   for(const panel of ['conflictPanel','emptyConflictPanel'])source=replace(source,'\t\t\t\t\t\tlistingPanel.setBottomComponent('+panel+');','\t\t\t\t\t\tif (listingPanel != null) listingPanel.setBottomComponent('+panel+');');
+   source=replace(source,'\t\t\t\t\tlistingPanel.clearAllBackgrounds();','\t\t\t\t\tif (listingPanel == null) return;\n\t\t\t\t\tlistingPanel.clearAllBackgrounds();');
+  }
+  else if(name.endsWith('/FunctionTagListingMerger.java')){
+   source=replace(source,'\t\t\t\t\tlistingPanel.setBottomComponent(conflictPanel);','\t\t\t\t\tif (listingPanel != null) listingPanel.setBottomComponent(conflictPanel);');
+   source=replace(source,'\t\t\t\t\tlistingPanel.clearAllBackgrounds();','\t\t\t\t\tif (listingPanel == null) return;\n\t\t\t\t\tlistingPanel.clearAllBackgrounds();');
+  }
+  else if(name.endsWith('/ExternalFunctionMerger.java')){
+   for(const panel of ['conflictInfoPanel','listingConflictInfoPanel'])source=replace(source,'listingMergePanel.setTopComponent('+panel+');','if (listingMergePanel != null) listingMergePanel.setTopComponent('+panel+');');
+   source=replace(source,'Swing.runNow(() -> listingPanel.setBottomComponent(conflictPanel));','if (listingPanel != null) Swing.runNow(() -> listingPanel.setBottomComponent(conflictPanel));');
+   // Its own panel shows two listings, which needs a display.
+   source=replace(source,'\t\t\tif (addConflictPanel == null) {','\t\t\tif (listingMergePanel == null) mergeManager.showComponent(new javax.swing.JLabel(mySymbol.getName(true) + " was added by both"), "External", null);\n\t\t\tif (addConflictPanel == null) {');
+  }
+  else if(name.endsWith('/AbstractFunctionMerger.java')){
+   source=replace(source,'SwingUtilities.invokeAndWait(() -> listingPanel.setBottomComponent(conflictPanel));\n\t\t\tSwingUtilities.invokeLater(() -> {','if (listingPanel != null) SwingUtilities.invokeAndWait(() -> listingPanel.setBottomComponent(conflictPanel));\n\t\t\tif (listingPanel != null) SwingUtilities.invokeLater(() -> {');
+   source=report(source,'showResolveErrors(final String title) ','errorBuf',true);
+   source=report(source,'showResolveInfo(final String title) ','infoBuf',false);
+  }
   else {
    source=replace(source,'if (myComment != null && !myComment.equals(origBlocks[index].getComment()) ||\n\t\t\t\t(myComment == null)) {','if (!java.util.Objects.equals(myComment, origBlocks[index].getComment())) {');
    const start=source.indexOf('\tprivate boolean isCommentConflict(int index) {');if(start<0)fail('binding','Pinned native memory conflict source changed.');
